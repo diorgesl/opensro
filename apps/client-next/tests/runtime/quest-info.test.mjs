@@ -13,11 +13,12 @@ matches, window on click, notice retired on close.
 */
 import "../helpers/native-source-loader.mjs";
 import { pathToFileURL as sourceFileUrl } from "node:url";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { root } from "../../tools/project.mjs";
+import { readPublishedAssetJsonSync } from "../../../../scripts/lib/publishedAsset.mjs";
+import { nativeFontLayoutSkip } from "../helpers/font-atlas.mjs";
 
 const load = relative => import( sourceFileUrl( path.join( root, relative ) ).href );
 const {
@@ -34,7 +35,6 @@ const { decodeQuestPresentation } = await load( "src/engine/foundation/ui/quest-
 const { createQuestInfo } = await load( "src/engine/runtime/ui/hud/quest-info.ts" );
 const { uiFixture, fontAtlas } = await import( "../helpers/ui-fixture.mjs" );
 const { defined } = await import( "../helpers/defined.mjs" );
-const { CLIENT_PUBLIC_ROOT } = await import( "../../../../scripts/lib/generatedRoot.mjs" );
 
 const record = ( level, country, title = "Quest" ) => ({
 	level,
@@ -146,10 +146,10 @@ test("the icon shows on a gain with matches, the window replaces it, and closing
 	// A gain to a level that opens quests shows the icon.
 	info.observe( 10, 0, [], catalog, 16 );
 	assert.equal( info.iconVisible(), true );
-	assert.equal( info.iconPath().endsWith( "qstinfoic_1.png" ), true );
+	assert.equal( info.iconPath().endsWith( "qstinfoic_1.texture" ), true );
 	// The blink phase flips with the clock while the icon shows.
 	info.observe( 10, 0, [], catalog, 500 );
-	assert.equal( info.iconPath().endsWith( "qstinfoic_2.png" ), true );
+	assert.equal( info.iconPath().endsWith( "qstinfoic_2.texture" ), true );
 	// Click: window open, icon hidden, rows kept.
 	info.openWindow();
 	assert.equal( info.windowOpen(), true );
@@ -212,7 +212,7 @@ the quest icon. Returns the fixture, its step and the armed scene.
 ================
 */
 function armedQuestFixture( texts = {} ) {
-	const served = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/data/questData.json", "utf-8" ) );
+	const served = readPublishedAssetJsonSync( "/assets/data/questData.json" );
 	served.rows.push( "999001\t11\tSN_Q999\tSN_R999\tSN_B999\tSN_NN999\tSN_NC999" );
 	served.countryBytes.push( 3 );
 	served.giveupWarnBytes.push( 0 );
@@ -267,7 +267,7 @@ test("the armed quest icon paints in the topmost group, after the minimap plate"
 	assert.ok( scene, "the level gain never armed the quest icon" );
 	const quads = scene.quads,
 		iconIndex = quads.findIndex( q => q.texture?.includes( "qstinfoic_" ) ),
-		plateIndex = quads.findIndex( q => q.texture?.endsWith( "/minimap/mm_window.png" ) );
+		plateIndex = quads.findIndex( q => q.texture?.endsWith( "/minimap/mm_window.texture" ) );
 	assert.ok( plateIndex >= 0, "the minimap plate is not in the frame" );
 	assert.ok( iconIndex > plateIndex, "the quest icon paints under the minimap plate" );
 	const covered = quads.slice( iconIndex + 1 ).find( q => q.texture && q.texture !== fontAtlas.image );
@@ -349,8 +349,42 @@ test("the open quest info window draws its main frame and the row dividers", () 
 			ringBottom = Math.max( ...ring.map( q => q.rect[1] + q.rect[3] ) );
 		assert.deepEqual( [ ringLeft, ringTop, ringRight, ringBottom ], [ left, top, left + width, top + height ] );
 		const rows = Math.round( (height - 0x8e) / 0x63 ) + 1,
-			dividers = drawn.quads.filter( q => q.texture?.endsWith( "/bg_tile/com_bg_tile_a.png" ) );
+			dividers = drawn.quads.filter( q => q.texture?.endsWith( "/bg_tile/com_bg_tile_a.texture" ) );
 		assert.equal( new Set( dividers.map( q => q.rect[1] ) ).size, rows - 1 );
+	} finally {
+		f.dispose();
+	}
+});
+
+/*
+================
+quest info close reachable
+
+A player could not close the window (BR-261118-0922-7648): a control
+stacks by its order in the published list (the platform's z-index), and
+the window's drag surface, pushed after the frame, covered the close
+button. The close control must stack above every control under it, and
+activating it closes the window.
+================
+*/
+test("the quest info close button sits above the window surface and closes it", () => {
+	const { f, step, scene } = armedQuestFixture();
+	try {
+		assert.ok( scene, "the level gain never armed the quest icon" );
+		f.ui.event( { kind: "activate", id: "quest-info-icon" } );
+		let product;
+		for ( let i = 0; i < 4; i++ ) product = step( 11, 20000 + i * 100 ) ?? product;
+		const controls = defined( product, "no publication" ).controls,
+			closeIndex = controls.findIndex( c => c.id === "quest-info-close" ),
+			close = defined( controls[closeIndex], "quest info close" ),
+			[cx, cy] = [ close.rect[0] + close.rect[2] / 2, close.rect[1] + close.rect[3] / 2 ],
+			inside = r => cx >= r[0] && cx < r[0] + r[2] && cy >= r[1] && cy < r[1] + r[3],
+			above = controls.slice( closeIndex + 1 ).filter( c => inside( c.rect ) ).map( c => c.id );
+		assert.deepEqual( above, [], "controls cover the close button's centre" );
+		f.ui.event( { kind: "activate", id: "quest-info-close" } );
+		let after;
+		for ( let i = 0; i < 4; i++ ) after = step( 11, 21000 + i * 100 ) ?? after;
+		assert.ok( !defined( after, "no publication after close" ).controls.some( c => c.id === "quest-info-drag" ) );
 	} finally {
 		f.dispose();
 	}
@@ -367,7 +401,7 @@ It now wraps onto two lines inside the field's columns, so every word
 shows and no ink passes the field's right edge.
 ================
 */
-test("a long link condition wraps onto two lines inside its field", () => {
+test( "a long link condition wraps onto two lines inside its field", { skip: nativeFontLayoutSkip() }, () => {
 	const condition = "Available Once. Link (2nd betting (Mamoje))";
 	const { f, step, scene } = armedQuestFixture( { SN_NC999: condition, SN_Q999: "Q", SN_NN999: "N" } );
 	try {
@@ -407,4 +441,4 @@ test("a long link condition wraps onto two lines inside its field", () => {
 	} finally {
 		f.dispose();
 	}
-});
+} );

@@ -23,7 +23,7 @@ trader would.
 This file owns the COS target stage: a plain hit, a life-steal or charge
 strike, an area with the COS as primary and a periodic install all land
 on the COS's body, and a hostile debuff row installs its word on the
-companion (hostiledebuff.go's debuffCOS, cosdebuff.go). A taunt stays
+companion (hostiledebuff.go's debuffCOS, coswords.go). A taunt stays
 refused (monster-hostility only).
 
 ===========================================================================
@@ -58,6 +58,8 @@ The native attack-target validation for a COS target, in the attackable check's 
     team-mate's companion reaches the PvP chain and books as a player
     kill. Zero admits.
 
+In a Battle Arena world the arena's check (battleArenaAttackRefusal)
+replaces steps 2 to 4 and the chain after them.
 ================
 */
 func (rt *Runtime) cosTargetRefusal(division string, caster *enterworld.Character, target combatTarget, now int64) uint16 {
@@ -78,13 +80,19 @@ func (rt *Runtime) cosTargetRefusalWith(division string, caster *enterworld.Char
 		target.cosRef.TidWord>>11 == domain.PickupPetBand {
 		return 0x3006
 	}
+	owner := target.snapshot
+	// A Battle Arena world's check replaces steps 2 to 4: its play gate
+	// answers first, then it reads the COS's own body mode and its
+	// owner's side, and not the owner's body mode (battlearena_attack.go).
+	if code, arena := rt.battleArenaAttackRefusal(division, caster, caster.NativeBodyStatus, owner, target.cos.NativeBodyStatus, now); arena {
+		return code
+	}
 	if caster.NativeBodyStatus == untouchableBodyStatus {
 		return 0x3020
 	}
 	if target.cos.NativeBodyStatus >= mercenaryBodyProtectedFirst && target.cos.NativeBodyStatus <= mercenaryBodyProtectedLast {
 		return 0x3020
 	}
-	owner := target.snapshot
 	if owner.NativeBodyStatus >= mercenaryBodyProtectedFirst && owner.NativeBodyStatus <= mercenaryBodyProtectedLast {
 		return 0x3020
 	}
@@ -174,7 +182,7 @@ func (rt *Runtime) planPlayerCOSHitAt(st offensiveStage, target combatTarget, ca
 		return cosHit{}, false
 	}
 	block := rt.newCosAbnormalOwnerForPet(division, owner, pet, now)
-	defender, err := cosCombatStats(ref, pet, block.block, rt.cosDebuffWords(division, owner.Name, pet.GID, now))
+	defender, err := cosCombatStats(ref, pet, block.block, rt.cosWordsHeld(division, owner.Name, pet.GID, now))
 	if err != nil {
 		return cosHit{}, false
 	}
@@ -296,6 +304,9 @@ func (rt *Runtime) strikeCOSTarget(st offensiveStage, target combatTarget, caste
 		// caravan's transport marks the thief for the hunter bounty.
 		if target.cos != nil && owner.ActiveCOS == target.cos && target.cosRef.TidWord>>11 == cosBandTransport {
 			rt.noteCaravanAttack(character, owner, now)
+			// Port-only, not native (#3530): the same hit marks the thief
+			// for the job honor escort escrow.
+			rt.noteHonorCaravanAttack(character, owner, now)
 		}
 		if hit.strike.fatal {
 			// Natively the kill is booked against the owner (payCOSKillInDoor)
@@ -313,7 +324,7 @@ func (rt *Runtime) strikeCOSTarget(st offensiveStage, target combatTarget, caste
 		battle = rt.enterBattleState(division, character, now)
 		attack = rt.registerPlayerAttack(division, character, owner, now)
 		if st.consumeAmmo {
-			ammo = applyAmmunitionDebit(character, debit)
+			ammo = applyAmmunitionDebit(character, debit, rt.ammoReloadsSmallest(character))
 		}
 		if st.advanced {
 			rt.commitOffensivePhaseCost(division, character, skill, cost, now, st.release != nil)
@@ -353,7 +364,7 @@ func (rt *Runtime) strikeCOSTarget(st offensiveStage, target combatTarget, caste
 		rt.queueSkillFinalize(division, snapshot.Name, caster, now+int64(skill.ActionCastingTimeMs), wire.SkillCastReleaseFrame(token, target.gid))
 	} else {
 		frame = wire.SkillCastReleaseResultFrame(result)
-		closeAt = now + int64(skill.ActionDurationMs)
+		closeAt = st.release.castCloseAtMs(now, skill.ActionCastingTimeMs, int64(skill.ActionDurationMs))
 	}
 	if skill.ActionHandler == enterworld.SkillActionProjectile {
 		closeAt = max(closeAt, now+projectileFlightMs(casterAt, target.at, skill.ProjectileSpeed)+1)

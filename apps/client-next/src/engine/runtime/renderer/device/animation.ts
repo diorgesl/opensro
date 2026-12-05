@@ -24,11 +24,17 @@ not its body's whole keyframe set again.
 ===========================================================================
 */
 
-import type { CharacterModel, CharacterPrimitive, CharacterClip } from "@/engine/contracts/character";
+import type {
+	CharacterClip,
+	CharacterGpuSample,
+	CharacterModel,
+	CharacterPrimitive
+} from "@/engine/contracts/character";
 import {
 	createGpuClipPlan,
 	createGpuSkeletonPlan,
 	type GpuClipPlan,
+	type GpuClipPlanSource,
 	type GpuSkeletonPlan
 } from "@/engine/foundation/animation/gpu-animation-plan";
 import type { GpuTimingFrame } from "../internal/gpu-contract";
@@ -36,12 +42,17 @@ import { animationShader } from "./animation-shader";
 import { destroyNow, type Retire } from "./retirement";
 import { createStagedSlabs, type BufferSlice } from "./buffer-slabs";
 import { isCharacterAnimationExtension } from "@/engine/foundation/animation/character-render-plan";
-/*
-================
-Sample
-================
-*/
-type Sample = { readonly clip: CharacterClip; readonly time: number; };
+import { MAX_GPU_LAYERS } from "@/engine/foundation/animation/gpu-pose-layers";
+type Sample = CharacterGpuSample;
+// One sample's input words (animation-shader.ts): a header of three vec4s
+// (palette slot, layer count, body volume, female; the rotated node; the
+// rotator's quaternion), then MAX_GPU_LAYERS layer records (time, clip,
+// weight, event lane), four words each.
+const SAMPLE_HEADER_WORDS = 12;
+const HEADER_ROTATED_NODE = 4;
+const HEADER_ROTATION = 8;
+const LAYER_WORDS = 4;
+const SAMPLE_WORDS = SAMPLE_HEADER_WORDS + MAX_GPU_LAYERS * LAYER_WORDS;
 /*
 ================
 ClipSet
@@ -99,6 +110,66 @@ Device owns every GPU reference. Geometry owns output palettes; this owner
 borrows them only while their source stream is live. No readback is needed.
 ================
 */
+/*
+================
+writePhase
+
+A clip phase as f32, rounded down: a STEP phase must not round across an
+authored f32 key.
+================
+*/
+function writePhase( row: { data: Float32Array; words: Uint32Array; }, at: number, time: number ) {
+	row.data[at] = time;
+	if ( row.data[at]! > time ) row.words[at]!--;
+}
+
+/*
+================
+validSample
+
+Whether the pass can take sample: one to MAX_GPU_LAYERS layers, each at a
+finite, non-negative time with a finite, positive weight.
+================
+*/
+function validSample( sample: Sample ): boolean {
+	if ( !sample.layers.length || sample.layers.length > MAX_GPU_LAYERS ) return false;
+	if ( !Number.isFinite( sample.volume ) || !Array.from( sample.rotation ).every( Number.isFinite ) ) return false;
+	return sample.layers.every( layer =>
+		Number.isFinite( layer.time ) && layer.time >= 0 && Number.isFinite( layer.weight ) && layer.weight > 0
+	);
+}
+
+/*
+================
+writeSample
+
+One sample's words at at: its palette slot and layer count, then each
+layer's time (writePhase), clip index, weight and event lane.
+================
+*/
+function writeSample(
+	row: { data: Float32Array; words: Uint32Array; },
+	at: number,
+	slot: number,
+	sample: Sample,
+	index: ReadonlyMap<CharacterClip, number>
+) {
+	if ( sample.layers.length > MAX_GPU_LAYERS ) throw Error( "GPU sample has too many layers" );
+	row.data[at] = slot;
+	row.data[at + 1] = sample.layers.length;
+	row.data[at + 2] = sample.volume;
+	row.data[at + 3] = sample.female ? 1 : 0;
+	row.data[at + HEADER_ROTATED_NODE] = sample.rotatedNode;
+	row.data.set( sample.rotation, at + HEADER_ROTATION );
+	for ( let k = 0; k < sample.layers.length; k++ ) {
+		const layer = sample.layers[k]!, base = at + SAMPLE_HEADER_WORDS + k * LAYER_WORDS;
+		writePhase( row, base, layer.time );
+		row.data[base + 1] = index.get( layer.clip )!;
+		row.data[base + 2] = layer.weight;
+		row.data[base + 3] = layer.event ? 1 : 0;
+	}
+}
+
 export function createGpuAnimationResources( device: GPUDevice, retire: Retire = destroyNow ) {
 	let failure: string | null = null;
 	let disposed = false,
@@ -124,6 +195,10 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 	// entry records a clip set or skeleton the GPU must not run.
 	const clipPlans = new WeakMap<readonly CharacterClip[], GpuClipPlan | null>(),
 		skeletonPlans = new WeakMap<CharacterModel, GpuSkeletonPlan | null>();
+	// A body's latest clip plan, by its first clip: an admitted native clip
+	// makes a new array of the old clips plus it (characters.ts animation),
+	// and its plan extends this one instead of packing every clip again.
+	const latestClipPlans = new WeakMap<CharacterClip, GpuClipPlanSource>();
 	const ready = Promise.resolve()
 		.then( () =>
 			device.createComputePipelineAsync( {
@@ -149,10 +224,11 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 	*/
 	function clipPlanFor( clips: readonly CharacterClip[] ): GpuClipPlan | null {
 		let plan = clipPlans.get( clips );
-		if ( plan === undefined ) {
-			plan = createGpuClipPlan( clips );
-			clipPlans.set( clips, plan );
-		}
+		if ( plan !== undefined ) return plan;
+		const first = clips[0];
+		plan = createGpuClipPlan( clips, first ? latestClipPlans.get( first ) : undefined );
+		clipPlans.set( clips, plan );
+		if ( first && plan ) latestClipPlans.set( first, { clips, plan } );
 		return plan;
 	}
 
@@ -323,9 +399,13 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 				!Number.isInteger( capacity ) || samples.length > capacity ||
 				!streams.has( source ) && source.byteLength > output.size
 			) throw Error( "GPU animation palette capacity exceeded" );
-			if ( samples.some( s => s !== null && (!Number.isFinite( s.time ) || s.time < 0) ) ) return false;
+			if (
+				samples.some( s => s !== null && !validSample( s ) )
+			) return false;
 			if ( !model.primitives.includes( primitive ) ) throw Error( "Unknown GPU palette binding" );
-			if ( !streams.has( source ) && streamBytes + capacity * 16 + CONFIGURATION_BYTES > STREAM_BYTES ) {
+			if (
+				!streams.has( source ) && streamBytes + capacity * SAMPLE_WORDS * 4 + CONFIGURATION_BYTES > STREAM_BYTES
+			) {
 				return false;
 			}
 			// Eligibility belongs to the clip set; check it before admitting anything.
@@ -334,7 +414,11 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 				unsupported.add( model );
 				return false;
 			}
-			if ( samples.some( s => s !== null && !clipPlan.eligible.has( s.clip ) ) ) return false;
+			if (
+				samples.some( s => s !== null && s.layers.some( layer => !clipPlan.eligible.has( layer.clip ) ) )
+			) {
+				return false;
+			}
 			const previous = streams.get( source );
 			if ( previous && previous.model.source !== model ) {
 				if (
@@ -351,7 +435,7 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 			if ( !config ) throw Error( "Unknown GPU palette binding" );
 			let row = streams.get( source );
 			if ( !row ) {
-				const data = new Float32Array( capacity * 4 );
+				const data = new Float32Array( capacity * SAMPLE_WORDS );
 				if ( streamBytes + data.byteLength + CONFIGURATION_BYTES > STREAM_BYTES ) return false;
 				let input: BufferSlice | undefined, configuration: GPUBuffer | undefined;
 				try {
@@ -400,14 +484,10 @@ export function createGpuAnimationResources( device: GPUDevice, retire: Retire =
 			for ( let i = 0; i < samples.length; i++ ) {
 				const sample = samples[i];
 				if ( !sample ) continue;
-				const at = count++ * 4;
-				row.data[at] = sample.time; /* Do not round a STEP phase across an authored f32 key. */
-				if ( row.data[at]! > sample.time ) row.words[at]!--;
-				row.data[at + 1] = clipPlan.index.get( sample.clip )!;
-				row.data[at + 2] = i;
+				writeSample( row, count++ * SAMPLE_WORDS, i, sample, clipPlan.index );
 			}
 			row.count = count;
-			inputs.write( row.input, row.data, count * 16 );
+			inputs.write( row.input, row.data, count * SAMPLE_WORDS * 4 );
 			pending.add( row );
 			return true;
 		},

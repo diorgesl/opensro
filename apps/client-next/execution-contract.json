@@ -2,6 +2,11 @@
 	"version": 1,
 	"capabilities": [
 		{
+			"consumer": "src/engine/runtime/bug-report/journal.ts",
+			"provider": "src/engine/runtime/runtime.ts",
+			"functions": ["firstError"]
+		},
+		{
 			"consumer": "src/engine/runtime/ui/frame/draw.ts",
 			"provider": "src/engine/runtime/ui/resources/resources.ts",
 			"functions": ["has"]
@@ -37,29 +42,14 @@
 			"functions": ["compactCloseControl"]
 		},
 		{
-			"consumer": "src/engine/runtime/ui/frame/admission.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": ["fitWindowLabels"]
-		},
-		{
 			"consumer": "src/engine/runtime/ui/ui.ts",
 			"provider": "src/engine/runtime/ui/frame/admission.ts",
 			"functions": ["beginWindow", "endWindow", "unloadedImages"]
 		},
 		{
-			"consumer": "src/engine/runtime/ui/frame/frame.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": ["greyDisabledTabs"]
-		},
-		{
 			"consumer": "src/engine/foundation/ui/text-lines.ts",
 			"provider": "src/engine/runtime/ui/title/creation.ts",
 			"functions": ["callback:captionWords:2"]
-		},
-		{
-			"consumer": "src/engine/runtime/ui/title/title.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": ["callback:createTitleUi:2"]
 		},
 		{
 			"consumer": "src/engine/foundation/ui/text-lines.ts",
@@ -83,18 +73,13 @@
 		},
 		{
 			"consumer": "src/engine/runtime/ui/frame/label-fit.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": ["fitWindowLabels"]
-		},
-		{
-			"consumer": "src/engine/runtime/ui/frame/label-fit.ts",
 			"provider": "src/engine/runtime/ui/text/text.ts",
 			"functions": ["run", "extentHeight", "lineInk", "quads"]
 		},
 		{
 			"consumer": "src/engine/foundation/animation/suit-socket.ts",
 			"provider": "src/engine/runtime/characters/actor-appearance.ts",
-			"functions": ["callback:suitSocketParts:1"]
+			"functions": ["fits", "callback:suitSocketParts:2"]
 		},
 		{
 			"consumer": "src/engine/runtime/ui/frame/frame.ts",
@@ -104,7 +89,12 @@
 		{
 			"consumer": "src/engine/runtime/ui/frame/frame.ts",
 			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": ["fitWindowLabels", "hudCopy"]
+			"functions": ["hudCopy"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/stall-hud.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": ["hudCopy"]
 		},
 		{
 			"consumer": "src/engine/runtime/ui/frame/frame.ts",
@@ -143,6 +133,13 @@
 			"provider": "src/engine/runtime/runtime.ts",
 			"functions": [
 				"callback:createInput:0"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/rendering/picking.ts",
+			"provider": "src/engine/runtime/renderer/world/world.ts",
+			"functions": [
+				"callback:createOcclusionMemo:0"
 			]
 		},
 		{
@@ -189,31 +186,38 @@
 			]
 		},
 		{
+			"consumer": "src/engine/runtime/simulation/worker/session/world/gameplay/title-window/title-window.ts",
+			"provider": "src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts",
+			"functions": [
+				"callback:createTitleWindow:0"
+			]
+		},
+		{
 			"consumer": "src/engine/runtime/viewer/viewer.ts",
-			"provider": "src/engine/runtime/runtime.ts",
+			"provider": "src/engine/runtime/viewer-runtime.ts",
 			"functions": [
 				"wake"
 			]
 		},
 		{
 			"consumer": "src/engine/runtime/characters/effects/effects.ts",
-			"provider": "src/engine/runtime/runtime.ts",
+			"provider": "src/engine/runtime/viewer-runtime.ts",
 			"functions": [
-				"callback:createCharacterPresentation:3"
+				"play"
 			]
 		},
 		{
 			"consumer": "src/engine/runtime/characters/orbs/orbs.ts",
-			"provider": "src/engine/runtime/runtime.ts",
+			"provider": "src/engine/runtime/viewer-runtime.ts",
 			"functions": [
-				"callback:createCharacterPresentation:3"
+				"play"
 			]
 		},
 		{
 			"consumer": "src/engine/runtime/characters/sounds/sounds.ts",
-			"provider": "src/engine/runtime/runtime.ts",
+			"provider": "src/engine/runtime/viewer-runtime.ts",
 			"functions": [
-				"callback:createCharacterPresentation:3"
+				"play"
 			]
 		},
 		{
@@ -236,6 +240,7 @@
 				"dressed",
 				"glows",
 				"glowing",
+				"describe",
 				"linkedRide"
 			]
 		},
@@ -248,7 +253,15 @@
 				"setViewerLight",
 				"setUi",
 				"frame",
-				"readDoll"
+				"readDoll",
+				"error"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/animation/character-pick.ts",
+			"provider": "src/engine/runtime/renderer/renderer.ts",
+			"functions": [
+				"visible"
 			]
 		},
 		{
@@ -309,20 +322,6 @@
 			]
 		},
 		{
-			"consumer": "src/engine/foundation/ui/fortress-mini-info.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": [
-				"hudCopy"
-			]
-		},
-		{
-			"consumer": "src/engine/foundation/gameplay/pk-status.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": [
-				"hudCopy"
-			]
-		},
-		{
 			"consumer": "src/engine/runtime/renderer/world/settle.ts",
 			"provider": "src/engine/runtime/renderer/device/geometry.ts",
 			"functions": [
@@ -336,7 +335,9 @@
 				"upload",
 				"release",
 				"streamVertices",
-				"updateIndices"
+				"cullDraw",
+				"cullSource",
+				"cullRanges"
 			]
 		},
 		{
@@ -412,7 +413,16 @@
 			"provider": "src/engine/runtime/renderer/device/geometry.ts",
 			"functions": [
 				"characterShadows",
-				"writeVertices"
+				"writeVertices",
+				"cullObject",
+				"cullView"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/unique-status-hud.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"callback:createUniqueStatusHud:0"
 			]
 		},
 		{
@@ -511,6 +521,21 @@
 			]
 		},
 		{
+			"consumer": "src/engine/foundation/gameplay/guild-introduce.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"v1696Copy"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/gameplay/party-recall.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"copy",
+				"hudCopy"
+			]
+		},
+		{
 			"consumer": "src/engine/foundation/ui/npc-talk.ts",
 			"provider": "src/engine/runtime/ui/ui.ts",
 			"functions": [
@@ -546,13 +571,6 @@
 			"provider": "src/engine/runtime/ui/resources/resources.ts",
 			"functions": [
 				"size"
-			]
-		},
-		{
-			"consumer": "src/engine/foundation/ui/retained-layout.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": [
-				"callback:read:1"
 			]
 		},
 		{
@@ -706,8 +724,15 @@
 				"setVertexBuffer",
 				"setIndexBuffer",
 				"draw",
-				"drawIndexed",
 				"finish"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/rendering/indexed-draw.ts",
+			"provider": "src/engine/runtime/renderer/device/bundle-encoder.ts",
+			"functions": [
+				"drawIndexed",
+				"drawIndexedIndirect"
 			]
 		},
 		{
@@ -754,7 +779,9 @@
 			"provider": "src/engine/runtime/runtime.ts",
 			"functions": [
 				"dispose",
-				"worldClick"
+				"summonFlowerArmed",
+				"worldClick",
+				"worldPlayerMenu"
 			]
 		},
 		{
@@ -813,7 +840,8 @@
 				"releasedDraw",
 				"waterReflection",
 				"hdrPreview",
-				"singleSampled"
+				"singleSampled",
+				"drawRevision"
 			],
 			"provider": "src/engine/runtime/renderer/device/geometry.ts",
 			"consumer": "src/engine/runtime/renderer/renderer.ts"
@@ -1040,8 +1068,9 @@
 			"consumer": "src/engine/runtime/assets/worker/loader.ts",
 			"provider": "src/engine/runtime/assets/worker/effects/program/program.ts",
 			"functions": [
-				"decode",
-				"clear"
+				"parseEffectProgram",
+				"decodeEffectMeshes",
+				"compileEffectProgram"
 			]
 		},
 		{
@@ -1096,7 +1125,8 @@
 			"consumer": "src/engine/runtime/ui/ui.ts",
 			"provider": "src/engine/runtime/assets/assets.ts",
 			"functions": [
-				"hdAvailable"
+				"hdAvailable",
+				"installStatus"
 			]
 		},
 		{
@@ -1172,6 +1202,8 @@
 				"saveVideo",
 				"saveExperimental",
 				"saveWindowPositions",
+				"uniqueNotifyBook",
+				"saveUniqueNotify",
 				"setCameraWaypoints"
 			]
 		},
@@ -1373,6 +1405,8 @@
 			"functions": [
 				"callback:createGameplay:1",
 				"callback:createGameplay:4",
+				"callback:createGameplay:5",
+				"callback:createGameplay:6",
 				"structure"
 			]
 		},
@@ -1491,7 +1525,8 @@
 			"consumer": "src/engine/foundation/ui/title-status.ts",
 			"provider": "src/engine/runtime/ui/title/title.ts",
 			"functions": [
-				"catalog"
+				"catalog",
+				"callback:serverStateBand:1"
 			]
 		},
 		{
@@ -1524,14 +1559,9 @@
 			"functions": [
 				"upload",
 				"release",
-				"updatePositions"
-			]
-		},
-		{
-			"consumer": "src/engine/runtime/renderer/weather/weather.ts",
-			"provider": "src/engine/runtime/renderer/world/world.ts",
-			"functions": [
-				"weatherGround"
+				"weatherSpawn",
+				"weatherCorners",
+				"weatherStep"
 			]
 		},
 		{
@@ -1613,22 +1643,6 @@
 		},
 		{
 			"functions": [
-				"size"
-			],
-			"provider": "src/engine/runtime/ui/resources/resources.ts",
-			"consumer": "src/engine/foundation/ui/chat-layout.ts"
-		},
-		{
-			"functions": [
-				"text",
-				"measure",
-				"hudCopy"
-			],
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"consumer": "src/engine/foundation/ui/chat-layout.ts"
-		},
-		{
-			"functions": [
 				"hudCopy"
 			],
 			"provider": "src/engine/runtime/ui/ui.ts",
@@ -1640,21 +1654,6 @@
 			],
 			"provider": "src/engine/runtime/ui/ui.ts",
 			"consumer": "src/engine/foundation/ui/overhead-layout.ts"
-		},
-		{
-			"functions": [
-				"size"
-			],
-			"provider": "src/engine/runtime/ui/resources/resources.ts",
-			"consumer": "src/engine/foundation/ui/system-message-layout.ts"
-		},
-		{
-			"functions": [
-				"callback:systemMessageLayout:6",
-				"callback:systemMessageLayout:10"
-			],
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"consumer": "src/engine/foundation/ui/system-message-layout.ts"
 		},
 		{
 			"functions": [
@@ -1684,14 +1683,6 @@
 			"provider": "src/engine/runtime/ui/ui.ts",
 			"functions": [
 				"hudCopy"
-			]
-		},
-		{
-			"consumer": "src/engine/foundation/ui/target-status.ts",
-			"provider": "src/engine/runtime/ui/ui.ts",
-			"functions": [
-				"hudCopy",
-				"callback:targetStatus:5"
 			]
 		},
 		{
@@ -1730,8 +1721,14 @@
 				"callback:textBoxLines:2",
 				"callback:textBoxLines:2",
 				"callback:messageBoxLines:1",
-				"measure",
-				"callback:systemMessageLayout:10"
+				"measure"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/text-lines.ts",
+			"provider": "src/engine/runtime/ui/hud/exchange-window.ts",
+			"functions": [
+				"callback:textLines:2"
 			]
 		},
 		{
@@ -1748,7 +1745,8 @@
 			"provider": "src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts",
 			"functions": [
 				"options",
-				"chatBlocks"
+				"chatBlocks",
+				"chatHistory"
 			]
 		},
 		{
@@ -1827,6 +1825,42 @@
 				"outstandingSince"
 			],
 			"reason": "The world session's stall detector reads when the oldest unanswered request left (through core), to tell a stalled link from a lost answer (#1418), and which lane it belongs to, so a stall incident names the stuck lane (#2148)."
+		},
+		{
+			"consumer": "src/engine/foundation/ui/item-tooltip-hole.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"lookup"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/item-tooltip-fortress.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"lookup"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/world-map-fortress.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"feature",
+				"hudCopy"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/world-map-fortress.ts",
+			"provider": "src/engine/runtime/ui/hud/world-map.ts",
+			"functions": [
+				"feature"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/tooltip-target.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"lookup"
+			]
 		},
 		{
 			"consumer": "src/engine/foundation/ui/item-tooltip-recovery.ts",
@@ -1927,13 +1961,6 @@
 			"provider": "src/engine/runtime/characters/characters.ts",
 			"functions": [
 				"callback:createReferenceAppearances:0"
-			]
-		},
-		{
-			"consumer": "src/engine/foundation/ui/region-banner.ts",
-			"provider": "src/engine/runtime/ui/text/text.ts",
-			"functions": [
-				"quads"
 			]
 		},
 		{
@@ -2101,7 +2128,6 @@
 			"provider": "src/engine/runtime/renderer/renderer.ts",
 			"functions": [
 				"audioListener",
-				"dungeonCharacterPvs",
 				"presentationCamera"
 			]
 		},
@@ -2197,8 +2223,11 @@
 			"provider": "src/engine/runtime/simulation/worker/session/world/core.ts",
 			"functions": [
 				"country",
+				"monsterCodename",
 				"npcs",
-				"playerModels"
+				"placePreview",
+				"playerModels",
+				"removePreview"
 			]
 		},
 		{
@@ -2254,8 +2283,24 @@
 				"assets",
 				"context",
 				"gpu",
+				"gpuAllocations",
 				"network",
+				"renderer",
 				"state"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/bug-report/bug-report.ts",
+			"provider": "src/engine/runtime/bug-report/diagnostic-state.ts",
+			"functions": [
+				"diagnosticCompanions"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/runtime.ts",
+			"provider": "src/engine/runtime/bug-report/diagnostic-state.ts",
+			"functions": [
+				"diagnosticActors"
 			]
 		},
 		{
@@ -2263,6 +2308,16 @@
 			"provider": "src/engine/runtime/runtime.ts",
 			"functions": [
 				"sound"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/bug-report/filing.ts",
+			"provider": "src/engine/runtime/runtime.ts",
+			"functions": [
+				"failed",
+				"file",
+				"state",
+				"wake"
 			]
 		},
 		{
@@ -2407,9 +2462,10 @@
 			"consumer": "src/engine/runtime/characters/actor-advance.ts",
 			"provider": "src/engine/runtime/characters/presentation-due.ts",
 			"functions": [
-				"recordDue"
+				"recordDue",
+				"recordMoved"
 			],
-			"reason": "characters.ts lends the published actor's rule to the per-actor phase through its owner; a test passes its own rule at construction."
+			"reason": "characters.ts lends the published actor's rules (kept, or kept and moved) to the per-actor phase through its owner; a test passes its own rules at construction."
 		},
 		{
 			"consumer": "src/engine/foundation/animation/model-emission.ts",
@@ -2491,6 +2547,13 @@
 			"functions": [
 				"encode",
 				"encodePreview"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/renderer/frame/frame.ts",
+			"provider": "src/engine/runtime/renderer/device/brightness.ts",
+			"functions": [
+				"encode"
 			]
 		},
 		{
@@ -2614,7 +2677,8 @@
 			"consumer": "src/engine/runtime/ui/hud/world-map.ts",
 			"provider": "src/engine/runtime/ui/hud/reverse-return-hud.ts",
 			"functions": [
-				"mapping"
+				"mapping",
+				"menu"
 			]
 		},
 		{
@@ -2674,6 +2738,17 @@
 		},
 		{
 			"consumer": "src/engine/runtime/ui/hud/map-tools.ts",
+			"provider": "src/engine/runtime/ui/hud/map-catalogues.ts",
+			"functions": [
+				"createMapCatalogues",
+				"dispose",
+				"guide",
+				"regions",
+				"step"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/map-catalogues.ts",
 			"provider": "src/engine/runtime/assets/assets.ts",
 			"functions": [
 				"available",
@@ -2785,6 +2860,35 @@
 			]
 		},
 		{
+			"consumer": "src/engine/runtime/ui/hud/sro-macro-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": [
+				"quads"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/caravan-hire-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": [
+				"quads"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/exchange-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": [
+				"quads",
+				"run"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/caravan-hire-window.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [
+				"size"
+			]
+		},
+		{
 			"consumer": "src/engine/foundation/gameplay/market.ts",
 			"provider": "src/engine/runtime/simulation/worker/session/world/gameplay/inventory/inventory.ts",
 			"functions": [
@@ -2795,6 +2899,7 @@
 			"consumer": "src/engine/runtime/ui/hud/world-map.ts",
 			"provider": "src/engine/runtime/ui/hud/map-chrome.ts",
 			"functions": [
+				"mapFootDepth",
 				"mapLeftReach",
 				"mapPanel"
 			]
@@ -2814,9 +2919,1002 @@
 				"createSunDropMarkers",
 				"step"
 			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/stall-network-v1696.ts",
+			"functions": ["createStallNetworkV1696Views", "view", "buy", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/stall-network-v1696.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow", "control", "show", "hide", "setText", "setTint", "setId", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/stall-network-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/stall-network-v1696.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": ["hudCopy"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/quest-list.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout-resources.ts",
+			"functions": ["step", "data", "error"]
+		},
+		{
+			"consumer": "src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts",
+			"provider": "src/engine/runtime/simulation/worker/session/world/gameplay/collection-book/collection-book.ts",
+			"functions": ["createCollectionBook", "receive", "view", "clear"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/collection-book-hud.ts",
+			"functions": ["createCollectionBookHud", "state", "reconcile", "on", "selectTheme", "openStory", "closeStory", "askUse", "takeAsk", "dropAsk", "reset"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/collection-book-view.ts",
+			"functions": ["collectionBookView", "collectionBookPictures", "collectionBookWindowSize", "collectionBookStorySize"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/quest-list.ts",
+			"functions": ["createQuestList", "observe", "trackedCount", "handleControl", "drawList", "drawTracker", "scrollBy", "locateQuest", "lastLocated", "trackerEntries"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/world-map.ts",
+			"functions": ["activate", "surface", "drag", "scroll", "step", "present", "details", "position", "shortcut", "follow", "reset", "restorePosition", "locate"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/quest-list.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/res-layout/res-layout-resources.ts",
+			"provider": "src/engine/runtime/assets/assets.ts",
+			"functions": ["take", "available", "request", "cancel"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has", "size"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/quest-list.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": ["hudCopy"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/quest-list.ts",
+			"provider": "src/engine/runtime/ui/hud/quest-timers.ts",
+			"functions": ["text"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/quest-list.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": ["hudCopy"]
+		},
+		{
+			"consumer": "src/engine/runtime/assets/worker/packs/packs.ts",
+			"provider": "src/engine/runtime/assets/worker/packs/shared-blocks.ts",
+			"functions": [
+				"createSharedBlocks",
+				"read",
+				"sharedLocks"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/assets/worker/packs/shared-blocks.ts",
+			"provider": "src/engine/runtime/assets/worker/packs/packs.ts",
+			"functions": [
+				"fetched",
+				"neighbours",
+				"stored"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/interface-skin.ts",
+			"functions": ["createInterfaceSkin", "v1696", "text"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/v1696-resources.ts",
+			"functions": ["createV1696Resources", "step", "dispose", "window", "resUiWindow", "hud"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/interface-skin.ts",
+			"provider": "src/engine/runtime/ui/hud/v1696-resources.ts",
+			"functions": ["text"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/interface-skin.ts",
+			"provider": "src/engine/runtime/ui/hud/experimental-hud.ts",
+			"functions": ["state"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-resources.ts",
+			"provider": "src/engine/runtime/assets/assets.ts",
+			"functions": ["available", "request", "take", "cancel"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-macro-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads", "guide"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-macro-pages.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-auto-potion-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-attendance-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-macro-window.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-macro-pages.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-auto-potion-window.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-resources.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout-resources.ts",
+			"functions": ["request", "take"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-windows.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-windows.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout-resources.ts",
+			"functions": ["request", "take"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-windows.ts",
+			"provider": "src/engine/runtime/ui/hud/interface-skin.ts",
+			"functions": ["v1696", "revision"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-windows.ts",
+			"provider": "src/engine/runtime/ui/hud/window-placement.ts",
+			"functions": ["frame"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-view.ts",
+			"functions": [
+				"createHudView"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/under-bar-hud.ts",
+			"functions": [
+				"createUnderBarHud",
+				"draw", "activate", "active", "height", "popupLift", "layout", "event"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"retainedHud",
+				"rect",
+				"authoredImage",
+				"authoredButton",
+				"authoredText",
+				"authoredSkillPoints"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/progression-bars.ts",
+			"functions": [
+				"current",
+				"target"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"functions": [
+				"createHotbarHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"rect",
+				"image",
+				"button",
+				"authoredImage",
+				"itemEffects",
+				"itemCount"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"askPetTrainingState"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [
+				"has"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [
+				"has"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"createHudDraw",
+				"retainedHud",
+				"authoredGauge"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts",
+			"functions": [
+				"createExtendedQuickslotHud",
+				"draw", "activate", "localRows", "localBinding", "setLocal", "extPage", "skinSlotCount", "event", "altSlot", "skinChanged", "dismiss"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"beginWindow",
+				"authoredImage",
+				"authoredButton",
+				"nativeFrame",
+				"image",
+				"authoredLabeledButton",
+				"authoredChrome"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"functions": [
+				"quickSlotCell"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": [
+				"extendedOrigin"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/retained-layout.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"callback:read:1"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"functions": [
+				"createBuffBoardHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"rect"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"functions": [
+				"createPlayerGaugeHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"retainedHud",
+				"authoredImage",
+				"authoredText",
+				"authoredButton",
+				"rect",
+				"buffViewer"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/progression-bars.ts",
+			"functions": [
+				"read"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"functions": [
+				"createPartyBoardHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"functions": [
+				"createTargetWindowHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"functions": [ "createTargetMenuHud", "open", "draw", "activate" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [ "authoredChrome", "authoredImage", "authoredText", "rect" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"functions": [ "createPartyWindowV1696", "draw" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [ "authoredChrome", "authoredImage", "authoredText", "closeButton", "rect" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/hud/window-placement.ts",
+			"functions": [ "frame" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": [ "quads" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/v1696-party-match-card.ts",
+			"functions": [ "createPartyMatchCardV1696", "draw" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-party-match-card.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [ "authoredChrome", "authoredImage", "authoredText" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-party-match-card.ts",
+			"provider": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"functions": [ "partyNode" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [ "has" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout-resources.ts",
+			"functions": [ "request", "take" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": [ "quads" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [ "has" ]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"authoredGauge",
+				"authoredImage",
+				"authoredText",
+				"rect",
+				"image",
+				"buffViewer"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"authoredGauge",
+				"authoredImage",
+				"authoredText",
+				"authoredButton",
+				"rect",
+				"buffViewer"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/caravan-hire-window.ts",
+			"functions": [
+				"caravanLeadCaption"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"provider": "src/engine/runtime/ui/hud/progression-bars.ts",
+			"functions": [
+				"read"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"functions": [
+				"createMinimapHud",
+				"draw"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"provider": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"functions": [
+				"authoredImage",
+				"authoredText",
+				"authoredButton"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/target-status.ts",
+			"provider": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"functions": [
+				"callback:targetStatus:5"
+			]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": [
+				"has"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/chat-layout.ts",
+			"provider": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"functions": [
+				"text",
+				"measure"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/retained-layout.ts",
+			"provider": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"functions": [
+				"callback:read:1"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/system-message-layout.ts",
+			"provider": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"functions": [
+				"callback:systemMessageLayout:10",
+				"callback:systemMessageLayout:6"
+			]
+		},
+		{
+			"consumer": "src/engine/foundation/ui/text-lines.ts",
+			"provider": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"functions": [
+				"measure",
+				"callback:systemMessageLayout:10"
+			]
+		},
+		{ "consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts", "provider": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "functions": ["createUnderMenuBarV1696", "draw", "activate", "event", "dismiss"] },
+		{ "consumer": "src/engine/runtime/ui/hud/hotbar-hud.ts", "provider": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "functions": ["child", "controlRect"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "provider": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "functions": ["createExtendedQuickslotV1696", "ready", "draw", "activate", "event", "dismiss", "enabled", "setEnabled", "extPage", "skinSlotCount", "localRows", "localBinding", "setLocal", "altSlot", "syncClaim"] },
+		{ "consumer": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "provider": "src/engine/runtime/ui/hud/hud-draw.ts", "functions": ["image", "retainedHud"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "provider": "src/engine/runtime/ui/hud/hud-draw.ts", "functions": ["authoredImage", "authoredButton", "authoredText"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "provider": "src/engine/runtime/ui/hud/hotbar-hud.ts", "functions": ["quickSlotCell"] },
+		{ "consumer": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "provider": "src/engine/runtime/ui/hud/interface-skin.ts", "functions": ["v1696", "text", "revision"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "provider": "src/engine/runtime/ui/hud/interface-skin.ts", "functions": ["v1696", "text"] },
+		{ "consumer": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "provider": "src/engine/runtime/ui/hud/v1696-resources.ts", "functions": ["hud"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "provider": "src/engine/runtime/ui/hud/v1696-resources.ts", "functions": ["hud"] },
+		{ "consumer": "src/engine/runtime/runtime.ts", "provider": "src/engine/runtime/platform/platform.ts", "functions": ["v1696Quickslots", "saveV1696Quickslots", "claimAltDigits"] },
+		{ "consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts", "provider": "src/engine/runtime/ui/hud/interface-skin.ts", "functions": ["v1696"] },
+		{ "consumer": "src/engine/runtime/ui/hud/under-bar-hud.ts", "provider": "src/engine/runtime/ui/hud/v1696-resources.ts", "functions": ["hud"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "provider": "src/engine/runtime/ui/hud/interface-skin.ts", "functions": ["v1696", "text"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "provider": "src/engine/runtime/ui/hud/v1696-resources.ts", "functions": ["hud"] },
+		{ "consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "provider": "src/engine/runtime/ui/ui.ts", "functions": ["extendedOrigin"] },
+		{
+			"consumer": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts",
+			"provider": "src/engine/runtime/runtime.ts",
+			"functions": ["loadV1696Quickslots", "saveV1696Quickslots", "claimAltDigits"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"functions": ["createOptionWindowV1696", "draw", "activate", "videoScrollMaxV1696", "inputScrollMaxV1696"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow", "hide", "show", "setText", "setTint", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/hud/interface-skin.ts",
+			"functions": ["text"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/party-summon-v1696.ts",
+			"functions": ["createPartySummonV1696Views", "view", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-summon-v1696.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow", "control", "show", "setText", "setTint", "setId", "setLabel", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-summon-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/party-recall-view.ts",
+			"functions": ["createPartyRecallViews", "view", "size", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-recall-view.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow", "control", "show", "setText", "setImage", "setId", "setLabel", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/party-recall-view.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/title/title.ts",
+			"provider": "src/engine/runtime/ui/ui.ts",
+			"functions": ["callback:createTitleUi:2"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/title/later-title.ts",
+			"provider": "src/engine/runtime/ui/title/title.ts",
+			"functions": ["image", "text"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/ui.ts",
+			"provider": "src/engine/runtime/ui/hud/reverse-party-v1696.ts",
+			"functions": ["createReversePartyV1696Views", "view", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/reverse-party-v1696.ts",
+			"provider": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"functions": ["createResLayoutWindow", "control", "show", "setText", "setId", "setLabel", "draw"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/reverse-party-v1696.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/reverse-party-v1696.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["has"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts",
+			"provider": "src/engine/runtime/ui/resources/resources.ts",
+			"functions": ["size"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-guild-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-guild-relations.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/engine/runtime/ui/hud/v1696-community-window.ts",
+			"provider": "src/engine/runtime/ui/text/text.ts",
+			"functions": ["quads"]
+		},
+		{
+			"consumer": "src/viewer.ts",
+			"provider": "src/engine/runtime/viewer-runtime.ts",
+			"functions": ["startViewerRuntime"]
+		},
+		{
+			"consumer": "src/engine/runtime/viewer-runtime.ts",
+			"provider": "src/engine/runtime/characters/characters.ts",
+			"functions": ["viewerCatalogueDemand", "createCharacterPresentation", "dispose"]
+		},
+		{
+			"consumer": "src/engine/runtime/viewer-runtime.ts",
+			"provider": "src/engine/runtime/random/random.ts",
+			"functions": ["createPresentationRandom"]
+		},
+		{
+			"consumer": "src/engine/runtime/viewer-runtime.ts",
+			"provider": "src/engine/runtime/assets/assets.ts",
+			"functions": ["createAssets", "textureFeatures", "dispose"]
+		},
+		{
+			"consumer": "src/engine/runtime/viewer-runtime.ts",
+			"provider": "src/engine/runtime/renderer/renderer.ts",
+			"functions": ["createRenderer", "textureFeatures", "dispose"]
 		}
 	],
 	"boundaries": [
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "frame.resources.size",
+			"function": "combo",
+			"kind": "callback",
+			"reason": "The option combo chrome reads image dimensions from the frame's resource owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawChoices",
+			"kind": "callback",
+			"reason": "The open option list uses the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "skin.text",
+			"function": "gameRow",
+			"kind": "callback",
+			"reason": "The interface skin supplies later-client text for unavailable option rows."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "skin.text",
+			"function": "drawGame",
+			"kind": "callback",
+			"reason": "The interface skin supplies the later game sub-tab captions."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "gameRow",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawGame",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "combo",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "videoSlot",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawVideo",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawInput",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawBinding",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "drawAudioRow",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/option-window-v1696.ts",
+			"expression": "input.copy",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The option window reads captions through the copy lookup supplied with its input."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "drawMode",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/v1696-party-match-card.ts",
+			"expression": "input.masteryIcon",
+			"function": "slot",
+			"kind": "callback",
+			"reason": "The UI resolves mastery icons from its skill catalogue for the member card."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "paint.input.hudCopy",
+			"function": "copy",
+			"kind": "callback",
+			"reason": "The party window borrows the UI's localized text lookup."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "input.memberPortrait",
+			"function": "drawHeader",
+			"kind": "callback",
+			"reason": "The UI draws the local member's existing portrait in the later window."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "paint.input.memberPortrait",
+			"function": "drawMember",
+			"kind": "callback",
+			"reason": "The UI draws existing party portraits in the later window's slots."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "deps.skin.text",
+			"function": "button",
+			"kind": "callback",
+			"reason": "The party window borrows later-client button captions from the skin owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "deps.skin.text",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The party window borrows its caption from the skin owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "frame.windowPlacement.frame",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The UI owns the free party window's drag placement."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "frame.resources.has",
+			"function": "button",
+			"kind": "callback",
+			"reason": "The party window checks later button faces through the UI frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "frame.resources.size",
+			"function": "bar",
+			"kind": "callback",
+			"reason": "The party window's slot bars read their end pieces' widths through the UI frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "frame.resources.has",
+			"function": "bar",
+			"kind": "callback",
+			"reason": "The party window's slot bars check their pieces through the UI frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-window-v1696.ts",
+			"expression": "frame.text.quads",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The party window draws its caption through the UI text owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.skin.v1696",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The menu borrows the interface skin selection from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.skin.v1696",
+			"function": "activate",
+			"kind": "callback",
+			"reason": "The menu rejects stale controls when the interface skin turns off."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.skin.text",
+			"function": "drawButton",
+			"kind": "callback",
+			"reason": "The menu borrows later-client caption lookup from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.layouts.request",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The menu requests its layout on demand from the UI's layout owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.layouts.take",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The menu reads its layout from the UI's layout owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "frame.resources.has",
+			"function": "drawButton",
+			"kind": "callback",
+			"reason": "The menu checks button-face availability through the UI frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.route",
+			"function": "activate",
+			"kind": "callback",
+			"reason": "The menu routes whispers through the existing UI activation owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.runAction",
+			"function": "activate",
+			"kind": "callback",
+			"reason": "The menu sends actions through the existing UI action owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-menu-hud.ts",
+			"expression": "deps.sendGameplay",
+			"function": "activate",
+			"kind": "callback",
+			"reason": "The menu borrows the UI's gameplay command sender."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/v1696-macro-pages.ts",
+			"expression": "view.input.iconPath",
+			"function": "resolveIcon",
+			"kind": "callback",
+			"reason": "The UI owner lends its cached icon resolver to the macro pages for skill and inventory icons."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/v1696-windows.ts",
+			"expression": "deps.skin.text",
+			"function": "window",
+			"kind": "callback",
+			"reason": "The layout window resolves its authored text through the interface skin owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/collection-book-view.ts",
+			"expression": "copy",
+			"function": "collectionBookView",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Collection Book view: the view asks for its window strings by key and never reads the text tables itself."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/battle-arena-view.ts",
+			"expression": "copy",
+			"function": "battleArenaView",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Battle Arena view: the view asks for its window strings by key and never reads the text tables itself."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/battle-arena-view.ts",
+			"expression": "copy",
+			"function": "battleArenaConfirmLine",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Battle Arena confirm box's question, as to the panel."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/styria-view.ts",
+			"expression": "copy",
+			"function": "styriaView",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Styria view: the view asks for its window strings by key and never reads the text tables itself."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/styria-view.ts",
+			"expression": "copy",
+			"function": "styriaScoreOps",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Styria view: the view asks for its window strings by key and never reads the text tables itself."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/styria-view.ts",
+			"expression": "copy",
+			"function": "styriaResultOps",
+			"kind": "callback",
+			"reason": "The renderer (ui.ts) lends its copy lookup (hudCopy) to the Styria view: the view asks for its window strings by key and never reads the text tables itself."
+		},
 		{
 			"file": "src/engine/runtime/characters/viewer-queries.ts",
 			"expression": "resourceFor",
@@ -2830,6 +3928,13 @@
 			"function": "linkedRide",
 			"kind": "callback",
 			"reason": "Port-only 3D viewer query: the characters owner lends its synchronous catalogue lookup to tell whether the entity's model rides a linked ride the viewer must wait for."
+		},
+		{
+			"file": "src/engine/runtime/characters/viewer-queries.ts",
+			"expression": "resourceFor",
+			"function": "describe",
+			"kind": "callback",
+			"reason": "Port-only 3D viewer query: the characters owner lends its synchronous catalogue lookup so a batch description reads the same resource the draw resolves (#5204 item 3 PR B)."
 		},
 		{
 			"file": "src/engine/runtime/assets/worker/packs/persistent.ts",
@@ -2875,10 +3980,10 @@
 		},
 		{
 			"file": "src/engine/runtime/renderer/characters/palette-streams.ts",
-			"expression": "gpu!",
-			"function": "update",
+			"expression": "gpu",
+			"function": "gpuStream",
 			"kind": "callback",
-			"reason": "Optional GeometryCommands GPU palette producer; false selects the CPU palette path."
+			"reason": "Optional GeometryCommands GPU palette producer; false reports the batch as declined (no CPU palette stands in)."
 		},
 		{
 			"file": "src/engine/runtime/renderer/device/animation.ts",
@@ -2886,6 +3991,27 @@
 			"function": "encode",
 			"kind": "callback",
 			"reason": "Optional device-owned GpuTimingFrame callback for the skeletal compute pass."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/index-cull.ts",
+			"expression": "timing?.pass",
+			"function": "encode",
+			"kind": "callback",
+			"reason": "Optional device-owned GpuTimingFrame callback for the terrain index cull compute pass."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/weather-particles.ts",
+			"expression": "timing?.pass",
+			"function": "encode",
+			"kind": "callback",
+			"reason": "Optional device-owned GpuTimingFrame callback for the weather drop step and compaction pass."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/object-cull.ts",
+			"expression": "timing?.pass",
+			"function": "encode",
+			"kind": "callback",
+			"reason": "Optional device-owned GpuTimingFrame callback for the world object cull compute pass."
 		},
 		{
 			"file": "src/engine/runtime/renderer/device/particles.ts",
@@ -2911,9 +4037,9 @@
 		{
 			"file": "src/engine/runtime/assets/worker/loader.ts",
 			"expression": "restart",
-			"function": "syncWork",
+			"function": "restartStallWindows",
 			"kind": "callback",
-			"reason": "Stall-window restarts of the downloads in flight (loader.ts downloadAttempt): a synchronous span restarts each attempt's own restart closure when the loop frees."
+			"reason": "Stall-window restarts of the downloads in flight (loader.ts downloadAttempt): a synchronous span (syncWork) or a world decode (decodeWorld) restarts each attempt's own restart closure when it ends."
 		},
 		{
 			"file": "src/engine/runtime/platform/keep-awake.ts",
@@ -3079,7 +4205,7 @@
 		{
 			"file": "src/engine/runtime/characters/dock-preview.ts",
 			"expression": "resources.ready",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "The synchronous wardrobe map visits every required part through the parent's bounded resource admission before testing readiness."
 		},
@@ -3149,7 +4275,7 @@
 		{
 			"file": "src/engine/runtime/renderer/characters/characters.ts",
 			"expression": "probe?.characterCount",
-			"function": "poseFor",
+			"function": "resolvePose",
 			"kind": "callback",
 			"reason": "Optional synchronous frame-owner observer; records render stages and pose counts without changing the frame. Replaces source rewriting."
 		},
@@ -3185,6 +4311,20 @@
 			"file": "src/engine/runtime/renderer/characters/characters.ts",
 			"expression": "probe?.characterCount",
 			"function": "retireUnplanned",
+			"kind": "callback",
+			"reason": "Optional synchronous frame-owner observer; records render stages and pose counts without changing the frame. Replaces source rewriting."
+		},
+		{
+			"file": "src/engine/runtime/renderer/characters/characters.ts",
+			"expression": "probe?.characterCount",
+			"function": "instanceRows",
+			"kind": "callback",
+			"reason": "Optional synchronous frame-owner observer; records render stages and pose counts without changing the frame. Replaces source rewriting."
+		},
+		{
+			"file": "src/engine/runtime/renderer/characters/characters.ts",
+			"expression": "probe?.characterCount",
+			"function": "admitBatch",
 			"kind": "callback",
 			"reason": "Optional synchronous frame-owner observer; records render stages and pose counts without changing the frame. Replaces source rewriting."
 		},
@@ -3365,6 +4505,27 @@
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "republish",
+			"function": "applyCharacterVisibility",
+			"kind": "callback",
+			"reason": "Characters.ts lends the frame's republisher (actor-clock.ts) to the visibility phase; held copies republish through it (#4751)."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "republish",
+			"function": "presentEmission",
+			"kind": "callback",
+			"reason": "Characters.ts lends the frame's republisher (actor-clock.ts) to the emission phase; the hidden SILK COS copy republishes through it (#4751)."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "republish",
+			"function": "publishCharacters",
+			"kind": "callback",
+			"reason": "Characters.ts lends the frame's republisher (actor-clock.ts) to the publication point; a hidden actor's copy republishes through it (#4751)."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
 			"expression": "entityLod.distance",
 			"function": "applyCharacterVisibility",
 			"kind": "callback",
@@ -3484,6 +4645,27 @@
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "costumeDoll.request",
+			"function": "publishCharacters",
+			"kind": "callback",
+			"reason": "The parent costume-doll owner learns whether a Spirit costume is on before the portrait publication."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "costumeDoll.step",
+			"function": "publishCharacters",
+			"kind": "callback",
+			"reason": "The parent costume-doll owner builds the inventory doll's costume-free clone at the portrait publication point."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
+			"expression": "costumeDoll.glow",
+			"function": "publishCharacters",
+			"kind": "callback",
+			"reason": "The parent costume-doll owner supplies the clone's glow holder at the same publication point."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-finalize.ts",
 			"expression": "resources.ready",
 			"function": "publishCharacters",
 			"kind": "callback",
@@ -3520,7 +4702,7 @@
 		{
 			"file": "src/engine/runtime/characters/mall-preview.ts",
 			"expression": "resources.ready",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "The mall preview checks every planned resource through the forwarded parent admission owner."
 		},
@@ -3660,30 +4842,51 @@
 		{
 			"file": "src/engine/runtime/characters/presentation-actions.ts",
 			"expression": "effects.phases",
-			"function": "callback:flatMap:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Effect owner provides ready/wait/shot motion tables; synchronously borrowed from characters.ts at the original action-phase position."
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-actions.ts",
 			"expression": "appearanceRef",
-			"function": "callback:flatMap:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Parent reference-appearance helper resolves the model id; synchronously borrowed from characters.ts at the original action-phase position."
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-actions.ts",
 			"expression": "resources.animation",
-			"function": "callback:filter:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Character resource owner admits the requested authored motion; synchronously borrowed from characters.ts at the original action-phase position."
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-actions.ts",
 			"expression": "resources.animation",
-			"function": "callback:map:0",
+			"function": "step",
 			"kind": "callback",
-			"reason": "Character resource owner admits the requested authored motion; synchronously borrowed from characters.ts at the original action-phase position."
+			"reason": "Character resource owner admits the clock's BAN phases against the caster's current body before the cast publishes layers; synchronously borrowed from characters.ts at the original action-phase position."
+		},
+		{
+			"file": "src/engine/runtime/characters/fortress-flags.ts",
+			"expression": "resources.ready",
+			"function": "flagActor",
+			"kind": "callback",
+			"reason": "Banner models and crests borrow the parent resource admission barrier."
+		},
+		{
+			"file": "src/engine/runtime/characters/fortress-flags.ts",
+			"expression": "resources.plan",
+			"function": "flagActor",
+			"kind": "callback",
+			"reason": "Banner model and crest residency is planned before the banner publishes."
+		},
+		{
+			"file": "src/engine/runtime/characters/fortress-flags.ts",
+			"expression": "renderer.setCharacterAssembly",
+			"function": "flagActor",
+			"kind": "callback",
+			"reason": "Fortress banners use the parent renderer's model assembly path; a crest part skins the cloth."
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-auxiliary.ts",
@@ -3702,7 +4905,7 @@
 		{
 			"file": "src/engine/runtime/characters/presentation-auxiliary.ts",
 			"expression": "resources.ready",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Admit booth models and particle programs before publishing their assembly."
 		},
@@ -3800,7 +5003,7 @@
 		{
 			"file": "src/engine/runtime/characters/actor-appearance.ts",
 			"expression": "resources.ready",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Characters owner lends its synchronous resource admission and clip lookup to the per-actor phase; the original loop made the same calls."
 		},
@@ -3820,10 +5023,10 @@
 		},
 		{
 			"file": "src/engine/runtime/characters/actor-appearance.ts",
-			"expression": "resources.failed",
+			"expression": "resources.gone",
 			"function": "resolve",
 			"kind": "callback",
-			"reason": "Port-only: a character seen for the first time waits unseen for its worn parts; the resource owner's failure query, read synchronously, ends the wait for a part that keeps failing."
+			"reason": "Port-only: a character seen for the first time waits unseen for its worn parts; the resource owner's gone query, read synchronously, ends the wait only for a part that can never arrive this page, so a transient failure keeps the wearer unseen (#4472)."
 		},
 		{
 			"file": "src/engine/runtime/characters/actor-appearance.ts",
@@ -4310,6 +5513,13 @@
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-events.ts",
+			"expression": "castYaw",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "The actor-motion state owner lends the body yaw a cast left (castFacing / castYawRelease) through characters.ts; a mover spawns with the source object's yaw (#4599)."
+		},
+		{
+			"file": "src/engine/runtime/characters/presentation-events.ts",
 			"expression": "effects.step",
 			"function": "step",
 			"kind": "callback",
@@ -4472,14 +5682,14 @@
 		{
 			"file": "src/engine/runtime/characters/presentation-events.ts",
 			"expression": "localMover",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Current frame presentation-sample owner lends this synchronous operation through characters.ts; effect and hit order remain unchanged."
 		},
 		{
 			"file": "src/engine/runtime/characters/presentation-events.ts",
 			"expression": "logicalPose",
-			"function": "callback:map:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Current frame presentation-sample owner lends this synchronous operation through characters.ts; effect and hit order remain unchanged."
 		},
@@ -4549,16 +5759,9 @@
 		{
 			"file": "src/engine/runtime/characters/effects/effects.ts",
 			"expression": "duration",
-			"function": "callback:filter:0",
+			"function": "callback:array:0",
 			"kind": "callback",
 			"reason": "Character resource duration lookup forwarded through presentation-events for effect retention filters."
-		},
-		{
-			"file": "src/engine/runtime/characters/effects/effects.ts",
-			"expression": "duration",
-			"function": "callback:every:0",
-			"kind": "callback",
-			"reason": "Character resource duration lookup forwarded through presentation-events for completed effect animations."
 		},
 		{
 			"file": "src/engine/runtime/characters/effects/effects.ts",
@@ -4594,6 +5797,922 @@
 			"function": "readBytes",
 			"kind": "callback",
 			"reason": "Asset loader keeps each accepted chunk through ReadBytesOptions so a stalled read resumes after it (#3354); callers that do not resume leave it absent."
+		},
+		{
+			"file": "src/engine/runtime/assets/worker/packs/shared-blocks.ts",
+			"expression": "want.resolve",
+			"function": "serve",
+			"kind": "callback",
+			"reason": "Queued block member: each want carries its own caller's promise settlement, settled once when the member is served or fails (shared-blocks, #4324)."
+		},
+		{
+			"file": "src/engine/runtime/assets/worker/packs/shared-blocks.ts",
+			"expression": "want.reject",
+			"function": "serve",
+			"kind": "callback",
+			"reason": "Queued block member: each want carries its own caller's promise settlement, settled once when the member is served or fails (shared-blocks, #4324)."
+		},
+		{
+			"file": "src/engine/runtime/assets/worker/packs/shared-blocks.ts",
+			"expression": "queued.reject",
+			"function": "abandon",
+			"kind": "callback",
+			"reason": "Queued block member: each want carries its own caller's promise settlement, settled once when the member is served or fails (shared-blocks, #4324)."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/gpu-allocation-meter.ts",
+			"expression": "drop",
+			"function": "runFinalizedRelease",
+			"kind": "callback",
+			"reason": "The finalization registry hands back the release closure a counted resource registered (the held value, never the resource): invoking it returns the resource's bytes to the GPU totals (#4545)."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/gpu-allocation-meter.ts",
+			"expression": "finalizer?.register",
+			"function": "countedRelease",
+			"kind": "callback",
+			"reason": "The injected finalization registry (the platform's, or a test's fake): each counted resource registers the release it owes in case nothing destroys it (#4545)."
+		},
+		{
+			"file": "src/engine/runtime/renderer/device/gpu-allocation-meter.ts",
+			"expression": "finalizer?.unregister",
+			"function": "withdrawRelease",
+			"kind": "callback",
+			"reason": "A destroyed resource withdraws the release it registered with the injected finalization registry (#4545)."
+		},
+		{
+			"file": "src/engine/runtime/ui/res-layout/res-layout.ts",
+			"expression": "draw.lookup",
+			"function": "controlText",
+			"kind": "callback",
+			"reason": "The window owner supplies localized text for authored keys (createResLayoutWindow's options.text, carried on each control's draw)."
+		},
+		{
+			"file": "src/engine/foundation/gameplay/pk-status.ts",
+			"expression": "text",
+			"function": "pkStatusTooltip",
+			"kind": "callback",
+			"reason": "The player gauge (hud/player-gauge-hud.ts) lends the renderer's copy lookup (hudCopy, lent by ui.ts) to the PK tooltip: the tooltip asks for its strings by key and never reads the text tables itself."
+		},
+		{
+			"file": "src/engine/foundation/ui/buff-viewer.ts",
+			"expression": "skill",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "The HUD owners that draw buff viewers (player gauge, party board, target window) lend the skill lookup ui.ts gives them (skillsOf); the viewer asks for each buff's skill and never reads the skill tables itself."
+		},
+		{
+			"file": "src/engine/foundation/ui/fortress-mini-info.ts",
+			"expression": "text",
+			"function": "fortressMiniIndicators",
+			"kind": "callback",
+			"reason": "The player gauge (hud/player-gauge-hud.ts) lends the renderer's copy lookup (hudCopy, lent by ui.ts) to the fortress mini indicators: they ask for their strings by key and never read the text tables themselves."
+		},
+		{
+			"file": "src/engine/foundation/ui/target-status.ts",
+			"expression": "copy",
+			"function": "targetStatus",
+			"kind": "callback",
+			"reason": "The target window (hud/target-window-hud.ts) lends the renderer's copy lookup (hudCopy, lent by ui.ts) to the target status rows: they ask for their strings by key and never read the text tables themselves."
+		},
+		{
+			"file": "src/engine/foundation/ui/chat-layout.ts",
+			"expression": "size",
+			"function": "image",
+			"kind": "callback",
+			"reason": "Called with the resource size lookup, which hud/chat-hud.ts passes on from the deps ui.ts lends it; the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/foundation/ui/chat-layout.ts",
+			"expression": "copy",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "Called with the localized copy lookup (hudCopy), which hud/chat-hud.ts passes on from the deps ui.ts lends it; the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/foundation/ui/chat-presentation.ts",
+			"expression": "copy",
+			"function": "chatLineText",
+			"kind": "callback",
+			"reason": "Called with the localized copy lookup (hudCopy), which hud/chat-hud.ts passes on from the deps ui.ts lends it; the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/foundation/ui/region-banner.ts",
+			"expression": "glyphs",
+			"function": "regionBannerQuads",
+			"kind": "callback",
+			"reason": "Called with the glyph measure of the lent text owner, which hud/chat-hud.ts passes on from the deps ui.ts lends it; the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/foundation/ui/system-message-layout.ts",
+			"expression": "size",
+			"function": "systemMessageLayout",
+			"kind": "callback",
+			"reason": "Called with the resource size lookup, which hud/chat-hud.ts passes on from the deps ui.ts lends it; the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"expression": "resources.has",
+			"function": "drawDeparture",
+			"kind": "callback",
+			"reason": "ui.ts lends its UI resource owner to the buff board; the board asks whether each icon is admitted before drawing it."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"expression": "resources.has",
+			"function": "drawTimer",
+			"kind": "callback",
+			"reason": "ui.ts lends its UI resource owner to the buff board; the board asks whether each icon is admitted before drawing it."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"expression": "resources.has",
+			"function": "drawSuppression",
+			"kind": "callback",
+			"reason": "ui.ts lends its UI resource owner to the buff board; the board asks whether each icon is admitted before drawing it."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/buff-board-hud.ts",
+			"expression": "resources.has",
+			"function": "drawIcon",
+			"kind": "callback",
+			"reason": "ui.ts lends its UI resource owner to the buff board; the board asks whether each icon is admitted before drawing it."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatScroll.offset",
+			"function": "drawChat",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatScroll.offset, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "experimental.state",
+			"function": "drawChat",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls experimental.state, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatLinksOn",
+			"function": "drawChat",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatLinksOn, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatLinkHud.labels",
+			"function": "drawChat",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatLinkHud.labels, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "experimental.state",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls experimental.state, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatLinksOn",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatLinksOn, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatLinkHud.labels",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatLinkHud.labels, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "hudCopy",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls hudCopy, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "text",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatScroll.offset",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatScroll.offset, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.run",
+			"function": "measure",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.run, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.height",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.height, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "chatScroll.geometry",
+			"function": "drawChat",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls chatScroll.geometry, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "statusScroll.offset",
+			"function": "drawStatus",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls statusScroll.offset, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "callback:systemMessageLayout:6",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "statusScroll.offset",
+			"function": "callback:read:1",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls statusScroll.offset, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.run",
+			"function": "callback:systemMessageLayout:10",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.run, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "statusScroll.geometry",
+			"function": "drawStatus",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls statusScroll.geometry, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "drawTransientBanners",
+			"function": "drawMessages",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls drawTransientBanners, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.extentHeight",
+			"function": "drawMessages",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.extentHeight, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "hudMessages.step",
+			"function": "drawMessages",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls hudMessages.step, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "drawWhispers",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawWhispers",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls hudCopy, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "text.quads",
+			"function": "drawStatusFilter",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawStatusFilter",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls hudCopy, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "resources.has",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls resources.has, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/chat-hud.ts",
+			"expression": "hudCopy",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "chat-hud.ts calls hudCopy, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/guide-icons-hud.ts",
+			"expression": "sendGameplay",
+			"function": "drawLetterAlarm",
+			"kind": "callback",
+			"reason": "guide-icons-hud.ts calls sendGameplay, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/guide-icons-hud.ts",
+			"expression": "experimental.state",
+			"function": "drawMacroGuide",
+			"kind": "callback",
+			"reason": "guide-icons-hud.ts calls experimental.state, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/guide-icons-hud.ts",
+			"expression": "resources.size",
+			"function": "drawMacroGuide",
+			"kind": "callback",
+			"reason": "guide-icons-hud.ts calls resources.size, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/guide-icons-hud.ts",
+			"expression": "serverEventLayout",
+			"function": "drawMacroGuide",
+			"kind": "callback",
+			"reason": "guide-icons-hud.ts calls serverEventLayout, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "experimental.state",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "cosCommandContext",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "localization.text",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "hudCopy",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "iconPath",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "resources.has",
+			"function": "quickSlotCell",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "resources.has",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "iconPath",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hotbar-hud.ts",
+			"expression": "resources.has",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The hotbar borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "resources.has",
+			"function": "authoredGauge",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.buffViewer",
+			"function": "buffViewer",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.rect",
+			"function": "rect",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredImage",
+			"function": "authoredImage",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredText",
+			"function": "authoredText",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredSkillPoints",
+			"function": "authoredSkillPoints",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredButton",
+			"function": "authoredButton",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.image",
+			"function": "image",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.button",
+			"function": "button",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.itemEffects",
+			"function": "itemEffects",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.itemCount",
+			"function": "itemCount",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.beginWindow",
+			"function": "beginWindow",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.closeButton",
+			"function": "closeButton",
+			"kind": "callback",
+			"reason": "hud-draw.ts calls primitives.closeButton, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredLabeledButton",
+			"function": "authoredLabeledButton",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.authoredChrome",
+			"function": "authoredChrome",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/hud-draw.ts",
+			"expression": "primitives.nativeFrame",
+			"function": "nativeFrame",
+			"kind": "callback",
+			"reason": "The UI lends this frame drawing primitive to the HUD drawing owner."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/main-popup-hud.ts",
+			"expression": "resources.size",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "main-popup-hud.ts calls resources.size, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/main-popup-hud.ts",
+			"expression": "hudCopy",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "main-popup-hud.ts calls hudCopy, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/main-popup-hud.ts",
+			"expression": "inventorySortButton",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "main-popup-hud.ts calls inventorySortButton, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/main-popup-hud.ts",
+			"expression": "text.quads",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "main-popup-hud.ts calls text.quads, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "deps.skin.v1696",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The minimap borrows the interface skin selection from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "deps.v1696.hud",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The minimap borrows the later HUD layouts from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "frame.resources.has",
+			"function": "drawLaterButton",
+			"kind": "callback",
+			"reason": "The minimap checks availability of the later button faces through the UI frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "mapHud.guideWaypoint",
+			"function": "addWaypoint",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "resources.has",
+			"function": "sprite",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "minimapResources.dungeons",
+			"function": "drawMarkers",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "minimapResources.art",
+			"function": "drawMarkers",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "experimental.state",
+			"function": "drawMarkers",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "minimapResources.positions",
+			"function": "drawMarkers",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "minimapResources.rooms",
+			"function": "drawLabels",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/minimap-hud.ts",
+			"expression": "minimapResources.dungeons",
+			"function": "drawLabels",
+			"kind": "callback",
+			"reason": "The minimap borrows this owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"expression": "pictureClip",
+			"function": "drawRow",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"expression": "iconPath",
+			"function": "drawRow",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawRow",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"expression": "skillsOf",
+			"function": "drawRow",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/party-board-hud.ts",
+			"expression": "deps.caravanHireLeadRequest",
+			"function": "activate",
+			"kind": "callback",
+			"reason": "party-board-hud.ts calls deps.caravanHireLeadRequest, which ui.ts lends it (through its deps, the frame or the HUD view); the flow cannot follow a value lent across the owner boundary."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "deps.skin.v1696",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player gauge borrows the interface skin selection from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "deps.skin.revision",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player and pet retained layouts track changes to the interface skin."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "deps.v1696.hud",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player gauge borrows the later HUD layouts from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.has",
+			"function": "drawVital",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "text.run",
+			"function": "callback:array:0",
+			"kind": "callback",
+			"reason": "The player gauge measures its HP readout with the text owner the frame carries (UiAuthoredFrame.text, lent by ui.ts)."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawAbilities",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.size",
+			"function": "drawAnimatedBerserk",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.has",
+			"function": "drawAnimatedBerserk",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.has",
+			"function": "drawPlayerSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "pictureClip",
+			"function": "drawPlayerSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawPlayerSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.has",
+			"function": "drawPetSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "pictureClip",
+			"function": "drawPetSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "hudCopy",
+			"function": "drawPetSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "resources.size",
+			"function": "drawPetSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "skillsOf",
+			"function": "drawPetSection",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "experimental.state",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "hudCopy",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/player-gauge-hud.ts",
+			"expression": "iconPath",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The player gauge borrows this lookup or owner operation from the UI for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "deps.skin.v1696",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The target window borrows the interface skin selection from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "deps.v1696.hud",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The target window borrows the later HUD layouts from the UI."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "resources.has",
+			"function": "drawPetBuffs",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "skillsOf",
+			"function": "drawBuffs",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "text.run",
+			"function": "callback:targetStatus:5",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "text.quads",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{
+			"file": "src/engine/runtime/ui/hud/target-window-hud.ts",
+			"expression": "structureRemoveAction",
+			"function": "draw",
+			"kind": "callback",
+			"reason": "The UI lends this owner operation to the HUD drawing code for the current frame."
+		},
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.skin.v1696", "function": "layout", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.v1696.hud", "function": "layout", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.v1696.hud", "function": "paintImage", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.draw.image", "function": "paintImage", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "frame.text.quads", "function": "paintText", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.collectionBook", "function": "paintMenuRow", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.skin.text", "function": "paintMenuRow", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.draw.image", "function": "paintGauge", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.levels.get", "function": "paintBar", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.spGauge.current", "function": "paintBar", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.skin.text", "function": "paintBar", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.draw.retainedHud", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.spGauge.current", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.skin.revision", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.collectionBook", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.collectionBook", "function": "activate", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.route", "function": "activate", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts", "expression": "deps.runAction", "function": "activate", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "ready", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.v1696.hud", "function": "ready", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.loadV1696Quickslots", "function": "load", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.saveV1696Quickslots", "function": "save", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.hotbar.quickSlotCell", "function": "drawNode", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.draw.authoredButton", "function": "drawNode", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.draw.authoredText", "function": "drawNode", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.draw.authoredImage", "function": "drawNode", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.text", "function": "drawNode", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.v1696.hud", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.extendedOrigin", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-bar-hud.ts", "expression": "deps.skin.v1696", "function": "layout", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/under-bar-hud.ts", "expression": "deps.v1696.hud", "function": "layout", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "expression": "deps.skin.v1696", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "expression": "deps.skin.v1696", "function": "activate", "kind": "callback", "reason": "The skin gates the later options draft even before the next frame." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "expression": "deps.v1696.hud", "function": "draw", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "expression": "deps.skin.text", "function": "drawOptions", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-hud.ts", "expression": "deps.v1696.hud", "function": "drawOptions", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "localRows", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "localBinding", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "skinSlotCount", "kind": "callback", "reason": "The UI lends this operation to the optional v1.696 HUD owner." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "setLocal", "kind": "callback", "reason": "The skin gates local writes before the next frame." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "activate", "kind": "callback", "reason": "The skin gates later bar actions before the next frame." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "event", "kind": "callback", "reason": "The skin gates later bar drags before the next frame." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "syncClaim", "kind": "callback", "reason": "The skin gates ownership of the optional Alt shortcuts." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.v1696.hud", "function": "syncClaim", "kind": "callback", "reason": "The layout must be available before the optional shortcuts are claimed." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.claimAltDigits", "function": "syncClaim", "kind": "callback", "reason": "The platform reserves Alt digits only while the later second bar owns them." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.skin.v1696", "function": "altSlot", "kind": "callback", "reason": "The skin gates the optional Alt shortcut dispatch." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.v1696.hud", "function": "drawSecondLabel", "kind": "callback", "reason": "The first bar supplies the second bar's fallback label positions." },
+		{ "file": "src/engine/runtime/ui/hud/extended-quickslot-v1696.ts", "expression": "deps.draw.authoredText", "function": "drawSecondLabel", "kind": "callback", "reason": "The frame owner draws the second bar's shortcut captions." },
+		{
+			"file": "src/engine/runtime/ui/hud/under-menu-bar-v1696.ts",
+			"expression": "frame.resources.size",
+			"function": "callback:map:0",
+			"kind": "callback",
+			"reason": "The UI lends the frame resource size lookup to the later underbar menu frame."
 		}
 	],
 	"sequences": [
@@ -4638,8 +6757,8 @@
 		{
 			"file": "src/engine/runtime/runtime.ts",
 			"function": "frame",
-			"sourceSha256": "893da64950193bd65446cd52e4606326470850be5d3b216b693d5e9b1dfc6b6d",
-			"reason": "AEBD90 synchronously waits for visibility before AEC180 advances EFP ticks. The browser issues the GPU readback from the frame, but the answer is delivered between frames and folded into the next frame's advance: AEC0D0 ramps alpha at 1.5 per ms, so consuming it a frame late changes nothing visible, and no frame waits for the queue to drain (#2573). Ordinary frames issue no readback at all. A hidden frame renders only while a load awaits scene admission - a world entry awaiting game-ready, or a post-login frontend loading phase (loading-dock, loading-create, loading-race: their completion gate waits on the stage the renderer admits, and the frontend's stall watch runs on the step clock these frames advance) - under the same delivery: native keeps updating while inactive (A0F430 OnUpdate; A11650 skips drawing) and finishes loading in CPSMission_OnUpdate (728E10). A visible window that gets no RAF for STARVED_FRAME_MS runs the same delivery-paced maintenance frames. Device disposal cancels pending mapping. Startup also hands the asset owner the device texture features once (port-only texture variants), outside the frame. The frame also derives the own-mover step at its existing call site (the local mover's next frame, or the published own cast displacement adopted as a fixed segment, #1569); the delivery ordering above is unchanged by it. The frame also files terminal asset-failure incidents (#2337) from its existing report block and, on renderer failure, one renderer incident before disposal; both are synchronous sends at existing call sites and do not change the delivery ordering above. The own-mover world also carries the worker's relocation generation (a field read from the published gameplay state at the existing moverWorld call site), so a teleport inside the smoothing bound snaps; the delivery ordering above is unchanged by it. The same report block now files its runtime-error incidents under cause-named codes (#2559: asset_failed with the retry owner's facts, runtime_exception with a bounded stack, asset_offline for fetch bursts and offline, fatal_asset_failed only for the asset worker's death); these are likewise synchronous sends at the existing call site and do not change the delivery ordering above. The frame also suppresses the target selection ring while the followed target is blind-hidden (#2570): a pure read of the published entity and the held V key at the existing setSelectionDecal call site, so the delivery ordering above is unchanged by it. Startup now hands createUi one ports record instead of seventeen positional arguments (#2516); the frame body and its ordering are unchanged by that. The experimental-preferences event also hands the asset owner the HD row's live state on every change (port-only HD textures, #2061), outside the frame; the delivery ordering above is unchanged by it. The viewer startup now hands the asset owner the device texture features once, as startRuntime does (port-only, #2772), outside any frame. Startup now also hands createUi the crest image picker port (#2282), outside the frame; the delivery ordering above is unchanged by it. The same report block now defers an asset_offline filing until fetch failures persist a full OFFLINE_REPORT_GAP_MS after the burst first armed it (#2869), so a burst the retry owner already recovered files nothing, and a failure arriving more than a full gap after the previous one buries the arm so a later blink starts a fresh streak instead of filing the old streak's report; this is a synchronous timing check plus one performance.now read at the existing call site and does not change the delivery ordering above. The own-mover world also carries the worker's terrain-retention flag beside its navigation owner (#3006: a field read from the published gameplay state at the existing moverWorld call site), so the mover steps a retained terrain stand with the same resident seat the worker uses; the delivery ordering above is unchanged by it. The bug report's state provider now also shapes the presented entities' poses for the report's state.json (#2997), read at the existing state call site when a report is composed, outside any frame; the delivery ordering above is unchanged by it. The frame also hands the renderer the seasonal world layers the published event groups switch on (#3265: activeWorldLayers, a fresh set built from gameplay eventGroups each frame beside the existing setWeather call, #3402), a synchronous set the renderer compares by value (sameWorldLayers) so resident slots are re-found only when the layers change; the delivery ordering above is unchanged by it. The hidden frame also runs the renderer's maintenance release (BUG-070: a hidden tab's retired scenes, draws and texture sources otherwise wait for the next visible frame), one synchronous free call beside the skipped renderer.frame that issues no readback and no submit; native keeps freeing its objects from the update path while inactive (A0F430), so the delivery ordering above is unchanged by it. The same report block also drains the character presentation's skipped steps (#3504: a missing action timeline or recovery duration skips that motion) and files each as a degraded client report; a synchronous drain and send at the existing call site, so the delivery ordering above is unchanged by it.",
+			"sourceSha256": "fa29a9aefbf138e03d24992e8de47c96ae12b50dcad322ac0168154e0395979d",
+			"reason": "AEBD90 synchronously waits for visibility before AEC180 advances EFP ticks. The browser issues the GPU readback from the frame, but the answer is delivered between frames and folded into the next frame's advance: AEC0D0 ramps alpha at 1.5 per ms, so consuming it a frame late changes nothing visible, and no frame waits for the queue to drain (#2573). Ordinary frames issue no readback at all. A hidden frame renders only while a load awaits scene admission - a world entry awaiting game-ready, or a post-login frontend loading phase (loading-dock, loading-create, loading-race: their completion gate waits on the stage the renderer admits, and the frontend's stall watch runs on the step clock these frames advance) - under the same delivery: native keeps updating while inactive (A0F430 OnUpdate; A11650 skips drawing) and finishes loading in CPSMission_OnUpdate (728E10). A visible window that gets no RAF for STARVED_FRAME_MS runs the same delivery-paced maintenance frames. Device disposal cancels pending mapping. Startup also hands the asset owner the device texture features once (port-only texture variants), outside the frame. The frame suspends its CPU-time measurement across the awaited readback and resumes it after (port-only frame budget, #5619): only the measurement changes, never when the readback is issued or delivered.",
 			"evidence": "tests/fixtures/native/bsr-query-native.json",
 			"nativeFunction": 11451792,
 			"tests": [
@@ -4648,21 +6767,25 @@
 				"tests/runtime/deferred-particles.test.mjs",
 				"tests/runtime/runtime-failures.test.mjs",
 				"tests/runtime/frontend-settle.test.mjs",
-				"tests/runtime/hidden-render.test.mjs"
+				"tests/runtime/hidden-render.test.mjs",
+				"tests/runtime/gpu-work.test.mjs",
+				"tests/runtime/chat-history.test.mjs",
+				"tests/runtime/native-cadence.test.mjs"
 			]
 		},
 		{
 			"file": "src/engine/runtime/renderer/device/particle-query.ts",
 			"function": "query",
-			"sourceSha256": "5f5a585a19404f5e40d03e73b53ffff290eec615db97f9a1b5291e214309a45d",
-			"reason": "AEBD90 synchronously waits for visibility before AEC180 advances EFP ticks. The browser issues the readback without waiting: the answer is delivered between frames and folded into the next frame's advance (#2573). Ordinary frames issue no readback. Device disposal cancels pending mapping and ends the wait quietly - one all-invisible answer - so a late delivery is skipped instead of wedging on the cancelled readback (#2560).",
+			"sourceSha256": "1d7470f8de5e8937fbe79542829f329c33d90d3c842d3234fdb316f4cfe129c5",
+			"reason": "AEBD90 synchronously waits for visibility before AEC180 advances EFP ticks. The browser issues the readback without waiting: the answer is delivered between frames and folded into the next frame's advance (#2573). Ordinary frames issue no readback. Device disposal cancels pending mapping and ends the wait quietly - one all-invisible answer - so a late delivery is skipped instead of wedging on the cancelled readback (#2560). The query's submit now also counts itself in the device owner's queue-work totals (#4392, port-only diagnostics): one increment beside the existing submit, and the readback delivery above is unchanged by it.",
 			"evidence": "tests/fixtures/native/bsr-query-native.json",
 			"nativeFunction": 11451792,
 			"tests": [
 				"tests/browser/particle-query.test.mjs",
 				"tests/browser/deferred-particles.test.mjs",
 				"tests/runtime/deferred-particles.test.mjs",
-				"tests/runtime/particle-query-dispose.test.mjs"
+				"tests/runtime/particle-query-dispose.test.mjs",
+				"tests/runtime/gpu-work.test.mjs"
 			]
 		}
 	]

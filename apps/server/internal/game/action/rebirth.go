@@ -34,6 +34,30 @@ func worldSpawnFromMission(spawn simulation.Spawn) *enterworld.WorldSpawn {
 
 /*
 ================
+characterWorldDefinition
+
+The catalogue definition of the world the character stands in.
+================
+*/
+func characterWorldDefinition(c *enterworld.Character) (instance.Definition, bool) {
+	return instance.Lookup(instance.ID(domain.CharacterWorldInstance(c)).Definition())
+}
+
+/*
+================
+nativeType0World
+
+Whether the character's world is a type-0 world (the RefGameWorld byte
++0x20 test the native position saves share).
+================
+*/
+func nativeType0World(c *enterworld.Character) bool {
+	definition, ok := characterWorldDefinition(c)
+	return ok && definition.NativeType == 0
+}
+
+/*
+================
 recordedPoint
 
 The point a recall or death records (the native recall and death position
@@ -43,7 +67,7 @@ or nothing when that world is not a type-0 world (the RefGameWorld byte
 ================
 */
 func recordedPoint(c *enterworld.Character, spawn simulation.Spawn) (*domain.WorldPoint, bool) {
-	definition, ok := instance.Lookup(instance.ID(domain.CharacterWorldInstance(c)).Definition())
+	definition, ok := characterWorldDefinition(c)
 	if !ok || definition.NativeType != 0 {
 		return nil, false
 	}
@@ -199,14 +223,52 @@ func (rt *Runtime) appointedRebirth(division string, character *enterworld.Chara
 	}
 	// A character that has never appointed a town is registered at its
 	// race's main-town gate; only a catalogue without that gate falls back
-	// to the starter position. INFERENCE: the server binary is not on this
-	// machine; the owner reports this from the original game.
+	// to the starter position. Natively the v1.188 shard's character
+	// creation stamps the appointment with the race's default teleport
+	// (STORE_EU_GATE for a European, STORE_CH_GATE for a Chinese
+	// character) and town recall reads only that id, so this fallback is
+	// the stamp's whole effect: point 20 GATE_EU, Constantinople - never
+	// Samarkand's GATE_CA (#4490 U8-04; the trail is in ../research).
 	if world.RebirthGateRefID == 0 && world.RebirthPoint == nil {
 		if point, ok := rt.recallDestination(raceTownGateRef(character)); ok {
 			return point
 		}
 	}
 	return travelPoint{spawn: missionSpawnFromWorld(world.RebirthPoint, fallback), world: field}
+}
+
+/*
+================
+SettleDeadExitPlace
+
+The native exit settlement (#4490 U20-10): a character that leaves the
+world dead (life state 2), in a type-0 world, has its saved place
+rewritten to the appointed town recall position before the record is
+released, so the next entry stands in town with the rebirth still to
+choose. Only the place moves: the vitals stay dead, the recorded death
+point stands, and a living player or a corpse inside an instance world
+keeps the place it had. Called from the session-close door (wiring),
+never from inside a character transaction of its own.
+================
+*/
+func (rt *Runtime) SettleDeadExitPlace(division string, c *enterworld.Character) {
+	if c == nil {
+		return
+	}
+	rt.deps.Update(c, "dead-exit-place", func() bool {
+		if c.DeletePending || c.World == nil || enterworld.CharacterAlive(c) {
+			return false
+		}
+		if !nativeType0World(c) {
+			return false
+		}
+		point := rt.appointedRebirth(division, c)
+		next := *c.World
+		next.Spawn = worldSpawnFromMission(point.spawn)
+		c.World = &next
+		setCharacterWorld(c, point.world)
+		return true
+	})
 }
 
 /*
@@ -357,6 +419,11 @@ func (rt *Runtime) HandleLocalRebirth(
 
 	unlock := rt.lockDivision(divisionID)
 	defer unlock()
+	// Port-only: an arena world consumes the request and queues the
+	// fighter's revival (battlearena_revival.go).
+	if result, consumed := rt.battleArenaRebirthRequest(divisionID, character); consumed {
+		return result
+	}
 	return rt.handleRebirthInDoor(divisionID, character, choice, false)
 }
 
@@ -389,6 +456,10 @@ func (rt *Runtime) prepareLocalRebirth(divisionID string, character *enterworld.
 		return nil, false
 	}
 	unlock := rt.lockDivision(divisionID)
+	if arena, consumed := rt.battleArenaRebirthRequest(divisionID, character); consumed {
+		unlock()
+		return func() OpResult { return arena }, true
+	}
 	plan, result, ready := rt.planRebirth(divisionID, character, choice, false)
 	unlock()
 	if !ready {
@@ -401,7 +472,7 @@ func (rt *Runtime) prepareLocalRebirth(divisionID string, character *enterworld.
 		if rt.siegeRebirthRefused(divisionID, plan.before) {
 			return OpResult{}
 		}
-		if rt.flagWarResidentMatch(divisionID, plan.before) != nil {
+		if rt.residentCampMatch(divisionID, plan.before) != nil {
 			return rt.HandleLocalRebirth(divisionID, character, payload)
 		}
 		unlock := rt.lockDivision(divisionID)
@@ -453,7 +524,7 @@ type rebirthPlan struct {
 	before           *enterworld.Character
 	corpse           simulation.WorldState
 	worldKey         string
-	camp             *flagWarMatch
+	camp             campMatch
 	arrival          travelPoint
 	choice           byte
 	candidate        *enterworld.Character
@@ -465,6 +536,10 @@ type rebirthPlan struct {
 	currentWorld     instance.ID
 	arrivalWorld     instance.ID
 }
+
+// beginnerRebirthMaxLevel is the highest level reached up to which the
+// death dialog's rise-where-you-fell choice still revives in place.
+const beginnerRebirthMaxLevel = 10
 
 /*
 ================
@@ -504,16 +579,17 @@ func (rt *Runtime) planRebirth(
 	}
 	// Natively a team death (free-battle capes, arena) revives where
 	// it fell at any level, whatever the choice; otherwise the present point
-	// is a beginner's (level 10 or below). The shard may set the town
-	// rule for team deaths too (teamdeath.go).
-	var camp *flagWarMatch
+	// is a beginner's (highest level reached 10 or below - the native
+	// handler reads the record's level watermark, not the current level).
+	// The shard may set the town rule for team deaths too (teamdeath.go).
+	var camp campMatch
 	var arrival travelPoint
 	matchRebirth := false
 	if !forceTown {
-		if match := rt.flagWarResidentMatch(divisionID, before); match != nil {
+		if match := rt.residentCampMatch(divisionID, before); match != nil {
 			matchRebirth = true
 			choice = wire.RebirthAtSpecifiedPoint
-			if !rt.instanceWorldRetiring(divisionID, match.lease) {
+			if !rt.instanceWorldRetiring(divisionID, match.campLease()) {
 				if point, ok := match.campRebirthPoint(before.ID, rt.Now().UnixMilli()); ok {
 					arrival, camp = point, match
 				}
@@ -526,7 +602,7 @@ func (rt *Runtime) planRebirth(
 	if inPlace && !forceTown {
 		choice = wire.RebirthAtPresentPoint
 	}
-	if choice == wire.RebirthAtPresentPoint && !inPlace && before.Level != nil && *before.Level > 10 {
+	if choice == wire.RebirthAtPresentPoint && !inPlace && highestLevelReached(before) > beginnerRebirthMaxLevel {
 		return nil, OpResult{}, false
 	}
 	destination := corpse.Spawn
@@ -620,7 +696,13 @@ func (rt *Runtime) commitRebirth(divisionID string, character *enterworld.Charac
 		// The pet travels to the appointed spawn, as it did before the
 		// split: the prepared spawn below is the player's resolved stand
 		// (terrain-lifted or rescued), not the pet's relocation centre.
-		previousPets = rt.relocateReturningPet(divisionID, character, arrival.spawn)
+		// A parked transport stays where it was parked
+		// (relocateRevivingPets), unless the revive leaves its world.
+		if arrival.world == currentWorld {
+			previousPets = rt.relocateRevivingPets(divisionID, character, arrival.spawn)
+		} else {
+			previousPets = rt.relocateReturningPet(divisionID, character, arrival.spawn)
+		}
 		if plan.preparedDeferred {
 			var ok bool
 			prepared, ok = rt.deps.PrepareReentry(divisionID, plan.candidate)
@@ -640,8 +722,8 @@ func (rt *Runtime) commitRebirth(divisionID string, character *enterworld.Charac
 		}
 		if camp != nil {
 			point, ok := camp.campRebirthPoint(before.ID, rt.Now().UnixMilli())
-			if !ok || point != arrival || rt.flagWarResidentMatch(divisionID, before) != camp ||
-				rt.instanceWorldRetiring(divisionID, camp.lease) {
+			if !ok || point != arrival || rt.residentCampMatch(divisionID, before) != camp ||
+				rt.instanceWorldRetiring(divisionID, camp.campLease()) {
 				return false
 			}
 		}
@@ -703,9 +785,7 @@ func (rt *Runtime) commitRebirth(divisionID string, character *enterworld.Charac
 	}
 	frames = append(frames, life)
 	if camp != nil {
-		camp.mu.Lock()
-		frames = append(frames, rt.flagWarSceneFrames(camp, camp.participants[character.ID], rt.Now().UnixMilli())...)
-		camp.mu.Unlock()
+		frames = append(frames, camp.campSceneFrames(rt, character.ID, rt.Now().UnixMilli())...)
 	}
 	return OpResult{
 		Frames:    frames,

@@ -97,6 +97,17 @@ func (rt *Runtime) applyCosGroundAt(division string, c *enterworld.Character, q 
 	if item, ok := rt.characterGround(division, c, q.GroundGID); ok && item.OwnerJID != 0 && rt.CanPickupOwnedDrop != nil && rt.CanPickupOwnedDrop(division, c.Name, item.OwnerJID) {
 		sharedOwner = item.OwnerJID
 	}
+	// The reference server's COS pickup refuses 0x189C at the grant while
+	// the pet's owner is held busy by a Battle Arena flag action: the item
+	// stays and the client's pet retries after its backoff. It asks once
+	// the item and its share recipient are found; the port asks once the
+	// item is found, ahead of the share (INFERENCE: the share's own
+	// refusals are the rarer case for a busy owner's pet).
+	if q.MovementType == wire.MoveTypeCosPickup && rt.battleArenaFlagBusy(division, c) {
+		if _, found := rt.characterGround(division, c, q.GroundGID); found {
+			return failureResult(cosPickupRetryBackoff)
+		}
+	}
 	if shared, handled := rt.sharePetPickup(division, c, q, petPickupAt{at: at, sharedOwner: sharedOwner, now: now, command: attempt.command, doors: attempt.doors}); handled {
 		return shared
 	}
@@ -166,6 +177,10 @@ func (rt *Runtime) applyCosGroundAt(division string, c *enterworld.Character, q 
 			}
 			return false
 		}
+		if !item.IsGold() && !rt.groundItemPickable(item) {
+			result = failureResult(wire.ErrCodeCannotBePicked)
+			return false
+		}
 		anim := wire.PickupAnim{Gid: q.CosGID, Heading: wire.HeadingByteFromAngle(at.Angle)}
 		var receipt []byte
 		var gold *wire.Frame
@@ -185,7 +200,7 @@ func (rt *Runtime) applyCosGroundAt(division string, c *enterworld.Character, q 
 			if count == 0 {
 				count = 1
 			}
-			grant, fault := inv.GrantStack(inventory.Item{TradeOwner: item.TradeOwner, RecordID: item.RecordID, RefObjID: item.RefObjID, Codename: item.Codename, TypeFlags: item.TypeFlags, Quantity: count, Plus: item.Plus, VarianceBits: item.VarianceBits, Durability: item.Durability, MagicOptions: item.MagicOptions, Data: item.Data, Summon: domain.CloneCOS(item.Summon), ForgeBound: item.ForgeBound}, rt.maxStackFor(item.TypeFlags, item.Codename))
+			grant, fault := inv.GrantStack(inventory.Item{TradeOwner: item.TradeOwner, RecordID: item.RecordID, RefObjID: item.RefObjID, Codename: item.Codename, TypeFlags: item.TypeFlags, Quantity: count, Plus: item.Plus, VarianceBits: item.VarianceBits, Durability: item.Durability, MagicOptions: item.MagicOptions, Data: item.Data, Summon: domain.CloneCOS(item.Summon), LinkedStorage: domain.CloneCOSContainer(item.LinkedStorage), ForgeBound: item.ForgeBound, EarnedBought: item.EarnedBought}, rt.maxStackFor(item.TypeFlags, item.Codename))
 			if fault != nil {
 				code := fault.Code
 				if code == wire.ErrCodeStorageFull {
@@ -474,6 +489,8 @@ func (rt *Runtime) grantPeerCosPickup(division string, picker, recipient *enterw
 			Codename: current.Codename, TypeFlags: current.TypeFlags, Quantity: count, Plus: current.Plus,
 			VarianceBits: current.VarianceBits, Durability: current.Durability, MagicOptions: current.MagicOptions,
 			Data: current.Data, Summon: domain.CloneCOS(current.Summon),
+			LinkedStorage: domain.CloneCOSContainer(current.LinkedStorage),
+			ForgeBound:    current.ForgeBound, EarnedBought: current.EarnedBought,
 		}, rt.maxStackFor(current.TypeFlags, current.Codename))
 		if fault != nil {
 			peerBagFull = fault.Code == wire.ErrCodeStorageFull

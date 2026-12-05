@@ -13,9 +13,8 @@ import "../helpers/native-source-loader.mjs";
 import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { mediaExtractedRoot } from "../../../../scripts/build/world/paths.mjs";
+import { mkdir } from "node:fs/promises";
+import { buildGameTree } from "../../../../scripts/lib/gameTree.mjs";
 import { pathToFileURL } from "node:url";
 await mkdir( "temp/artifacts/crests-war-buffs", { recursive: true } );
 async function load( path, name ) {
@@ -63,7 +62,7 @@ const war = (
 ];
 const packet = ( s, op, p ) => socialPacket( s, { opcode: op, payload: Uint8Array.from( p ) } );
 test("native palette indices are opaque RGB and vertically inverted exactly once", async () => {
-	const native = await readFile( join( mediaExtractedRoot, "silk.dat" ) );
+	const native = buildGameTree().read( "Media/silk.dat" );
 	const bytes = Uint8Array.from( { length: 256 }, ( _, i ) => i ), rgba = decodeGuildCrest( bytes );
 	for ( let y = 0; y < 16; y++ ) {
 		for ( let x = 0; x < 16; x++ ) {
@@ -449,4 +448,29 @@ test("fortress owner and registration deltas preserve independent state", () => 
 	assert.equal( apply( [ 17, ...u32( 1 ), ...u32( 12 ), ...u32( 3 ) ] ).localKills, 12 );
 	assert.equal( apply( [ 18, ...u32( 1 ), 6 ] ).staffFlags, 6 );
 	assert.deepEqual( s.registered, [ 10 ] );
+});
+test("fortress list and conquest rows keep the holder's crests (#5332)", () => {
+	const s = { ...fortressBootstrap( {} ), wars: [] };
+	const holder = [ ...u32( 77 ), ...u32( 5 ), ...u32( 30 ), ...u32( 6 ) ];
+	// Client 76C870 case 0: id, name, guild, guild crest, union, union crest, two optional waits.
+	const listed = fortressPacket( s, {
+		opcode: 0x3887,
+		payload: Uint8Array.from( [ 0, 1, ...u32( 1 ), ...str( "Raiders" ), ...holder, 0, 0, 1, ...u32( 0 ) ] )
+	} );
+	assert.deepEqual( listed.wars[0].crests, { guildId: 77, guildCrest: 5, allianceId: 30, allianceCrest: 6 } );
+	// Case 8 replaces the holder and its crests; a guild with no union sends zeros.
+	const conquered = fortressPacket( listed, {
+		opcode: 0x3887,
+		payload: Uint8Array.from( [
+			8,
+			...u32( 1 ),
+			...str( "Keepers" ),
+			...u32( 78 ),
+			...u32( 2 ),
+			...u32( 0 ),
+			...u32( 0 )
+		] )
+	} );
+	assert.equal( conquered.wars[0].name, "Keepers" );
+	assert.deepEqual( conquered.wars[0].crests, { guildId: 78, guildCrest: 2, allianceId: 0, allianceCrest: 0 } );
 });

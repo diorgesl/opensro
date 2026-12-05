@@ -89,6 +89,9 @@ type Catalog struct {
 	// Nasrun admits the Devil's Spirit as a reinforce target for
 	// Sabakun's jewel (nasrun.go); false is native.
 	Nasrun bool
+	// MagicCube admits a non-empty Magic Cube in the reinforce elixir slot
+	// (port-only, not native, #3906); false is native.
+	MagicCube bool
 }
 
 /*
@@ -193,7 +196,8 @@ func LoadCatalog(dir string, source enterworld.ItemRefSource) (*Catalog, error) 
 	// Always append the v1.188 avatar Lucky and 4x stacking rows absent from
 	// v1.150 magicoption.txt (Media.pk2 rows 370..376; avatar-luck-and-4x-stacking.md);
 	// refuse any id collision with the loaded table.
-	for _, overlay := range enterworld.AvatarV188MagicOptions() {
+	// The Devil's Spirit stone's row rides with them (enterworld/nasrunoption.go).
+	for _, overlay := range enterworld.PortMagicOptions() {
 		id := uint16(overlay.ParamID)
 		if _, exists := c.Magic[id]; exists {
 			return nil, enterworld.AvatarV188OptionCollisionError(overlay.ParamID)
@@ -246,6 +250,55 @@ func (c *Catalog) Option(name string, degree int) (Magic, bool) {
 		}
 	}
 	return Magic{}, false
+}
+
+/*
+================
+OptionByTag
+
+The magicoption row with this tag at this degree: how a later gacha
+spec's M token names its option (the reference server's resolver finds the
+tag's group, then picks the degree row; see
+research/findings/magic-pop-biiv-server-v1188.md).
+================
+*/
+func (c *Catalog) OptionByTag(tag uint32, degree int) (Magic, bool) {
+	if c == nil {
+		return Magic{}, false
+	}
+	for _, m := range c.Magic {
+		if m.Tag == tag && m.Degree == degree {
+			return m, true
+		}
+	}
+	return Magic{}, false
+}
+
+/*
+================
+MagicValueBounds
+
+The lowest and highest value RollMagicValue can draw for the option, the
+range the v1.188 row loader holds a fixed gacha value to (see
+research/findings/magic-pop-biiv-server-v1188.md).
+================
+*/
+func MagicValueBounds(m Magic) (uint32, uint32, bool) {
+	var low, high uint32
+	found := false
+	for _, p := range m.Params {
+		for _, v := range []uint32{p >> 16, p & 65535} {
+			if v == 0 {
+				continue
+			}
+			if !found || v < low {
+				low = v
+			}
+			high = max(high, v)
+			found = true
+		}
+	}
+	return low, high, found
 }
 
 /*

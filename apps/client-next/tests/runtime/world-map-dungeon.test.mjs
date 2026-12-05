@@ -16,6 +16,7 @@ clamped the view onto the Europe edge.
 import "../helpers/native-source-loader.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+const { minimapPoseKey } = await import( "../../src/engine/foundation/gameplay/minimap-floor-key.ts" );
 const { experimentalOptions } = await import( "../../src/engine/foundation/ui/experimental-options.ts" );
 const { createWorldMapHud } = await import( "../../src/engine/runtime/ui/hud/world-map.ts" );
 const { worldMapDungeonPose } = await import( "../../src/engine/foundation/ui/world-map.ts" );
@@ -96,7 +97,7 @@ test("the world map keeps its town page inside a dungeon", () => {
 	// caption and its picture stay exactly as they were. The caption is
 	// 576949's local-map prefix plus the town string (#2276).
 	assert.equal( caption, "UIIT_PAG_LOCALMAP - UIIT_STT_JANGAN" );
-	assert.ok( textures.some( texture => texture.endsWith( "map_jangan.png" ) ) );
+	assert.ok( textures.some( texture => texture.endsWith( "map_jangan.texture" ) ) );
 	assert.ok( !textures.some( texture => texture.includes( "map_world_" ) ) );
 });
 
@@ -106,7 +107,7 @@ test("a world map first opened inside a dungeon derives no town page", () => {
 	// derived from the cave, so no town page appears either.
 	assert.equal( caption, "UIIT_PAG_WORLDMAP" );
 	assert.ok(
-		!textures.some( texture => /map_(jangan|donhwang|khotan|samarkand|constantinople)\.png/.test( texture ) )
+		!textures.some( texture => /map_(jangan|donhwang|khotan|samarkand|constantinople)\.texture/.test( texture ) )
 	);
 });
 
@@ -141,4 +142,155 @@ test("the overview centres on the dungeon's map point", () => {
 		assert.deepEqual( tiles, overviewTiles( worldMapDungeonPose( regionId ) ) );
 	}
 	assert.notDeepEqual( overviewTiles( CAVE_POSE ), overviewTiles( { ...CAVE_POSE, regionId: 0x8001 } ) );
+});
+
+// Ch'in Tomb B1's page: region 0x8007's own floor, world zero on tile 128.
+const TOMB_PAGE = {
+	regionId: 0x8007,
+	floorIndex: 0,
+	layer: 1,
+	floorLabel: "QT_A01_FLOOR01",
+	caption: "Underground Level 1 of Tomb of Qin-Shi",
+	columns: 4,
+	rows: 4,
+	width: 512,
+	height: 512,
+	left: 126,
+	top: 129,
+	image: "map_world_jinf01",
+	labels: [],
+	signs: []
+};
+const TOMB_CATALOG = {
+	format: "sro-later-dungeon-map",
+	version: 2,
+	imageRoot: "/fixture/dungeon/",
+	signIcon: "sign",
+	monsterLevelNote: "Fixture note",
+	// B2, region 0x8006, so a party member can stand off the player's floor.
+	maps: [ TOMB_PAGE, {
+		...TOMB_PAGE,
+		regionId: 0x8006,
+		floorLabel: "QT_A01_FLOOR02",
+		caption: "Underground Level 2 of Tomb of Qin-Shi",
+		image: "map_world_jinf02"
+	} ]
+};
+
+/*
+================
+caveTextures
+
+The quad textures of one open M map, the player standing on Tomb B1
+with the given beta roster (beta-map.ts) and party members. floor picks
+another floor's page ("map-floor:<region>:<index>"); the B1 page shows
+without it. floors are the worker's resolved floor indices by pose key,
+which the party pass needs to place a member on the player's floor.
+================
+*/
+/**
+ * @param {readonly object[]} betaPlayers
+ * @param {{ members?: readonly object[], floors?: Record<string, number>, floor?: string }} [options]
+ * @returns {string[]}
+ */
+function caveTextures( betaPlayers, options = {} ) {
+	const hud = createWorldMapHud( {
+		assets: { available: () => 0, request: () => 0, take: () => null, cancel: () => {} },
+		base: "http://fixture.invalid",
+		experimental: { state: () => ({ saved: experimentalOptions() }), restore: () => {} }
+	} );
+	/** @type {any[]} */
+	const quads = [];
+	/** @type {any} */
+	const input = {
+		next: { entities: [] },
+		game: {
+			pose: CAVE_POSE,
+			localGid: 1,
+			navigationFloor: 0,
+			minimapFloors: options.floors ?? {},
+			betaPlayers,
+			social: { self: 1, localName: "Me", members: options.members ?? [] }
+		},
+		pose: CAVE_POSE,
+		panel: "Map",
+		w: 1200,
+		h: 900,
+		full: [ 0, 0, 1200, 900 ],
+		hover: null,
+		hudData: { map: {} },
+		trackedQuest: 0,
+		minimapResources: { positions: () => undefined },
+		caveMaps: TOMB_CATALOG,
+		mapTeleport: { view: () => {}, viewCave: () => {}, hide: () => {} },
+		reverseScrollHud: { mapping: () => false },
+		text: {
+			path: () => null,
+			run: ( /** @type {string} */ value ) => ({ width: value.length * 6 }),
+			extentHeight: () => 12,
+			quads: () => []
+		},
+		resources: { has: () => true, size: () => undefined },
+		paths: [],
+		quads,
+		controls: [],
+		hudCopy: ( /** @type {string} */ k ) => k,
+		beginWindow: () => [ 0, 0, 0, 0 ],
+		endWindow: () => {},
+		windowBox: () => {},
+		authoredButton: () => {},
+		closeButton: () => {},
+		image: () => {}
+	};
+	try {
+		// A floor is picked on a shown map, as a click on its row is.
+		if ( options.floor ) {
+			hud.present( input );
+			quads.length = 0;
+			hud.activate( options.floor, CAVE_POSE );
+		}
+		hud.present( input );
+		return quads.map( q => q.texture );
+	} finally {
+		hud.dispose();
+	}
+}
+
+test("the Tomb page shows the beta roster's other players on its floor", () => {
+	const OTHER = "mm_sign_otherplayer.texture";
+	const count = ( /** @type {string[]} */ textures ) => textures.filter( t => t.endsWith( OTHER ) ).length;
+	const at = { x: CAVE_POSE.x + 40, z: CAVE_POSE.z };
+	const textures = caveTextures( [
+		{ gid: 1, regionId: 0x8007, x: CAVE_POSE.x, z: CAVE_POSE.z, name: "Me" },
+		{ gid: 2, regionId: 0x8007, ...at, name: "Peer" },
+		{ gid: 3, regionId: 0x8006, ...at, name: "Below" }
+	] );
+	assert.ok( textures.some( t => t.endsWith( "map_world_jinf01.png" ) ), "the Tomb B1 page is shown" );
+	// The peer on B1 only: B2's player and the local player have no sign here.
+	assert.equal( count( textures ), 1 );
+	assert.equal( count( caveTextures( [] ) ), 0 );
+});
+
+test("a party member on the dungeon page wears one sign: the party's on their floor, the beta's elsewhere (#4846)", () => {
+	const count = ( /** @type {string[]} */ textures, /** @type {string} */ sign ) =>
+		textures.filter( t => t.endsWith( sign ) ).length;
+	const at = { x: CAVE_POSE.x + 40, z: CAVE_POSE.z };
+	const member = ( /** @type {number} */ region ) => ({ id: 2, name: "Partner", war: 0x10001, region, ...at, y: 0 });
+	// On the player's floor the party pass draws the partner (the worker
+	// resolved them to B1's floor), so the beta pass leaves them out.
+	const here = caveTextures( [ { gid: 2, regionId: 0x8007, ...at, name: "Partner" } ], {
+		members: [ member( 0x8007 ) ],
+		floors: { [minimapPoseKey( { regionId: 0x8007, ...at, y: 0 } )]: 0 }
+	} );
+	assert.equal( count( here, "wmap_sign_party.texture" ), 1, "the party sign" );
+	assert.equal( count( here, "mm_sign_otherplayer.texture" ), 0, "no stranger's sign under it" );
+	// On B2's page (not the player's floor) no party pass runs, so the beta
+	// sign is the partner's one sign there.
+	const below = caveTextures( [ { gid: 2, regionId: 0x8006, ...at, name: "Partner" } ], {
+		members: [ member( 0x8006 ) ],
+		floor: "map-floor:" + 0x8006 + ":0"
+	} );
+	assert.ok( below.some( t => t.endsWith( "map_world_jinf02.png" ) ), "the B2 page is shown" );
+	assert.equal( count( below, "mm_sign_otherplayer.texture" ), 1, "the beta sign" );
+	assert.equal( count( below, "wmap_sign_party.texture" ), 0, "no party sign off the player's floor" );
 });

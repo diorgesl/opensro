@@ -41,7 +41,8 @@ shared backing array.
 ================
 */
 func sharedNpcWorldRoster(dir string) []NpcDef {
-	key := dir + "|" + strconv.FormatBool(janganAlchemyShopActive()) + "|" + os.Getenv(alexandria.EnvAlexandria)
+	key := dir + "|" + strconv.FormatBool(janganAlchemyShopActive()) + "|" +
+		strconv.FormatBool(janganAboveDegree9GoodsOff()) + "|" + os.Getenv(alexandria.EnvAlexandria)
 	sharedRosterMu.Lock()
 	roster, ok := sharedRosters[key]
 	if !ok {
@@ -180,6 +181,42 @@ func TestShippedFortressBindingsComeFromColumn55(t *testing.T) {
 	for code, id := range want {
 		if got, ok := bound[code]; !ok || got != id {
 			t.Fatalf("%s fortress = %d (present %v), want %d", code, got, ok, id)
+		}
+	}
+}
+
+/*
+================
+TestRuntimeGateKindsCarryTheQuestGate
+
+The shipped teleportbuilding places every gate but one: INS_QUEST_TELEPORT
+(region zero) is raised at run time, by a quest instance's exit and by a
+Forgotten World Hole. It is a runtime kind with its bounds, never a placed
+roster gate.
+================
+*/
+func TestRuntimeGateKindsCarryTheQuestGate(t *testing.T) {
+	clientdata.RequireGameData(t)
+	dir := clientdata.RetailTextdataDir(t)
+	kinds, err := LoadRuntimeGateKinds(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kinds) != 1 {
+		t.Fatalf("runtime gate kinds = %+v, want INS_QUEST_TELEPORT alone", kinds)
+	}
+	gate := kinds[0]
+	if gate.Codename != "INS_QUEST_TELEPORT" || gate.Teleport == nil || gate.Teleport.Radius <= 0 || gate.Teleport.Height <= 0 ||
+		gate.TidWord&0x1e != 0x10 || gate.AuthoredSpawn || gate.ObjectID != 0 {
+		t.Fatalf("runtime gate kind = %+v", gate)
+	}
+	placed, err := AppendTeleportGates(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, npc := range placed {
+		if npc.RefObjID == gate.RefObjID {
+			t.Fatalf("runtime gate %d placed in the roster", gate.RefObjID)
 		}
 	}
 }

@@ -36,11 +36,30 @@ import {
 } from "@/engine/foundation/media/replay-window";
 import { createReplayRecorder } from "./recorder";
 import { createBugReportDialog, type OutgoingReport, type SendOutcome } from "./dialog";
+import { fileReport, type BugReportSessionLane, type ReportAnswer, type ReportParts } from "./filing";
+
+export type { ReportParts } from "./filing";
 import { createRecording } from "./recording";
 import { createReportArchive, createDiagnosticUpload, diagnosticUploadBudget, diagnosticValue } from "./archive";
 import { fitTrack } from "./transcode";
 import { createJournal, JOURNAL_WINDOW_MS, refusalReason, timelineEvents } from "./journal";
 import { createAssetHistory } from "./asset-history";
+import {
+	beatPageLifetime,
+	endPageLifetime,
+	startPageLifetime,
+	takePreviousPage,
+	type PreviousPage
+} from "./page-lifetime";
+import { diagnosticActors, diagnosticCompanions, type DiagnosticState } from "./diagnostic-state";
+
+export {
+	diagnosticActors,
+	diagnosticCompanions,
+	type DiagnosticActor,
+	type DiagnosticCompanion,
+	type DiagnosticState
+} from "./diagnostic-state";
 
 const ROUTE = "/title/bug-report";
 const MAX_ERRORS = 50;
@@ -79,87 +98,25 @@ export interface ServerSettings {
 
 /*
 ================
-DiagnosticState
-================
-*/
-export interface DiagnosticState {
-	readonly session: import("@/engine/contracts/session").SessionState | null;
-	readonly gameplay: import("@/engine/contracts/gameplay").GameplayState | null;
-	readonly target: import("@/engine/contracts/world").EntityState | undefined;
-	readonly entities: number;
-	// A thunk, not a list: state() runs on every HUD assembly (refusal) and
-	// each timeline sample, and only a composed report needs the sorted poses.
-	readonly actors: () => readonly DiagnosticActor[];
-}
-
-/*
-================
-DiagnosticActor
-
-One presented actor as state.json carries it: gid, kind, name and the
-pose the client drew, so a pose complaint (a ground item or a pet
-reported sunk, #2997) can be checked against the surface at its own XZ
-instead of parked for want of a capture. Staff diagnostics only: the
-shared archive (archive.ts) selects its state.json fields by name and
-never selects actors, so names stay out of it.
-================
-*/
-export interface DiagnosticActor {
-	readonly gid: number;
-	readonly kind: string;
-	readonly name: string;
-	readonly region: string;
-	readonly x: number;
-	readonly y: number;
-	readonly z: number;
-}
-
-// How many actor poses one report carries, nearest the local player
-// first: the actors a pose complaint is about stand next to the
-// reporter, and the bound keeps state.json small next to the replay.
-const MAX_DIAGNOSTIC_ACTORS = 512;
-
-/*
-================
-diagnosticActors
-
-The presented entities shaped for DiagnosticState: nearest the local
-pose first (presented order when there is no local pose), capped at
-MAX_DIAGNOSTIC_ACTORS, coordinates at millimetre precision so a
-partial sink of well under a unit survives the rounding.
-================
-*/
-export function diagnosticActors(
-	entities: readonly import("@/engine/contracts/world").EntityState[],
-	local: { readonly x: number; readonly z: number; } | null | undefined
-): DiagnosticActor[] {
-	const ordered = [ ...entities ];
-	if ( local ) {
-		ordered.sort( ( a, b ) =>
-			((a.x - local.x) ** 2 + (a.z - local.z) ** 2) - ((b.x - local.x) ** 2 + (b.z - local.z) ** 2)
-		);
-	}
-	return ordered.slice( 0, MAX_DIAGNOSTIC_ACTORS ).map( entity => ({
-		gid: entity.gid,
-		kind: entity.kind,
-		name: entity.name,
-		region: "0x" + entity.regionId.toString( 16 ).toUpperCase(),
-		x: +entity.x.toFixed( 3 ),
-		y: +entity.y.toFixed( 3 ),
-		z: +entity.z.toFixed( 3 )
-	}) );
-}
-
-/*
-================
 BugReportOptions
 ================
 */
 export interface BugReportOptions {
 	readonly canvas: HTMLCanvasElement;
 	readonly apiBase: string;
+	/**
+	 * The session owner's filing lane (#4109): fileReport below sends
+	 * through it and waits on the session state for the answer. Absent,
+	 * or when the owner holds no session, the direct cookie fetch in
+	 * deliver is the lane, as on the title screens.
+	 */
+	readonly session?: BugReportSessionLane;
 	/** The WebGPU adapter's facts, read by the device owner (foundation/rendering/gpu-facts.ts). */
 	readonly gpu?: () => import("@/engine/foundation/rendering/gpu-facts").GpuFacts | null;
+	/** The page's live GPU allocation totals, read by the device owner (#4545). */
+	readonly gpuAllocations?: () => import("@/engine/foundation/rendering/gpu-allocations").GpuAllocationTotals | null;
+	/** The renderer's own state: its device's phase, start leg and age, and how many it has started (#5174). */
+	readonly renderer?: () => import("@/engine/foundation/rendering/device-start").RendererStartState | null;
 	/** Game context at the moment the window opens (character, place…). */
 	readonly context: () => readonly BugReportField[];
 	/** The game's sound for the replay, or null until there is any. */
@@ -170,6 +127,8 @@ export interface BugReportOptions {
 	readonly network?: () => Float64Array;
 	/** The asset owner's copied request state (AssetOwner.snapshot), for assets.json. */
 	readonly assets?: () => import("@/engine/contracts/assets").AssetJobSnapshot | undefined;
+	/** Files the first throw of each distinct uncaught failure (journal.ts firstError). */
+	readonly firstError?: ( failure: import("./journal").UncaughtFailure ) => void;
 }
 
 /*
@@ -198,11 +157,17 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 	const lifetime = new AbortController();
 	const recorder = createReplayRecorder( options.canvas, options.sound );
 	const archive = createReportArchive();
-	const journal = createJournal( options.canvas );
+	const journal = createJournal( options.canvas, { firstError: options.firstError } );
 	const assetHistory = createAssetHistory( {
 		read: () => options.assets?.(),
 		phase: () => options.state().session?.phase ?? null
 	} );
+	// The previous page's death certificate (#4545, page-lifetime.ts):
+	// read once here, at boot, before this page's own world entry can
+	// overwrite the marker; environment() carries it on every report.
+	const previousPage: PreviousPage | null = takePreviousPage( Date.now() );
+	// True once this page's world entry started its own marker.
+	let pageLifetimeStarted = false;
 	let movementOriginMs: number | undefined;
 	/*
 	================
@@ -489,28 +454,14 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 				throw Error( "The clip and diagnostics are too large; choose a shorter clip" );
 			}
 			progress( "Sending the report…" );
-			const form = new FormData();
-			form.append( "description", report.description );
-			form.append( "meta", JSON.stringify( { context: reportContext( id, report, sent ), errors } ) );
-			if ( diagnosticZip ) form.append( "diagnostics", diagnosticZip, "diagnostics.zip" );
-			if ( media ) {
-				form.append( sent ? "clip" : "screenshot", media, sent ? "replay.mp4" : "screenshot.jpg" );
-			}
-			const response = await fetch( options.apiBase + ROUTE, {
-				method: "POST",
-				headers: { [RELEASE_PROTOCOL_HEADER]: String( RELEASE_PROTOCOL ) },
-				credentials: "include",
-				cache: "no-store",
-				redirect: "error",
-				body: form,
-				signal: lifetime.signal
-			} );
-			const body = await response.json().catch( () => ({}) ) as { code?: string; retryAfter?: number; };
-			// A sent recording is not offered again with the next report.
-			if ( response.ok ) recording.sent( report.replay );
-			outcome = response.ok ?
-				{ ok: true, message: `Report ${id} sent. Thank you!` } :
-				{ ok: false, message: refusalMessage( body.code, body.retryAfter ) };
+			const parts: ReportParts = {
+				description: report.description,
+				meta: JSON.stringify( { context: reportContext( id, report, sent ), errors } ),
+				diagnostics: diagnosticZip,
+				media: media ? { field: sent ? "clip" : "screenshot", blob: media } : null
+			};
+			const filed = options.session ? await fileReport( options.session, parts, options.state ) : null;
+			outcome = filed ? filedOutcome( filed, id, report ) : await fetchOutcome( parts, id, report );
 		} catch ( failure ) {
 			outcome = { ok: false, message: "The report could not be sent: " + String( failure ) };
 		}
@@ -539,6 +490,58 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 			note( "Saving the report on this device failed: " + String( failure ) );
 		}
 		return outcome;
+	}
+
+	/*
+	================
+	filedOutcome
+
+	The session lane's answer as the send outcome: a sent recording is
+	not offered again with the next report.
+	================
+	*/
+	function filedOutcome( filed: ReportAnswer, id: string, report: OutgoingReport ): SendOutcome {
+		if ( filed.ok ) recording.sent( report.replay );
+		return filed.ok ?
+			{ ok: true, message: `Report ${id} sent. Thank you!` } :
+			{ ok: false, message: refusalMessage( filed.code, filed.retryAfter ) };
+	}
+
+	/*
+	================
+	fetchOutcome
+
+	The direct cookie fetch's answer as the send outcome, for a page
+	holding no session lane: the same parts the lane sends, posted here.
+	================
+	*/
+	async function fetchOutcome( parts: ReportParts, id: string, report: OutgoingReport ): Promise<SendOutcome> {
+		const form = new FormData();
+		form.append( "description", parts.description );
+		form.append( "meta", parts.meta );
+		if ( parts.diagnostics ) form.append( "diagnostics", parts.diagnostics, "diagnostics.zip" );
+		if ( parts.media ) {
+			form.append(
+				parts.media.field,
+				parts.media.blob,
+				parts.media.field === "clip" ? "replay.mp4" : "screenshot.jpg"
+			);
+		}
+		const response = await fetch( options.apiBase + ROUTE, {
+			method: "POST",
+			headers: { [RELEASE_PROTOCOL_HEADER]: String( RELEASE_PROTOCOL ) },
+			credentials: "include",
+			cache: "no-store",
+			redirect: "error",
+			body: form,
+			signal: lifetime.signal
+		} );
+		const body = await response.json().catch( () => ({}) ) as { code?: string; retryAfter?: number; };
+		// A sent recording is not offered again with the next report.
+		if ( response.ok ) recording.sent( report.replay );
+		return response.ok ?
+			{ ok: true, message: `Report ${id} sent. Thank you!` } :
+			{ ok: false, message: refusalMessage( body.code, body.retryAfter ) };
 	}
 
 	/*
@@ -637,6 +640,9 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 			events: timelineEvents( journal.since( fromMs ), zeroMs )
 		};
 		const current = options.state();
+		// Compact COS rows before the size omit: fat cosRecords inventories
+		// are often dropped, and a pet report then has no pet (#4222).
+		const companions = diagnosticCompanions( current.gameplay?.cosRecords );
 		const gameplay: Record<string, unknown> = {};
 		for ( const [key, value] of Object.entries( current.gameplay ?? {} ) ) {
 			const text = json( value );
@@ -649,6 +655,7 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 			target: current.target ?? null,
 			entities: current.entities,
 			actors: current.actors(),
+			companions,
 			gameplay
 		};
 		return {
@@ -709,6 +716,9 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 				null,
 			replay: { phase: recording.phase(), droppedFrames: recorder.dropped(), lastError: recorder.lastError() },
 			gpu: options.gpu?.() ?? null,
+			gpuAllocations: options.gpuAllocations?.() ?? null,
+			renderer: options.renderer?.() ?? null,
+			previousPage,
 			preferences,
 			resources
 		};
@@ -765,10 +775,40 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 		}
 		const now = performance.now();
 		if ( now >= retryAtMs ) loadSettings();
+		watchPageLifetime();
 		if ( now - lastSampleMs >= SAMPLE_MS ) {
 			lastSampleMs = now;
 			journal.record( "sample", sample() );
 		}
+	}
+
+	/*
+	================
+	watchPageLifetime
+
+	The start of world entry starts this page's lifetime marker (#4545):
+	from then on the heartbeat in page-lifetime.ts keeps the tab's
+	evidence until the page hides cleanly (dispose ends it) or dies (the
+	next boot reads it). It starts at entering-world, not world: loading
+	the world is the page's memory peak, and a page killed there (a
+	reload that "took more than one minute") must leave a marker too;
+	lastPhase tells the two apart. chat runs on every HUD assembly, so
+	the first assembly that sees the phase is within a frame of it.
+	================
+	*/
+	function watchPageLifetime(): void {
+		if ( !pageLifetimeStarted ) {
+			const phase = options.state().session?.phase;
+			if ( phase !== "entering-world" && phase !== "world" ) return;
+			pageLifetimeStarted = true;
+			startPageLifetime( () => ({
+				entities: options.state().entities,
+				phase: options.state().session?.phase ?? "unknown",
+				gpu: options.gpuAllocations?.() ?? null
+			}) );
+			return;
+		}
+		beatPageLifetime( Date.now() );
 	}
 
 	/*
@@ -848,6 +888,10 @@ export function createBugReport( options: BugReportOptions ): BugReportOwner {
 		dispose() {
 			disposed = true;
 			lifetime.abort();
+			// A clean end (the platform's pagehide reaches here through
+			// the runtime's dispose): take the lifetime marker away so
+			// the next boot reports no death (#4545).
+			endPageLifetime();
 			journal.dispose();
 			recording.dispose();
 			dialog.dispose();

@@ -11,16 +11,19 @@ here too instead of surviving from an older frame.
 
 A producer that freezes its actor promises more: neither it nor anything it
 references changes after publication (the character presentation's actors,
-actor-advance.ts). When a frozen actor follows a frozen one for the same gid
-and differs from it only in its clocks (time, layers, model animation),
-only the clocks are validated and copied: every other field is the same
-value the row already holds.
+actor-advance.ts). A producer that republishes the row's last source object
+hands its clocks in an ActorClocks entry (actor-clock.ts): that actor's
+clocks are copied from the entry, and nothing else is compared or copied.
+An entry whose base is the row's last source is the same promise for an
+actor moved since (a steady walker): its clocks and its pose are copied.
+Every other actor is copied in full: which fields changed is the
+producer's to know, never this owner's to infer (#4751).
 
 ===========================================================================
 */
-import type { CharacterActor, CharacterLayer } from "@/engine/contracts/character";
+import type { ActorClock, ActorClocks, CharacterActor, CharacterLayer } from "@/engine/contracts/character";
 import type { Degradation } from "@/engine/contracts/network";
-import { CHARACTER_ACTORS } from "@/engine/foundation/animation/character-budget";
+import { RENDERED_ACTORS } from "@/engine/foundation/animation/character-budget";
 type Mutable<T> = { -readonly [K in keyof T]: T[K]; };
 type Actor = Mutable<CharacterActor>;
 // The held-clock report queue's bound, the world owner's degradation
@@ -53,16 +56,15 @@ createActorSnapshots
 Renderer-owned snapshots. Producers may reuse/mutate their records after admission.
 ================
 */
-export function createActorSnapshots( reuse = true ) {
+export function createActorSnapshots() {
 	const index = new Map<number, Actor>(), rows: Actor[] = [];
 	// The gids of the publication being read. A new set for each pass, never
 	// one cleared and refilled: V8 keeps a long-lived set's next table in
 	// the old generation, so every frame's table became garbage only a full
 	// collection frees (the largest single source of it in a crowded town).
 	let seen = new Set<number>();
-	// The source each row was last brought up to, by gid: a frozen one is
-	// what the row still holds (reuse is a test seam: false copies every
-	// actor in full).
+	// The source each row was last brought up to, by gid: the same object
+	// again, with a clock entry, is a republication (see the banner).
 	const sources = new Map<number, CharacterActor>();
 	let copies = 0, clockCopies = 0;
 	// Snapshot admission owns model references. Pose/order updates cannot change
@@ -146,16 +148,16 @@ export function createActorSnapshots( reuse = true ) {
 	================
 	copyModelAnimation
 
-	The row's own copy of the source's model animation frame.
+	The row's own copy of the clock's model animation frame.
 	================
 	*/
-	function copyModelAnimation( target: Actor, source: CharacterActor ) {
-		target.modelAnimation = source.modelAnimation ?
+	function copyModelAnimation( target: Actor, clock: ActorClock ) {
+		target.modelAnimation = clock.modelAnimation ?
 			{
-				...source.modelAnimation,
-				restarted: source.modelAnimation.restarted.map( s => ({ ...s }) ),
-				selected: source.modelAnimation.selected ? { ...source.modelAnimation.selected } : null,
-				dispatch: source.modelAnimation.dispatch.map( row => ({
+				...clock.modelAnimation,
+				restarted: clock.modelAnimation.restarted.map( s => ({ ...s }) ),
+				selected: clock.modelAnimation.selected ? { ...clock.modelAnimation.selected } : null,
+				dispatch: clock.modelAnimation.dispatch.map( row => ({
 					selector: { ...row.selector },
 					ranges: row.ranges.map( range => [ range[0], range[1] ] as const )
 				}) )
@@ -170,9 +172,9 @@ export function createActorSnapshots( reuse = true ) {
 	the only clock poses, picking and particles ever read.
 	================
 	*/
-	function copyTime( target: Actor, source: CharacterActor ) {
-		if ( validClock( source.time ) ) target.time = source.time;
-		else noteHeldTime( source, "time", "time", source.time, target.time );
+	function copyTime( target: Actor, source: CharacterActor, clock: ActorClock ) {
+		if ( validClock( clock.time ) ) target.time = clock.time;
+		else noteHeldTime( source, "time", "time", clock.time, target.time );
 	}
 	/*
 	================
@@ -182,11 +184,11 @@ export function createActorSnapshots( reuse = true ) {
 	weight holds as copyTime does.
 	================
 	*/
-	function copyLayers( target: Actor, source: CharacterActor ) {
-		if ( source.layers ) {
+	function copyLayers( target: Actor, source: CharacterActor, clock: ActorClock ) {
+		if ( clock.layers ) {
 			const layers = (target.layers ?? []) as Mutable<CharacterLayer>[];
-			for ( let i = 0; i < source.layers.length; i++ ) {
-				const layer = source.layers[i]!;
+			for ( let i = 0; i < clock.layers.length; i++ ) {
+				const layer = clock.layers[i]!;
 				const owned = layers[i];
 				if ( owned ) {
 					owned.clip = layer.clip;
@@ -213,42 +215,36 @@ export function createActorSnapshots( reuse = true ) {
 					layers[i] = fresh;
 				}
 			}
-			layers.length = source.layers.length;
+			layers.length = clock.layers.length;
 			target.layers = layers;
 		} else target.layers = undefined;
 	}
 	/*
 	================
-	clocksOnly
-
-	Whether a frozen source differs from the frozen one its row was last
-	brought up to only in what copyModelAnimation, copyTime and copyLayers
-	copy: every other field copy reads is the same value or the same
-	(frozen, never changed) object.
+	copyPose
 	================
 	*/
-	function clocksOnly( source: CharacterActor, previous: CharacterActor | undefined ) {
-		return previous !== undefined && Object.isFrozen( source ) && Object.isFrozen( previous ) &&
-			source.animationLod === previous.animationLod && source.deferredParticle === previous.deferredParticle &&
-			source.holderVisible === previous.holderVisible && source.modifierId === previous.modifierId &&
-			source.groundItem === previous.groundItem && source.dungeonBlock === previous.dungeonBlock &&
-			source.previewClip === previous.previewClip && source.gid === previous.gid &&
-			source.model === previous.model && source.clip === previous.clip && source.loop === previous.loop &&
-			source.scale === previous.scale && source.shadowSize === previous.shadowSize &&
-			source.shadowAttachment === previous.shadowAttachment && source.blindable === previous.blindable &&
-			source.blindableCompanion === previous.blindableCompanion &&
-			source.drawGeometry === previous.drawGeometry && source.height === previous.height &&
-			source.pickable === previous.pickable && source.pickWhenFiltered === previous.pickWhenFiltered &&
-			source.pickOwner === previous.pickOwner && source.bodyVolume === previous.bodyVolume &&
-			source.opacity === previous.opacity && source.effectEntity === previous.effectEntity &&
-			source.mountedOn === previous.mountedOn && source.emissionEnd === previous.emissionEnd &&
-			source.pose === previous.pose && source.attachment === previous.attachment &&
-			source.effectBasis === previous.effectBasis && source.effectRotation === previous.effectRotation &&
-			source.pointLight === previous.pointLight && source.bloodEffects === previous.bloodEffects &&
-			source.materialTint === previous.materialTint && source.heightFactor === previous.heightFactor &&
-			source.effectBaseScale === previous.effectBaseScale &&
-			source.absoluteEffectScale === previous.absoluteEffectScale &&
-			source.effectAnchor === previous.effectAnchor;
+	function copyPose( target: Actor, source: CharacterActor ) {
+		const pose = target.pose as Mutable<CharacterActor["pose"]>;
+		pose.regionId = source.pose.regionId;
+		pose.x = source.pose.x;
+		pose.y = source.pose.y;
+		pose.z = source.pose.z;
+		pose.yaw = source.pose.yaw;
+	}
+	/*
+	================
+	republication
+
+	Whether an actor is its row's last source again, or a copy of it that
+	moved (the entry's base): its fields were validated with that source,
+	and only its clocks and pose are read.
+	================
+	*/
+	function republication( actor: CharacterActor, entries: ActorClocks | undefined ) {
+		const entry = entries?.get( actor ), last = sources.get( actor.gid );
+		if ( !entry || last === undefined ) return false;
+		return last === actor || last === entry.base;
 	}
 	/*
 	================
@@ -257,8 +253,8 @@ export function createActorSnapshots( reuse = true ) {
 	Bring one owned snapshot up to its source actor, reusing nested storage.
 	================
 	*/
-	function copy( target: Actor, source: CharacterActor ) {
-		copyModelAnimation( target, source );
+	function copy( target: Actor, source: CharacterActor, clock: ActorClock ) {
+		copyModelAnimation( target, clock );
 		target.animationLod = source.animationLod ? { ...source.animationLod } : undefined;
 		target.deferredParticle = source.deferredParticle ? { ...source.deferredParticle } : undefined;
 		target.holderVisible = source.holderVisible;
@@ -269,7 +265,7 @@ export function createActorSnapshots( reuse = true ) {
 		target.gid = source.gid;
 		target.model = source.model;
 		target.clip = source.clip;
-		copyTime( target, source );
+		copyTime( target, source, clock );
 		target.loop = source.loop;
 		target.scale = source.scale;
 		target.shadowSize = source.shadowSize;
@@ -286,13 +282,8 @@ export function createActorSnapshots( reuse = true ) {
 		target.effectEntity = source.effectEntity;
 		target.mountedOn = source.mountedOn;
 		target.emissionEnd = source.emissionEnd;
-		const pose = target.pose as Mutable<CharacterActor["pose"]>;
-		pose.regionId = source.pose.regionId;
-		pose.x = source.pose.x;
-		pose.y = source.pose.y;
-		pose.z = source.pose.z;
-		pose.yaw = source.pose.yaw;
-		copyLayers( target, source );
+		copyPose( target, source );
+		copyLayers( target, source, clock );
 		if ( source.attachment ) {
 			const old = target.attachment,
 				rotation = source.attachment.rotation ? (old?.rotation ?? new Float32Array( 16 )) : undefined,
@@ -332,6 +323,7 @@ export function createActorSnapshots( reuse = true ) {
 				copyVector( old.diffuse, value.diffuse );
 				old.attenuation = value.attenuation;
 				old.attenuationConstant = value.attenuationConstant;
+				old.attenuationQuadratic = value.attenuationQuadratic;
 				old.range = value.range;
 			} else {
 				target.pointLight = {
@@ -390,6 +382,9 @@ export function createActorSnapshots( reuse = true ) {
 		if ( light.attenuationConstant !== undefined && !Number.isFinite( light.attenuationConstant ) ) {
 			return false;
 		}
+		if ( light.attenuationQuadratic !== undefined && !Number.isFinite( light.attenuationQuadratic ) ) {
+			return false;
+		}
 		for ( const value of light.ambient ) if ( !Number.isFinite( value ) ) return false;
 		for ( const value of light.diffuse ) if ( !Number.isFinite( value ) ) return false;
 		// Own properties only, as Object.values read them.
@@ -408,13 +403,15 @@ export function createActorSnapshots( reuse = true ) {
 		Validate a whole publication, then admit it in order up to the budget.
 		================
 		*/
-		update( value: readonly CharacterActor[] ) {
+		update( value: readonly CharacterActor[], entries?: ActorClocks ) {
 			seen = new Set();
 			// Validate the entire publication before changing any admitted snapshot.
-			// Which actors differ from their row's frozen source only in
-			// their clocks: the fields they share were validated with it.
+			// A clock copy is the row's last source object republished with
+			// a clock entry, or that source moved (republication): its
+			// fields were validated with it, and only its clocks and pose
+			// are read. Every other actor is validated in full.
 			const clocks: boolean[] = [];
-			for ( const actor of value ) clocks.push( reuse && clocksOnly( actor, sources.get( actor.gid ) ) );
+			for ( const actor of value ) clocks.push( republication( actor, entries ) );
 			for ( let i = 0; i < value.length; i++ ) {
 				const actor = value[i]!;
 				if ( clocks[i] ) continue;
@@ -472,8 +469,7 @@ export function createActorSnapshots( reuse = true ) {
 				if ( seen.has( actor.gid ) ) throw Error( "Character identity violation" );
 				seen.add( actor.gid );
 			}
-			const count = Math.min( value.length, CHARACTER_ACTORS );
-			seen = new Set();
+			const count = Math.min( value.length, RENDERED_ACTORS );
 			for ( let i = 0; i < count; i++ ) {
 				const source = value[i]!;
 				let row = index.get( source.gid );
@@ -501,22 +497,31 @@ export function createActorSnapshots( reuse = true ) {
 					reference( row.model, -1 );
 					reference( source.model, 1 );
 				}
+				const clock = entries?.get( source ) ?? source;
 				if ( clocks[i] ) {
-					copyModelAnimation( row, source );
-					copyTime( row, source );
-					copyLayers( row, source );
+					copyModelAnimation( row, clock );
+					copyTime( row, source, clock );
+					copyLayers( row, source, clock );
+					copyPose( row, source );
 					clockCopies++;
 				} else {
-					copy( row, source );
+					copy( row, source, clock );
 					copies++;
 				}
-				sources.set( source.gid, source );
+				// A moved copy's base stays the row's source: the next copy
+				// names the same base.
+				sources.set( source.gid, entries?.get( source )?.base ?? source );
 				rows[i] = row;
-				seen.add( source.gid );
 			}
 			rows.length = count;
+			// Every admitted gid has a row and the gids are distinct, so an
+			// index no larger than the admission holds no leaver: the common
+			// frame sweeps nothing. The validation above saw every gid; only a
+			// publication past the cap needs the admitted ones apart.
+			if ( index.size === count ) return rows;
+			const kept = count === value.length ? seen : new Set( rows.map( row => row.gid ) );
 			for ( const gid of index.keys() ) {
-				if ( !seen.has( gid ) ) {
+				if ( !kept.has( gid ) ) {
 					reference( index.get( gid )!.model, -1 );
 					index.delete( gid );
 					sources.delete( gid );

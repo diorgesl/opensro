@@ -22,7 +22,31 @@ const { decodeMapIcons, worldMapImagePaths, worldMapPageAt, worldMapPages } = aw
 );
 
 const COPY = { UIIT_PAG_WORLDMAP: "Entire map", UIIT_PAG_LOCALMAP: "Regional map", UIIT_STT_JANGAN: "Jangan" };
-const STRINGS = { SN_FORTRESS_JANGAN: "Jangan Fortress" };
+const STRINGS = { SN_FORTRESS_JANGAN: "Jangan Fortress", SN_FORTRESS_BIJEOKDAN: "Bandit Fortress" };
+// localinfo 91009, one of the two fort_small_worldmap icons the v1.188
+// table opens page 1002 with (the row the Bandit import publishes, #3586).
+const BANDIT_ICON = [
+	"91009",
+	"2",
+	"interface\\worldmap\\map\\fort_small_worldmap.ddj",
+	"",
+	"",
+	"",
+	"1002",
+	"0",
+	"162",
+	"93",
+	"28",
+	"16",
+	"20",
+	"32",
+	"0",
+	"0",
+	"0",
+	"0",
+	"0",
+	"1"
+];
 // localinfo 91006, one of the three fort_worldmap icons (destination 1001).
 const FORT_ICON = [
 	"91006",
@@ -54,10 +78,11 @@ const POSE = { regionId: 93 * 256 + 167, x: 230, y: 0, z: 1200, angle: 0 };
 mapHud
 
 A map window over the fixture icons; frame() presents one frame and returns
-its caption and controls.
+its caption and controls. reverseMapping is a reverse return scroll holding
+the map.
 ================
 */
-function mapHud( iconRows = [ FORT_ICON ] ) {
+function mapHud( iconRows = [ FORT_ICON ], reverseMapping = false ) {
 	const hud = createWorldMapHud( {
 		assets: { available: () => 0, request: () => 0, take: () => null, cancel: () => {} },
 		base: "http://fixture.invalid",
@@ -81,7 +106,7 @@ function mapHud( iconRows = [ FORT_ICON ] ) {
 				trackedQuest: 0,
 				minimapResources: { positions: () => undefined },
 				mapTeleport: { view: () => {}, viewCave: () => {}, hide: () => {} },
-				reverseScrollHud: { mapping: () => false },
+				reverseScrollHud: { mapping: () => reverseMapping, menu: () => null },
 				text: {
 					path: () => null,
 					run: ( value ) => ({ width: value.length * 6 }),
@@ -126,12 +151,29 @@ test("the fortress icon opens the Jangan fortress page, captioned by its object 
 test("the fortress page is drawable but never picked by position", () => {
 	const page = worldMapPages().find( row => row.id === 1001 );
 	assert.ok( page );
-	assert.ok( worldMapImagePaths().some( path => path.endsWith( "map_fort_jangan.png" ) ) );
+	assert.ok( worldMapImagePaths().some( path => path.endsWith( "map_fort_jangan.texture" ) ) );
 	// Inside the fortress's own regions (69..74 x 71..67) the window keeps
 	// its position pick to the towns, as 5758D0 probes towns 1..5.
 	assert.equal( worldMapPageAt( { regionId: 70 * 256 + 71, x: 900, y: 0, z: 900, angle: 0 } ), 0 );
 	// A town still picks itself.
 	assert.equal( worldMapPageAt( { regionId: 97 * 256 + 168, x: 960, y: 0, z: 960, angle: 0 } ), 1 );
+});
+
+test("the Bandit fortress icon opens the Bandit fortress page, captioned by its object text", () => {
+	const { hud, frame } = mapHud( [ BANDIT_ICON ] );
+	try {
+		const world = frame();
+		const icon = world.controls.find( row => row.id === "map-town:1002" );
+		assert.ok( icon, "the fort_small_worldmap icon is a hit target" );
+		assert.equal( icon.label, "Bandit Fortress" );
+		hud.activate( "map-town:1002", POSE );
+		assert.equal( frame().caption, "Regional map - Bandit Fortress" );
+		const page = worldMapPages().find( row => row.id === 1002 );
+		assert.ok( page );
+		assert.ok( worldMapImagePaths().some( path => path.endsWith( "map_fort_bijuckdan.texture" ) ) );
+	} finally {
+		hud.dispose();
+	}
 });
 
 test("the three fortress icons are three distinct controls that each open the fortress page", () => {
@@ -150,5 +192,22 @@ test("the three fortress icons are three distinct controls that each open the fo
 		}
 	} finally {
 		hud.dispose();
+	}
+});
+
+test("while a reverse return scroll holds the map, the page icons take no click", () => {
+	// v1.188 0x6971c8: in reverse mode the button-up tests only the return
+	// icons; the town and dungeon icons (0x6973e3) answer outside it.
+	const { hud, frame } = mapHud( [ FORT_ICON ], true );
+	try {
+		assert.equal( frame().controls.some( row => row.id.startsWith( "map-town:" ) ), false );
+	} finally {
+		hud.dispose();
+	}
+	const plain = mapHud( [ FORT_ICON ], false );
+	try {
+		assert.ok( plain.frame().controls.some( row => row.id === "map-town:1001" ), "outside reverse mode it opens" );
+	} finally {
+		plain.hud.dispose();
 	}
 });

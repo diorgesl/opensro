@@ -204,7 +204,7 @@ func (g stubGuilds) LeaveGuild(string, int64) (enterworld.GuildRemovalResult, en
 DissolveGuildAs
 ================
 */
-func (g stubGuilds) DissolveGuildAs(string, int64) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
+func (g stubGuilds) DissolveGuildAs(string, int64, bool) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
 	return enterworld.GuildSnapshot{}, enterworld.GuildRefusalUpdateRejected
 }
 
@@ -214,6 +214,15 @@ DonateGuildPoints
 ================
 */
 func (g stubGuilds) DonateGuildPoints(string, int64, uint32) (enterworld.GuildDonationResult, enterworld.GuildRefusal) {
+	return enterworld.GuildDonationResult{}, enterworld.GuildRefusalUpdateRejected
+}
+
+/*
+================
+CreditGuildPoints
+================
+*/
+func (g stubGuilds) CreditGuildPoints(string, int64, uint32) (enterworld.GuildDonationResult, enterworld.GuildRefusal) {
 	return enterworld.GuildDonationResult{}, enterworld.GuildRefusalUpdateRejected
 }
 
@@ -239,6 +248,14 @@ func (g stubGuilds) TransactGuildStorageAs(string, int64, func(*domain.Character
 
 func (g stubGuilds) LevelUpGuildAs(string, int64) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
 	return enterworld.GuildSnapshot{}, enterworld.GuildRefusalUpdateRejected
+}
+
+func (g stubGuilds) GuildGPHistory(string, int64) []domain.GuildGPHistoryEntry {
+	return nil
+}
+
+func (g stubGuilds) RecordGuildGPSpend(string, int64, domain.GuildGPHistoryEntry) bool {
+	return false
 }
 
 /*

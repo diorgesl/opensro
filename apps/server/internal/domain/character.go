@@ -62,13 +62,35 @@ type InventoryRow struct {
 	// item's type gives: a monster capsule's is the monster the mask turns
 	// its user into; a Devil's Spirit's (3/1/14, port-only behind
 	// SRO_NASRUN) is its awakening expiry in Unix seconds, 0 while
-	// dormant (nasrun/clock.go). No item is both. The JSON key keeps the
-	// capsule's original name so every saved record still decodes.
+	// dormant (nasrun/clock.go); a Magic Cube's (3/2/3, issue #3906) is
+	// StoredItemCount, the number of elixirs in its linked storage. No
+	// item is more than one of these. The JSON key keeps the capsule's
+	// original name so every saved record still decodes.
 	Data uint32 `json:"transformRefObjId,omitempty"`
+	// LinkedStorage holds a Magic Cube's elixir rows (issue #3906): capacity
+	// and contents keyed by this cube's RecordID on the native side. Absent
+	// on every other item. StoredItemCount (Data) stays in step with the
+	// number of occupied slots so the CSOItem body never lies. Persisted at
+	// the owning record's top level (cubestorage.go) so schema 61 stays
+	// additive inside schema 60's read window (#3090).
+	LinkedStorage *COSContainer `json:"-"`
 	// ForgeBound marks an item forged by the GM item-forge tool (port
 	// only, issue #1980): it refuses trade, NPC sale, stall offer and
 	// player drop. Absent on every native row.
 	ForgeBound bool `json:"forgeBound,omitempty"`
+	// EarnedBought marks an Item Mall item paid for wholly with earned
+	// Silk (port only, issue #4133): the instance carries the
+	// tradability its reference row denies - every shipped mall row is
+	// record-bound, so the row alone can never say it. The trade doors
+	// read it through the one predicate (action Runtime.Tradeable); the
+	// seal above still refuses first. Absent on every other row, which
+	// is the migration: pre-split mall items read as granted/bound.
+	EarnedBought bool `json:"earnedBought,omitempty"`
+	// RentExpiresUnix is a rental's deletion time in unix seconds
+	// (native _RentItemInfo: a rented item's PeriodEndTime, filled from
+	// its scrap's refrentitem term at delivery, #4240). The world-entry
+	// sweep deletes a row at or past it; absent or zero is not a rental.
+	RentExpiresUnix int64 `json:"rentExpiresUnix,omitempty"`
 }
 
 /*
@@ -231,10 +253,29 @@ Pointers distinguish absent legacy values from meaningful zero values.
 ================
 */
 type Character struct {
+	// RuntimeOnly marks server-owned actors (port-only AI caravans); never serialized.
+	RuntimeOnly bool `json:"-"`
 	// Actor-only teleport state. Character-store snapshots carry it; reconnect
 	// never resurrects a timer belonging to the previous native actor lifetime.
-	NativeTeleportMode uint8     `json:"-"`
-	PK                 *PKRecord `json:"pk,omitempty"`
+	// Packed beside RuntimeOnly: the hole it left kept Character over the
+	// tick's allocation budget once JobKept was added.
+	NativeTeleportMode uint8 `json:"-"`
+	// DeathKind is the player object's +0x1CB4, the last death's kind
+	// (pk.DeathKind): the server's death routine records it, the 0x37CE
+	// notice carries it, and the rebirth revives a team death where it
+	// fell. Every revival clears it (as the server's town teleport does).
+	// Runtime-only, as natively. Packed here too: its own 8-byte slot
+	// pushed Character to 2048 bytes once the Job War records were added.
+	DeathKind uint8 `json:"-"`
+	// NativeBodyStatus is runtime-only state, copied under the character store
+	// door. Writers use TransitionBodyStatus; presentation never owns it.
+	// Packed here too: declared beside BodyStatusOwner it stranded a
+	// 7-byte hole that helped push Character over the size the tick's
+	// staged clone is charged for (#5290).
+	NativeBodyStatus    uint8     `json:"-"`
+	RuntimeTransportGID uint32    `json:"-"`
+	CaravanCommandAtMs  int64     `json:"-"`
+	PK                  *PKRecord `json:"pk,omitempty"`
 	// Online is the port-only time-online record (public boards); nil
 	// until the character first enters the world. character_online.go
 	// owns its crediting rules.
@@ -244,10 +285,7 @@ type Character struct {
 	LastSeenUnixMs  int64             `json:"lastSeenUnixMs,omitempty"`
 	Aggressions     map[uint32]uint32 `json:"-"`
 	EventMembership *EventMembership  `json:"-"`
-	// NativeBodyStatus is runtime-only state, copied under the character store
-	// door. Writers use TransitionBodyStatus; presentation never owns it.
-	BerserkPoints  uint8 `json:"berserkPoints"`
-	BerserkUntilMs int64 `json:"-"`
+	BerserkUntilMs  int64             `json:"-"`
 	// BattleUntilMs ends the battle state (the player object's state+0xD,
 	// channel 8). Striking or being struck restarts its countdown; zero is
 	// peace.
@@ -256,12 +294,6 @@ type Character struct {
 	// negative EXP change (recorded by the server's EXP delta routine).
 	// Resurrection returns a percent of it; every revival clears it.
 	LastExpLoss int64 `json:"-"`
-	// DeathKind is the player object's +0x1CB4, the last death's kind
-	// (pk.DeathKind): the server's death routine records it, the 0x37CE
-	// notice carries it, and the rebirth revives a team death where it
-	// fell. Every revival clears it (as the server's town teleport does).
-	// Runtime-only, as natively.
-	DeathKind uint8 `json:"-"`
 	// SiegeDeathAtMs is the player object's +0x1CD4 kept as the death
 	// instant: the server's player death handler sets the counter to 180
 	// ticks on every death, the player tick decays it one a tick while a
@@ -272,9 +304,8 @@ type Character struct {
 	// from the native constants: a 180-tick corpse clock and a 15-tick
 	// refusal window are round, meaningful spans in seconds and noise
 	// at any finer rate. Zero: no death is on the clock.
-	SiegeDeathAtMs   int64  `json:"-"`
-	NativeBodyStatus uint8  `json:"-"`
-	BodyStatusOwner  uint64 `json:"-"`
+	SiegeDeathAtMs  int64  `json:"-"`
+	BodyStatusOwner uint64 `json:"-"`
 	// CommitRevision counts the store commit doors that have written
 	// this record: the tick's presentation caches key their kept inputs
 	// on it, so the store - the record's owner - does the invalidation
@@ -292,9 +323,11 @@ type Character struct {
 	TransformMode uint8 `json:"-"`
 	// TransformShape and TransformEquipment are a Duplicate's copy of the
 	// other player's record byte and nine worn slots (the server's copy
-	// step).
+	// step). The slots ride behind a pointer: the block exists only while
+	// a Duplicate wears it, and a value array would tax every copy of the
+	// record (the tick allocation guard) with nine dead words.
 	TransformShape     uint8          `json:"-"`
-	TransformEquipment [9]uint32      `json:"-"`
+	TransformEquipment *[9]uint32     `json:"-"`
 	BuybackNext        uint32         `json:"buybackNext,omitempty"`
 	Buyback            []BuybackEntry `json:"-"`
 	BuybackSession     uint64         `json:"-"`
@@ -319,7 +352,6 @@ type Character struct {
 	// (port-only, #1689). Applied with the rename; the world-bind fanout
 	// clears it once the notice has been sent. Empty: nothing owed.
 	RenameNoticeFrom string `json:"renameNoticeFrom,omitempty"`
-	DeletePending    bool   `json:"deletePending"`
 	// DeleteReservedAt is the ISO instant the deletion reservation was
 	// placed. The character-select screen renders the countdown from it and
 	// the deletion reaper archives matured reservations. Empty means no
@@ -345,8 +377,19 @@ type Character struct {
 
 	AnimationSetName string `json:"animationSetName"`
 
-	MissionInventory []InventoryRow  `json:"missionInventory"`
-	World            *CharacterWorld `json:"world,omitempty"`
+	MissionInventory []InventoryRow `json:"missionInventory"`
+	// CubeStorages persists Magic Cube linked storage at the character's
+	// top level (cubestorage.go, schema 61): store packs it on write and
+	// unpacks it back onto the owning InventoryRow on load.
+	CubeStorages []CharacterCubeStorage `json:"cubeStorages,omitempty"`
+	World        *CharacterWorld        `json:"world,omitempty"`
+	// Top-level so a previous schema keeps the optional keeper on a rewrite.
+	InstanceGroupCooldowns map[string]InstanceGroupCooldown `json:"instanceGroupCooldowns,omitempty"`
+	// CollectionBook is the Forgotten World Collection Book (#4898), a v1.188
+	// port behind SRO_CAP110_TEMPLE: theme ID -> registered-slot bitmask, bit
+	// slot-1 (findings/forgotten-world-collection-book-v1188.md, section 3).
+	// Top-level for the same reason as the instance keeper; schema 63.
+	CollectionBook map[uint32]uint32 `json:"collectionBook,omitempty"`
 
 	// ActiveCOS is the server-authoritative summoned companion/transport.
 	// The item use that creates it consumes the ITEM_COS_* row and persists
@@ -378,6 +421,13 @@ type Character struct {
 	// stores the item's reference id in the persistent record. Zero is the
 	// country's default stall.
 	StallDecoration uint32 `json:"stallDecoration,omitempty"`
+	// The worn title (later-native, #3502, schema 49); character_title.go
+	// owns the title state.
+	TitleState
+	// The achievement progress (later-native, #3502 slice C, schema
+	// 70); character_achievement.go owns the achievement state. Behind
+	// a pointer so the record shell grows one word.
+	Achievements *AchievementState `json:"achievements,omitempty"`
 	// PublicHidden keeps the character off the community site's public read
 	// API (port-only, not native: the opensro.online privacy choice). Its
 	// kills read as "a hunter" there and its profile answers 404.
@@ -392,6 +442,36 @@ type Character struct {
 	// the opensro.online account-page choice, schema 32). Off: their
 	// alchemy breaks are never announced.
 	BreakNotice bool `json:"breakNotice,omitempty"`
+	// PlusFailOptOut is the character's opt-out of the shard's failed
+	// reinforcement announcements (port-only, not native:
+	// SRO_ANNOUNCE_PLUS_FAIL, #3682, the opensro.online account-page
+	// choice or "/plusfail off" in game, schema 51). The #2852 failure
+	// notice rode the breakNotice opt-in; it is announced unless the
+	// character opted out. Set: their failed high-plus attempts are
+	// never announced.
+	PlusFailOptOut bool `json:"plusFailOptOut,omitempty"`
+	// Packed into the slack before ReverseUserPoint: at their feature
+	// homes (beside BerserkUntilMs, beside DeleteReservedAt) these
+	// one-byte fields each stranded a 7-byte hole before an 8-aligned
+	// field, and the holes together pushed Character back over the
+	// size the tick's staged clone is charged for (#5290; the same
+	// packing as DeathKind at the head of the record).
+	// BerserkPoints is the berserk gauge: five points buy the berserk
+	// state (domain/berserk.go owns its rules).
+	BerserkPoints uint8 `json:"berserkPoints"`
+	// DeletePending marks a character whose deletion reservation
+	// stands; DeleteReservedAt holds the instant it was placed.
+	DeletePending bool `json:"deletePending"`
+	// ReverseUserPoint is the saved location of the reverse return
+	// scroll's user window (later-native v1.696, #3903; schema 52): the
+	// point its enroll button records and its move button returns to.
+	// It is the reverse-return twin of the world's LastRecallPoint and
+	// LastDeathPoint, but lives at the top level: a field nested in
+	// world cannot ride an additive schema step (a previous binary
+	// refuses nested additions on a rewrite, #3090), and this one must
+	// stay additive. Absent until the player enrolls one; like the
+	// recall and death points it records only in a type-0 world.
+	ReverseUserPoint *WorldPoint `json:"reverseUserPoint,omitempty"`
 	// MostWanted is the character's job-kill streak (port-only, not native:
 	// SRO_MOST_WANTED, action/mostwanted.go; schema 24). Nil is no streak.
 	MostWanted *MostWanted `json:"mostWanted,omitempty"`
@@ -419,11 +499,22 @@ type Character struct {
 	// on unique kills and spent at the token shop; NasrunTokenDay is the
 	// token day (nasrun.TokenDay) NasrunTokenDayCount belongs to, the
 	// tokens earned that day under the daily cap (port-only, not native:
-	// SRO_NASRUN, game/nasrun/tokens.go; schema 46). Bound to the
+	// SRO_NASRUN_UNIQUE_DROPS, game/nasrun/tokens.go; schema 46). Bound to the
 	// character: nothing moves a balance to another.
 	NasrunTokens        int64 `json:"nasrunTokens,omitempty"`
 	NasrunTokenDay      int64 `json:"nasrunTokenDay,omitempty"`
 	NasrunTokenDayCount int64 `json:"nasrunTokenDayCount,omitempty"`
+	// JobWarPaid holds the keys ("<key>@<credit day>") of the Job War
+	// payouts already credited to this character (port-only, not native:
+	// SRO_JOB_WAR, game/action/jobwar.go; schema 64). A payout's credit
+	// and its key are written in the same door, so they persist or are
+	// lost together and a retried payment credits nothing. Keys are pruned
+	// 30 days after their credit date, which bounds the list. A pointer
+	// keeps the record in its allocation class (character_jobwar.go).
+	JobWarPaid *JobWarPaidKeys `json:"jobWarPaid,omitempty"`
+	// JobKept holds the jobs withdrawn from under the Job War, kept for
+	// the return to their league (port-only; character_jobwar.go).
+	JobKept *KeptJobs `json:"jobKept,omitempty"`
 	// LevelReachedAt is when the character first reached each milestone level
 	// (PublicLevelMilestones), in Unix milliseconds, for the site's
 	// world-firsts (port-only, not native).
@@ -436,7 +527,11 @@ type Character struct {
 	PremiumClock *PremiumClock `json:"premiumClock,omitempty"`
 	// ItemGroupCooldowns maps an item COOLTIME group to its absolute end.
 	ItemGroupCooldowns map[uint32]int64 `json:"itemGroupCooldowns,omitempty"`
-	TimedSkillJobs     []TimedSkillJob  `json:"timedSkillJobs,omitempty"`
+	// ItemRefCooldowns maps an item reference id to its absolute end, for
+	// items whose COOLTIME group is 0: the v1.188 server times those per
+	// item type, in a map apart from the group timers.
+	ItemRefCooldowns map[uint32]int64 `json:"itemRefCooldowns,omitempty"`
+	TimedSkillJobs   []TimedSkillJob  `json:"timedSkillJobs,omitempty"`
 	// FortressReturnUntilMs ends the fortress-return cooldown, the owner
 	// timed job (2, 5) of 600 s the server's 0x705D fortress-return handler
 	// creates; zero when none runs.
@@ -455,6 +550,12 @@ type Character struct {
 	// the next entry presents them.
 	InventorySize      uint8 `json:"inventorySize,omitempty"`
 	InventoryExpansion uint8 `json:"inventoryExpansion,omitempty"`
+	// InventoryAdditionUsed marks the character's one use of the later
+	// inventory addition item (ITEM_MALL_INVENTORY_ADDITION, #4240 part
+	// 3; schema 58): its v1.696 text limits it to one time per character,
+	// so the record of the use is the character's own. A record from
+	// before the step reads as never used.
+	InventoryAdditionUsed bool `json:"inventoryAdditionUsed,omitempty"`
 
 	// AvatarInventory is the persisted costume inventory. Rows reuse the
 	// equipment item body and occupy native avatar slots 0..3. Every row's
@@ -544,8 +645,14 @@ type Character struct {
 	CompletedQuestIds []uint32 `json:"completedQuestIds,omitempty"`
 	// Completion counts are server-side repeat limits; the native login wire
 	// continues to carry only the unique completed quest IDs.
-	QuestCompletionCounts map[uint32]uint32           `json:"questCompletionCounts,omitempty"`
-	QuestSupplies         map[uint32]QuestSupplyState `json:"questSupplies,omitempty"`
+	QuestCompletionCounts map[uint32]uint32 `json:"questCompletionCounts,omitempty"`
+	// DailyCompletionDays records, per daily-reset quest id, the real
+	// calendar day (packed YYYYMMDD) of its last completion: the server
+	// offers the quest again on a later day. Server-side only, absent =
+	// never completed on a daily quest (the same no-bump omitempty
+	// posture as the counts above).
+	DailyCompletionDays map[uint32]uint32           `json:"dailyCompletionDays,omitempty"`
+	QuestSupplies       map[uint32]QuestSupplyState `json:"questSupplies,omitempty"`
 	// EndedQuestIds are quests closed for good without being completed
 	// (native quest state 5, written by the server's ended-record routine): a
 	// branch the character turned down. Server-side only, like the
@@ -627,20 +734,34 @@ type Character struct {
 	// Client_IsDebugCommandAllowed (console / GM-command availability),
 	// the GM default chat channel
 	// mode 3 in CIFChatViewer_HandleChatInputKey, and the 30F2/33C4/3647
-	// mission handlers. It is never writable from any
-	// network path. Normal startup requires strict accounts plus
+	// mission handlers. It is never writable from any gameplay or
+	// player network path. Normal startup requires strict accounts plus
 	// character-bound EnterWorld tickets; even the explicitly insecure
-	// local-development posture has no privilege setter. The only setter
-	// is the boot-time division-qualified operator allowlist reconcile
-	// (store.ReconcileGMPrivilege over SRO_GM_CHARACTERS), which is
-	// host-access-only by construction.
+	// local-development posture has no privilege setter. Two setters
+	// exist, both staff-only: the boot-time division-qualified host
+	// allowlist reconcile (store.ReconcileGMPrivilege over
+	// SRO_GM_CHARACTERS) and the staff book (package staff), changed
+	// only through the authenticated console operator endpoint, which
+	// projects its grants here at boot and through the character's
+	// mutation door on every grant or revoke.
 	// False means an ordinary player.
 	GMPrivilege bool `json:"gmPrivilege,omitempty"`
+	// GMCapabilities are the staff.Capability bits the GM may use
+	// (port-only, not native; owner decision 2026-11-23). The original
+	// has one GM bit; the staff book splits it per command, and the GM
+	// lane checks the bit at command time. Projected beside GMPrivilege
+	// by the same two setters; meaningless while GMPrivilege is false.
+	// A projection, never persisted: the staff book and the host
+	// allowlist are the durable sources, and the boot reconcile writes
+	// these bits onto every stored character (store.ReconcileGMPrivilege),
+	// so a record never outlives a revoked capability.
+	GMCapabilities uint32 `json:"-"`
 
 	// PC-room event eligibility is server-owned: client
 	// CICPlayer_PcRoomEventEligible_862a80 -> CIFEventInterface_OnCreate(1).
 	PCRoomEvent bool               `json:"pcRoomEvent,omitempty"`
 	AutoPotion  AutoPotionSettings `json:"autoPotion"`
+	Macro       MacroSettings      `json:"macro,omitzero"`
 
 	// Additional persisted presentation fields carried by the full snapshot.
 	CreatedAt string `json:"createdAt,omitempty"`
@@ -897,32 +1018,6 @@ const (
 
 /*
 ==================
-CharacterJob
-
-A job guild membership: the job type joined at a guild NPC, its grade
-(+0x783, 1 on joining) and experience (+0x18B4), the alias a dressed job
-player shows, and the time before a thief or hunter who withdrew may join
-again (the seven-day timed job of the v1.188 0x70E2 job leave handler).
-
-WeeklyReward is the native _CharTrijob.Contribution (job record +0x24,
-raised by the server's contribution routine): a trader's sale share or a
-thief's or hunter's job experience this week. Reward (+0x28) is the outcome
-a thief or hunter collects at the guild; the weekly cycle (jobweek.go)
-credits it.
-==================
-*/
-type CharacterJob struct {
-	WeeklyReward int32  `json:"weeklyReward,omitempty"`
-	Reward       int32  `json:"reward,omitempty"`
-	Type         uint8  `json:"type,omitempty"`
-	Grade        uint8  `json:"grade,omitempty"`
-	Exp          uint32 `json:"exp,omitempty"`
-	Alias        string `json:"alias,omitempty"`
-	RejoinAtMs   int64  `json:"rejoinAtMs,omitempty"`
-}
-
-/*
-==================
 AvatarInventory
 
 AvatarInventory is the persisted avatar (costume) inventory record: the
@@ -958,6 +1053,9 @@ type SpiritEffect struct {
 	Slot, Plus                  int64
 	Skills                      []uint32
 	HPPercent, MPPercent, Block uint32
+	// UniqueDamagePercent is the Spirit stone's option (MATTR_NASRUN_UMDU,
+	// port-only): the extra damage its wearer deals to a unique.
+	UniqueDamagePercent uint32
 }
 
 /*
@@ -975,25 +1073,13 @@ type TimedSkillJob struct {
 
 /*
 ================
-MostWanted
+InstanceGroupCooldown
 
-A suited player's streak of counted job kills (port-only, not native;
-action/mostwanted.go). Death clears it; the wanted level also decays
-one level per day without a counted kill (NextDecayAtMs). Taking the
-suit off keeps it: only the bonuses shelve while the suit is off.
+forgotten-world-entry-v1188.md claim 6: timed-job persistence (inferred).
 ================
 */
-type MostWanted struct {
-	Streak int64 `json:"streak"`
-	// ExpiresAtMs was the seven-day lapse stamp (schema 35), retired
-	// by the decay at schema 40: no reader remains, and the field
-	// stays only so records a rolled-back release writes still
-	// decode. Dropping it is a later schema step's work.
-	ExpiresAtMs int64 `json:"expiresAtMs,omitempty"`
-	// NextDecayAtMs is when the next decay step lands (Unix
-	// milliseconds), restamped by every counted kill. Streaks saved
-	// before the field existed carry zero: the first door that judges
-	// the streak stamps a fresh day instead of dropping a level, so
-	// no saved streak ever decays early.
-	NextDecayAtMs int64 `json:"nextDecayAtMs,omitempty"`
+type InstanceGroupCooldown struct {
+	Layer        uint32 `json:"layer"`
+	Allocation   uint64 `json:"allocation"`
+	ExpiryUnixMs int64  `json:"expiryUnixMs"`
 }

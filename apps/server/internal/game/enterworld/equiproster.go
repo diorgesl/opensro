@@ -69,11 +69,22 @@ type ItemRef struct {
 	// this row's cap (port-only, stacksizes.go); 0 when the row keeps its
 	// native cap. Read it through NativeStackCap.
 	NativeMaxStack uint16
+	// Rent marks an item the Item Mall rents by period (native
+	// _RefRentItem: a delivered instance carries a deletion time,
+	// issue #4240). TextdataItems joins the built tree's refrentitem
+	// onto the row; the native tree writes no such table, so no
+	// shipped item is a rental.
+	Rent bool
 	// SetID is itemdata column 62 (RefItem+0x1ac): the refsetitemgroup id
 	// a set piece belongs to, 0 for a piece in no set. The v1.150 rows
 	// carry no set ids; only the port-only cap-110 overlay rows do, and
 	// the set owner (setgroups.go) reads this only while its flag is on.
 	SetID int64
+	// DecayTimeMs is itemdata column 13, RefObjCommon DecayTime: how long
+	// the item lies on the ground before it vanishes, in milliseconds
+	// (180000 on almost every v1.150 row, 1800000 on the trade goods).
+	// 0 when the cell is absent or not positive.
+	DecayTimeMs int64
 
 	// Equip requirement columns, typed for the server-side equip gates (the
 	// native client's full-mask CSOItem_Query_789C60 bits compare the same
@@ -147,10 +158,10 @@ type ItemRef struct {
 	CureChance   int64
 	CureGradeSub int64
 	CureLevels   [6]int64
-	// FortressRoleMask is media column 124 (native +0x2ac / ref[0xab],
-	// LOW BYTE compared): the fortress-guild role bits allowed to wield a
-	// fortress siege weapon (client 789C60 bit 0x400). Only the 14
-	// TID-(3,1,6,16) hammer/axe rows carry it, all -1 (0xff = any role).
+	// FortressRoleMask is Param5, itemdata column 126 (client ref +0x2AC,
+	// LOW BYTE compared): the fortress-guild role bits allowed to equip
+	// and use a fortress siege weapon. The 14 TID-(3,1,6,16) hammer/axe
+	// rows all carry 35 = 0x23 (commander 1 | deputy 2 | engineer 0x20).
 	// Default 0 - non-fortress items never reach the compare (the TID
 	// gate refuses the leg first).
 	FortressRoleMask int64
@@ -204,6 +215,13 @@ A nil source behaves like the Node server with MISSION_EQUIP_ITEMS=0
 (no wire items).
 ==================
 */
+// A fresh item's durability bounds (FreshItemDurability): the native u32
+// durability word, and the value a row without a variance minimum gets.
+const (
+	maxItemDurability           = 0xffffffff
+	freshItemDurabilityFallback = 100
+)
+
 type ItemRefSource interface {
 	ItemRefByCodename(codename string) (*ItemRef, bool)
 	ItemRefByID(id uint32) (*ItemRef, bool)
@@ -246,6 +264,12 @@ type CharacterRef struct {
 	InventoryCapacity uint8
 	// Client column 72, server RefObjCommon+8C bit 0x400: vehicle use permission.
 	CanRide bool
+	// Characterdata column 17 (CanSell) and column 31 (SellPrice): the
+	// stable keeper buys a standing transport back for its SellPrice.
+	// Only the trade transports carry CanSell 1 (donkey 240 up to the
+	// behemoth's 1620); every ride and pet authors 0.
+	CanSell   bool
+	SellPrice int64
 }
 
 /*
@@ -295,9 +319,19 @@ type WireItem struct {
 	// wire grammar and content authority).
 	MagicOptions []uint64
 	Data         uint32 // item record data word (+0x38): capsule monster, Spirit clock
+	// LinkedStorage is a Magic Cube's elixir rows (#3906). Absent on
+	// every other item; the browser bootstrap publishes it beside the
+	// CSOItem body (StoredItemCount alone).
+	LinkedStorage *domain.COSContainer
 	// ForgeBound mirrors InventoryRow.ForgeBound for the roster path
 	// (port only, issue #1980); never set for starter items.
 	ForgeBound bool
+	// EarnedBought mirrors InventoryRow.EarnedBought (port only,
+	// issue #4133); never set for starter items.
+	EarnedBought bool
+	// RentExpiresUnix mirrors InventoryRow.RentExpiresUnix (native
+	// _RentItemInfo, #4240); never set for starter items.
+	RentExpiresUnix int64
 }
 
 /*
@@ -309,6 +343,19 @@ The wire rows of the starter items a character's creation choice grants
 warning, never fabricated.
 ==================
 */
+/*
+================
+FreshItemDurability
+
+A freshly granted item's durability: the itemdata variance minimum
+(record.varianceIntMin1c0), or freshItemDurabilityFallback for a row
+without one.
+================
+*/
+func FreshItemDurability(row *ItemRef) int64 {
+	return coerceInt(row.VarianceIntMin1c0, 1, maxItemDurability, freshItemDurabilityFallback)
+}
+
 func ResolveEquipRoster(character *Character, modelCodename string, items ItemRefSource, equipItemsEnabled bool) []WireItem {
 	if !equipItemsEnabled || items == nil {
 		return []WireItem{}
@@ -332,14 +379,14 @@ func ResolveEquipRoster(character *Character, modelCodename string, items ItemRe
 			continue
 		}
 		name := row.Name
-		durability := coerceInt(row.VarianceIntMin1c0, 1, 0xffffffff, 100)
+		durability := FreshItemDurability(row)
 		roster = append(roster, WireItem{
 			Slot:         entry.slot,
 			RefObjID:     row.RefObjID,
 			TypeFlags:    row.TypeFlags(),
 			Codename:     row.Codename,
 			Name:         name,
-			NativeFields: row.NativeFields,
+			NativeFields: ItemWireFields(row.NativeFields),
 			Icon:         row.Icon,
 			Kind:         "equipment",
 			Plus:         0,
@@ -374,7 +421,7 @@ func ResolveEquipRoster(character *Character, modelCodename string, items ItemRe
 			log.Warnf("bootstrap: starter ammunition %s missing from itemdata", code)
 			continue
 		}
-		roster = append(roster, WireItem{Slot: 7, RefObjID: ammo.RefObjID, Codename: ammo.Codename, TypeFlags: ammo.TypeFlags(), NativeFields: ammo.NativeFields, Name: ammo.Name, Icon: ammo.Icon, Kind: "item", StackCount: 250})
+		roster = append(roster, WireItem{Slot: 7, RefObjID: ammo.RefObjID, Codename: ammo.Codename, TypeFlags: ammo.TypeFlags(), NativeFields: ItemWireFields(ammo.NativeFields), Name: ammo.Name, Icon: ammo.Icon, Kind: "item", StackCount: 250})
 		break
 	}
 	return roster
@@ -416,7 +463,9 @@ func EnsureMissionInventory(character *Character, equipRoster []WireItem) []Inve
 				StackCount:   stackCount,
 				MagicOptions: copyMagicOptions(item.MagicOptions),
 				Data:         item.Data, Summon: domain.CloneCOS(item.Summon),
-				ForgeBound: item.ForgeBound,
+				ForgeBound:      item.ForgeBound,
+				EarnedBought:    item.EarnedBought,
+				RentExpiresUnix: item.RentExpiresUnix,
 			})
 		}
 		character.MissionInventory = rows
@@ -443,20 +492,112 @@ func StarterEquipRoster(character *Character, roster *Roster, items ItemRefSourc
 	return ResolveEquipRoster(character, entry.VisualLoadout.ModelCodename, items, equipItemsEnabled)
 }
 
+// creationExternGrant is one extern bag grant of the creation
+// procedure: the item's codename and its stack count.
+type creationExternGrant struct {
+	codename string
+	count    int64
+}
+
+/*
+================
+creationExternGrants
+
+The creation procedure's extern bag grants, in its order: a 60%
+experience help item, a 100% experience help item and twenty
+beginner's return scrolls. Each lands in the first free bag slot
+inside the same creation that installs the equipment, and a grant
+that cannot be made refuses only itself, never the creation.
+================
+*/
+var creationExternGrants = []creationExternGrant{
+	{codename: "ITEM_ETC_E060118_60EXP_HELP", count: 1},
+	{codename: "ITEM_ETC_E060118_100EXP_HELP", count: 1},
+	{codename: "ITEM_ETC_SCROLL_RETURN_NEWBIE_01", count: 20},
+}
+
+/*
+================
+CreationExternItems
+
+The creation grant's extern bag items, resolved from itemdata. A
+codename missing from itemdata is a data defect: it is logged and
+left out, never replaced by a guess - the native extern grant is
+best-effort in the same way.
+================
+*/
+func CreationExternItems(items ItemRefSource) []WireItem {
+	if items == nil {
+		return nil
+	}
+	externs := make([]WireItem, 0, len(creationExternGrants))
+	for _, grant := range creationExternGrants {
+		row, ok := items.ItemRefByCodename(grant.codename)
+		if !ok || row == nil {
+			log.Warnf("bootstrap: creation item %s missing from itemdata", grant.codename)
+			continue
+		}
+		externs = append(externs, WireItem{
+			RefObjID:     row.RefObjID,
+			TypeFlags:    row.TypeFlags(),
+			Codename:     row.Codename,
+			Name:         row.Name,
+			NativeFields: ItemWireFields(row.NativeFields),
+			Icon:         row.Icon,
+			Kind:         "item",
+			StackCount:   grant.count,
+		})
+	}
+	return externs
+}
+
+/*
+================
+grantCreationExterns
+
+Adds the resolved creation externs to a just-seeded inventory, each
+at the first free bag slot - the extern grant's own placement. The
+equipment and its arrow stack ride the roster above; these are bag
+rows, placed after them in grant order.
+================
+*/
+func grantCreationExterns(character *Character, externs []WireItem) {
+	for _, item := range externs {
+		slot, ok := firstFreeBagSlot(character)
+		if !ok {
+			log.Warnf("bootstrap: %s has no free bag slot for creation item %s", character.Name, item.Codename)
+			continue
+		}
+		character.MissionInventory = append(character.MissionInventory, InventoryRow{
+			Slot:         slot,
+			RefObjID:     item.RefObjID,
+			Codename:     item.Codename,
+			TypeFlags:    item.TypeFlags,
+			VarianceBits: strconv.FormatUint(item.VarianceBits, 10),
+			Durability:   coercePlainInt(item.Durability, 0, 0xffffffff),
+			StackCount:   item.StackCount,
+			MagicOptions: copyMagicOptions(item.MagicOptions),
+			Data:         item.Data,
+		})
+	}
+}
+
 /*
 ==================
 GrantStarterInventory
 
-The creation grant: the starter items as the authoritative inventory and
-the starting gold when the record holds none. It applies once; a character
-that already has an inventory is left unchanged.
+The creation grant: the starter items as the authoritative inventory,
+the creation externs in their bag slots, and the starting gold when
+the record holds none. It applies once; a character that already has
+an inventory is left unchanged.
 ==================
 */
-func GrantStarterInventory(character *Character, starter []WireItem) {
+func GrantStarterInventory(character *Character, starter []WireItem, externs []WireItem) {
 	if character.MissionInventory != nil {
 		return
 	}
 	EnsureMissionInventory(character, starter)
+	grantCreationExterns(character, externs)
 	gold := int64(0)
 	if character.Gold != nil {
 		gold = coerceInt(character.Gold, 0, 1<<53-1, 0)
@@ -477,7 +618,7 @@ character is dressed in the character list before its first entry.
 */
 func StarterInventorySeeder(roster *Roster, items ItemRefSource, equipItemsEnabled bool) func(*Character) {
 	return func(character *Character) {
-		GrantStarterInventory(character, StarterEquipRoster(character, roster, items, equipItemsEnabled))
+		GrantStarterInventory(character, StarterEquipRoster(character, roster, items, equipItemsEnabled), CreationExternItems(items))
 	}
 }
 
@@ -529,18 +670,22 @@ func InventoryWireItems(rows []InventoryRow) []WireItem {
 			variance = 0
 		}
 		out = append(out, WireItem{
-			TradeOwner:   row.TradeOwner,
-			Slot:         row.Slot,
-			RefObjID:     row.RefObjID,
-			TypeFlags:    row.TypeFlags,
-			Codename:     row.Codename,
-			Plus:         row.Plus,
-			VarianceBits: variance,
-			Durability:   row.Durability,
-			StackCount:   row.StackCount,
-			MagicOptions: copyMagicOptions(row.MagicOptions),
-			Data:         row.Data, Summon: domain.CloneCOS(row.Summon),
-			ForgeBound: row.ForgeBound,
+			TradeOwner:      row.TradeOwner,
+			Slot:            row.Slot,
+			RefObjID:        row.RefObjID,
+			TypeFlags:       row.TypeFlags,
+			Codename:        row.Codename,
+			Plus:            row.Plus,
+			VarianceBits:    variance,
+			Durability:      row.Durability,
+			StackCount:      row.StackCount,
+			MagicOptions:    copyMagicOptions(row.MagicOptions),
+			Data:            row.Data,
+			Summon:          domain.CloneCOS(row.Summon),
+			LinkedStorage:   domain.CloneCOSContainer(row.LinkedStorage),
+			ForgeBound:      row.ForgeBound,
+			EarnedBought:    row.EarnedBought,
+			RentExpiresUnix: row.RentExpiresUnix,
 		})
 	}
 	return out

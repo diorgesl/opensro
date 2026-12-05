@@ -9,7 +9,7 @@ import "../helpers/native-source-loader.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defined } from "../helpers/defined.mjs";
-const { caveDungeonFloors, caveMapCatalog, caveMapPage, caveMapView, cavePageLocal } = await import(
+const { caveDungeonFloors, caveMapCatalog, caveMapPage, caveMapView, cavePageLocal, cavePlayerSigns } = await import(
 	"../../src/engine/foundation/ui/cave-map.ts"
 );
 
@@ -58,8 +58,56 @@ function view( overrides ) {
 
 test("the player's sign sits at the centre of the view", () => {
 	const sign = view().quads.at( -1 );
-	assert.equal( sign?.texture.endsWith( "mm_sign_character.png" ), true );
+	assert.equal( sign?.texture.endsWith( "mm_sign_character.texture" ), true );
 	assert.deepEqual( sign?.rect.slice( 0, 2 ), [ CLIP[0] + 150 - 8, CLIP[1] + 150 - 8 ] );
+});
+
+test("roster signs stand on the page at their points, under the player's sign", () => {
+	const shown = view( {
+		roster: [ { x: 0, z: 0, path: "/assets/images/x/wmap_sign_party.texture" } ]
+	} );
+	const sign = shown.quads.find( quad => quad.texture.endsWith( "wmap_sign_party.texture" ) );
+	assert.ok( sign, "the party sign is drawn" );
+	// World zero is the view centre: a 16x16 sign centred on it.
+	assert.deepEqual( sign?.rect, [ CLIP[0] + 150 - 8, CLIP[1] + 150 - 8, 16, 16 ] );
+	// The player's sign still paints last, as 57CE80's pass order ends.
+	assert.equal( shown.quads.at( -1 )?.texture.endsWith( "mm_sign_character.texture" ), true );
+	assert.equal( view().quads.some( quad => quad.texture.endsWith( "wmap_sign_party.texture" ) ), false );
+});
+
+test("the beta roster's other players stand on the page of their own region", () => {
+	const players = [
+		{ gid: 1, regionId: 0x8006, x: 0, z: 0, name: "me" },
+		{ gid: 2, regionId: 0x8006, x: 0, z: 0, name: "peer" },
+		{ gid: 3, regionId: 0x8005, x: 0, z: 0, name: "below" },
+		{ gid: 4, regionId: 0x63a6, x: 0, z: 0, name: "outside" }
+	];
+	const signs = cavePlayerSigns( PAGE, players, 1, new Set() );
+	// Only the peer on this floor's region; the local player has their own sign.
+	assert.equal( signs.length, 1 );
+	const shown = view( { roster: signs } );
+	const sign = shown.quads.find( quad => quad.texture.endsWith( "mm_sign_otherplayer.texture" ) );
+	assert.deepEqual( sign?.rect, [ CLIP[0] + 150 - 8, CLIP[1] + 150 - 8, 16, 16 ] );
+	assert.equal( shown.quads.at( -1 )?.texture.endsWith( "mm_sign_character.texture" ), true );
+	assert.deepEqual( cavePlayerSigns( PAGE, [], 1, new Set() ), [] );
+});
+
+test("a player the party pass draws wears one sign, and an AI wears the world page's", () => {
+	const players = [
+		{ gid: 2, regionId: 0x8006, x: 0, z: 0, name: "partner" },
+		{ gid: 3, regionId: 0x8006, x: 0, z: 0, name: "stranger" },
+		{ gid: 4, regionId: 0x8006, x: 0, z: 0, name: "[AI] Trader 1" },
+		{ gid: 5, regionId: 0x8006, x: 0, z: 0, name: "[AI] Thief 2" }
+	];
+	// The partner is in the floor's party rows, so only the party sign
+	// stands for them (#4846); off their floor the beta sign is their only one.
+	const signs = cavePlayerSigns( PAGE, players, 1, new Set( [ "partner" ] ) );
+	assert.deepEqual( signs.map( sign => sign.path.split( "/" ).at( -1 ) ), [
+		"mm_sign_otherplayer.texture",
+		"mm_sign_npc.texture",
+		"mm_sign_monster.texture"
+	] );
+	assert.equal( cavePlayerSigns( PAGE, players, 1, new Set() ).length, 4 );
 });
 
 test("one image holds the floor, with world zero on tile 128's corner", () => {
@@ -75,7 +123,7 @@ test("room names and gate signs sit at their authored page positions", () => {
 	assert.equal( shown.signs[0]?.rect[0] - shown.labels[0]?.x, 10 );
 	assert.equal( shown.signs[0]?.rect[1] - shown.labels[0]?.y, 10 );
 	assert.deepEqual( shown.labels[0]?.color, [ 1, 0, 0, 1 ] );
-	assert.ok( shown.quads.some( quad => quad.texture.endsWith( "map_world_iconwf.png" ) ) );
+	assert.ok( shown.quads.some( quad => quad.texture.endsWith( "map_world_iconwf.texture" ) ) );
 });
 
 test("the view stops at the page's edge and reports the clamped pan", () => {
@@ -93,6 +141,21 @@ test("the tomb's six regions are one dungeon of floors, by layer", () => {
 	assert.deepEqual( caveDungeonFloors( catalog, 32772 ).map( page => page.regionId ), [ 32775, 32772, 32770 ] );
 	assert.deepEqual( caveDungeonFloors( catalog, 32769 ).map( page => page.floorIndex ), [ 0, 1 ] );
 	assert.deepEqual( caveDungeonFloors( catalog, 250 ), [] );
+});
+
+test("Flame Mountain is one page on its one floor", () => {
+	const flame = {
+		...PAGE,
+		regionId: 0x8012,
+		layer: 1,
+		floorLabel: "FLAME_DUNGEON01",
+		image: "map_world_mountain",
+		caption: "Flame Mountain"
+	};
+	const catalog = caveMapCatalog( { ...CATALOG, maps: [ flame ] } );
+	assert.equal( caveMapPage( catalog, 0x8012, 0 )?.floorLabel, "FLAME_DUNGEON01" );
+	assert.deepEqual( caveDungeonFloors( catalog, 0x8012 ).map( page => page.floorLabel ), [ "FLAME_DUNGEON01" ] );
+	assert.deepEqual( caveDungeonFloors( catalog, 0x8012 ), [ flame ] );
 });
 
 test("a page is found by region and floor, and a bad catalogue is refused", () => {
@@ -135,7 +198,7 @@ test("a dungeon viewed from above ground is not the player's floor (issue #3239)
 	assert.equal( cavePageLocal( FLOORS, TOMB_ONE, JANGAN, undefined ), false );
 	// And its page draws no "you are here" sign.
 	const shown = view( { page: DONWHANG_ONE, pose: JANGAN, center: JANGAN, local: false } );
-	assert.equal( shown.quads.some( quad => quad.texture.endsWith( "mm_sign_character.png" ) ), false );
+	assert.equal( shown.quads.some( quad => quad.texture.endsWith( "mm_sign_character.texture" ) ), false );
 });
 
 test("the player's own floor is local, the dungeon's other floors are not", () => {
@@ -149,15 +212,94 @@ test("the player's own floor is local, the dungeon's other floors are not", () =
 	assert.equal( cavePageLocal( FLOORS, TOMB_TWO, inTomb, 0 ), true );
 	assert.equal( cavePageLocal( FLOORS, TOMB_ONE, inTomb, 0 ), false );
 	const shown = view( { local: true } );
-	assert.equal( shown.quads.some( quad => quad.texture.endsWith( "mm_sign_character.png" ) ), true );
+	assert.equal( shown.quads.some( quad => quad.texture.endsWith( "mm_sign_character.texture" ) ), true );
 });
 
 test("a picked species' sign draws at its anchor on the page", () => {
 	const shown = view( { mark: { x: 0, z: 0 } } );
-	const sign = shown.quads.find( quad => quad.texture.endsWith( "mm_sign_monster.png" ) );
+	const sign = shown.quads.find( quad => quad.texture.endsWith( "mm_sign_monster.texture" ) );
 	assert.ok( sign );
 	// World zero projects where the player's sign centres in the
 	// first test: 150 - 8 into the clip.
 	assert.deepEqual( sign?.rect.slice( 0, 2 ), [ CLIP[0] + 150 - 8, CLIP[1] + 150 - 8 ] );
-	assert.equal( view().quads.some( quad => quad.texture.endsWith( "mm_sign_monster.png" ) ), false );
+	assert.equal( view().quads.some( quad => quad.texture.endsWith( "mm_sign_monster.texture" ) ), false );
+});
+
+// The picked guide monster's ground arrives in region-local units
+// (worldmap-guide.ts guideDungeonGround; the guide test pins these
+// numbers from the published guide catalogue). The pages below are
+// the published cave catalogue's own rows.
+/** @type {readonly [number, number, number, number]} */
+const TINT = [ 0xe9 / 255, 0xc6 / 255, 0x24 / 255, 0x80 / 255 ];
+/** @type {import("../../src/engine/foundation/ui/cave-map.ts").CaveMapPage} */
+const DONWHANG_PAGE = {
+	regionId: 0x8001,
+	floorIndex: 0,
+	layer: 1,
+	floorLabel: "DH_A01_FLOOR01",
+	columns: 3,
+	rows: 3,
+	width: 768,
+	height: 768,
+	left: 127,
+	top: 128,
+	image: "map_world_donf01",
+	caption: "Donwhang Cave B1",
+	labels: [],
+	signs: []
+};
+
+test("a Donwhang ground tints on the cave page at the guide page's pixels (issue #3395)", () => {
+	const pose = { regionId: 0x8001, x: 0, y: 0, z: 0, angle: 0 };
+	const shown = caveMapView( {
+		pose,
+		center: pose,
+		page: DONWHANG_PAGE,
+		catalog: CATALOG,
+		clip: [ 0, 0, 768, 768 ],
+		pan: [ 0, 0 ],
+		local: false,
+		// The Bug Ghost's two tiles and its 432x507 page point, in the
+		// floor's coordinates (a pose's units, ten to the world unit).
+		ground: {
+			tiles: [
+				{ x: 0, z: 0, w: 1920, h: 1920, texture: "mask/a.png", color: TINT },
+				{ x: 0, z: -1920, w: 1920, h: 1920, texture: "mask/b.png", color: TINT }
+			],
+			icon: { x: 1320, z: -1882.5, size: 32, texture: "icon.texture" }
+		}
+	} );
+	// 256 pixels a sector: the tiles stack at the page's west edge and
+	// the icon stands on its point, at the v1.696 page's own pixels.
+	assert.deepEqual( shown.ground.map( quad => quad.rect ), [
+		[ 256, 256, 256, 256 ],
+		[ 256, 512, 256, 256 ],
+		[ 432, 507, 32, 32 ]
+	] );
+	assert.deepEqual( shown.ground[0]?.color, TINT );
+	assert.deepEqual( shown.ground[2]?.color, [ 1, 1, 1, 1 ], "the icon is not tinted" );
+});
+
+test("a tomb ground tints on the 64-pixel floor (issue #3395)", () => {
+	const shown = view( {
+		clip: [ 0, 0, 1408, 640 ],
+		// The Tomb Archer's north-west tiles and its 694x122 page point
+		// on jinsi2, in the floor's coordinates.
+		ground: {
+			tiles: [
+				{ x: -9600, z: 9600, w: 1920, h: 1920, texture: "mask/a.png", color: TINT },
+				{ x: -7680, z: 9600, w: 1920, h: 1920, texture: "mask/b.png", color: TINT }
+			],
+			icon: { x: -300, z: 5940, size: 32, texture: "icon.texture" }
+		}
+	} );
+	assert.deepEqual( shown.ground.map( quad => quad.rect ), [
+		[ 384, 0, 64, 64 ],
+		[ 448, 0, 64, 64 ],
+		[ 694, 122, 32, 32 ]
+	] );
+});
+
+test("no picked guide monster, no ground (issue #3395)", () => {
+	assert.deepEqual( view().ground, [] );
 });

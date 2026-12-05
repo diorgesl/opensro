@@ -16,6 +16,12 @@ tools/lib/test-process-watchdog.mjs is preloaded too: a test process dies
 when its resident memory passes TEST_RSS_MB or when this runner is gone, so
 neither a runaway test nor an orphan can take the machine.
 
+How many files run at once fits the machine's memory budget
+(scripts/lib/memoryBudget.mjs, #4998): the budget divided by a test
+process's planning weight, cores as the upper bound, SRO_CHECK_JOBS
+as the override - so a capped machine runs fewer files at once
+instead of having them killed together.
+
 Hashes are memoised by size and modification time, so validating an
 unchanged tree is a stat sweep. The records live in the main checkout's
 .state/client-test-cache, shared by every worktree: an input inside the
@@ -26,8 +32,8 @@ built tree and the other location roots are named relative to their tree,
 and those variables stay out of the key, so a release's fresh variant root
 validates the same records (test-cache-ids.mjs). The size and mtime
 memo names absolute paths, so it stays in each checkout's own .state. Both
-are keyed by the Node version, platform and test environment; any change
-there discards them. SRO_CHECK_FORCE=1 runs everything.
+are keyed by the Node version, platform and host variables (cacheKey);
+any change there discards them. SRO_CHECK_FORCE=1 runs everything.
 
 Every run times the files it actually executed and prints the thirty
 slowest; a file over its per-file budget (TEST_FILE_BUDGET_MS, when set) fails the
@@ -45,26 +51,35 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveMainCheckout } from "../../../scripts/lib/generatedRoot.mjs";
-import { pruneRecordFiles, recordsPath, statsPath as statsFilePath } from "./lib/test-cache-files.mjs";
+import { checkJobLimit, memoryBudgetMB } from "../../../scripts/lib/memoryBudget.mjs";
+import { pruneRecordFiles, recordFiles, recordsPath, statsPath as statsFilePath } from "./lib/test-cache-files.mjs";
 import { LOCATION_VARIABLES, cacheRoots, decodeTarget, encodeTarget } from "./lib/test-cache-ids.mjs";
 import { logPathFor } from "./lib/test-input-recorder.mjs";
 
 // 2: checkout-relative input ids, and the stat memo split from the records.
 // 3: ids relative to the built tree and the other location roots, whose
 // paths left the key (test-cache-ids.mjs).
-const CACHE_FORMAT = 3;
+// v4: keyed by the settings digest, not the SRO_ environment.
+// v5: no settings in the key: a test that resolves settings spawns
+// Python and is never cached, so the digest guarded nothing and any new
+// row discarded every record.
+const CACHE_FORMAT = 5;
 // The key's value for a set location variable, whatever its path.
 const LOCATION_SET = "(set)";
 const clientRoot = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), ".." );
 const repoRoot = path.resolve( clientRoot, "../.." );
 const SKIP_FLAG = "--skip=";
+// Keeps only the directory files a list names: the release's asset lane runs
+// the asset-backed runtime files CI's source lane skips (check.mjs --assets).
+const ONLY_FLAG = "--only=";
 // The trees input ids are named against (test-cache-ids.mjs cacheRoots).
 const roots = cacheRoots( repoRoot );
 const statsPath = statsFilePath( repoRoot );
 const recorderUrl = pathToFileURL( path.join( clientRoot, "tools/lib/test-input-recorder.mjs" ) ).href;
 const watchdogUrl = pathToFileURL( path.join( clientRoot, "tools/lib/test-process-watchdog.mjs" ) ).href;
-// The environment a test can see beyond its files.
-const ENV_KEYS = [ "TZ", "LANG", "NODE_ENV" ];
+// The environment a test can see beyond its files. SRO_NATIVE_ACTION_ORACLE
+// opts action-schedule.test.mjs into its native oracle; it has no settings row.
+const ENV_KEYS = [ "TZ", "LANG", "NODE_ENV", "SRO_NATIVE_ACTION_ORACLE" ];
 // Parallel stats: more pool threads than the default four, and enough
 // requests in flight to keep them busy. Set before the pool first starts.
 const PREFETCH_WORKERS = 64;
@@ -84,6 +99,11 @@ const TEST_HEAP_MB = Number( process.env.SRO_TEST_HEAP_MB ) || 4096;
 // watchdog's own test.
 const RSS_HEADROOM_MB = 2048;
 const TEST_RSS_MB = Number( process.env.SRO_TEST_RSS_MB ) || TEST_HEAP_MB + RSS_HEADROOM_MB;
+// One test process's planning weight for the file fan-out: a loaded
+// test process peaks at a few hundred MB (the RSS ceiling above is a
+// kill line for runaways, not the plan). The budget divided by this
+// is how many files run at once.
+const TEST_FILE_WEIGHT_MB = 512;
 // A file that runs longer than this fails the run and names itself, so
 // suite time cannot creep back file by file (the Go server's 30 s budget
 // is the same idea). Only files that actually ran are timed; a reused
@@ -106,6 +126,14 @@ const TEST_SUITE_BUDGET_MS = Number( process.env.SRO_TEST_SUITE_BUDGET_MS ) || 0
 // profile (docs/agents/client-test-profile.md, #2929) can be written
 // straight from a CI log line.
 const SLOWEST_PRINTED = 30;
+
+// How many inputs the rerun line names. Every run says why its files ran,
+// counted by the first input that moved in each: r204n's release reran 156
+// of 234 asset-backed files and its log said nothing more, so the cause
+// could not be read once the next pass replaced the records (#4337).
+const RERUN_REASONS_PRINTED = 8;
+// The reason a file with no recorded pass runs.
+const NO_RECORD = "no recorded pass";
 // Named per-file caps replace the default for the files listed there
 // (fileBudgets below); the ledger only ever shrinks.
 const BUDGET_LEDGER = path.join( clientRoot, "tests", "architecture", "test-file-budgets.txt" );
@@ -147,25 +175,43 @@ The files the targets name. A directory gives its test files except those a
 --skip=<list.json> argument names (a {"tests": [file name...]} list, as
 tests/runtime/asset-backed-tests.json): CI's source lane runs a directory
 minus its asset-backed files without one argument per file, which would
-pass Windows' 32 KiB command line at ~600 files.
+pass Windows' 32 KiB command line at ~600 files. --only=<list.json> is
+the complement: a directory gives only the files the list names.
 ================
 */
 function testFiles( args ) {
-	const skip = new Set();
-	for ( const arg of args.filter( ( a ) => a.startsWith( SKIP_FLAG ) ) ) {
-		const list = path.resolve( clientRoot, arg.slice( SKIP_FLAG.length ) );
-		for ( const name of JSON.parse( fs.readFileSync( list, "utf8" ) ).tests ) skip.add( name );
-	}
+	const skip = listedTests( args, SKIP_FLAG ), only = listedTests( args, ONLY_FLAG );
 	const files = [];
-	for ( const target of args.filter( ( a ) => !a.startsWith( SKIP_FLAG ) ) ) {
+	for ( const target of args.filter( ( a ) => !a.startsWith( SKIP_FLAG ) && !a.startsWith( ONLY_FLAG ) ) ) {
 		const full = path.resolve( clientRoot, target );
 		if ( fs.statSync( full ).isDirectory() ) {
 			for ( const name of fs.readdirSync( full ).sort() ) {
-				if ( name.endsWith( ".test.mjs" ) && !skip.has( name ) ) files.push( path.join( full, name ) );
+				if ( !name.endsWith( ".test.mjs" ) || skip?.has( name ) ) continue;
+				if ( only && !only.has( name ) ) continue;
+				files.push( path.join( full, name ) );
 			}
 		} else files.push( full );
 	}
 	return files;
+}
+
+/*
+================
+listedTests
+
+The file names the lists of one flag name, or undefined when no argument
+carries the flag.
+================
+*/
+function listedTests( args, flag ) {
+	const lists = args.filter( ( a ) => a.startsWith( flag ) );
+	if ( lists.length === 0 ) return undefined;
+	const names = new Set();
+	for ( const arg of lists ) {
+		const list = path.resolve( clientRoot, arg.slice( flag.length ) );
+		for ( const name of JSON.parse( fs.readFileSync( list, "utf8" ) ).tests ) names.add( name );
+	}
+	return names;
 }
 
 /*
@@ -182,36 +228,39 @@ function locationPresence( value ) {
 /*
 ================
 cacheKey
+
+What a pass is valid under beyond its files: the runtime, the few
+variables a test sees of its host (ENV_KEYS), whether each location
+variable names anything. No other variable keys it: worker counts,
+lock tokens and a machine's own variables say where or how fast, never
+what. r204l's SRO_CENSUS_JOBS reran 910 files under a fresh key when
+the environment itself was the key. Build settings do not key it
+either: they resolve through a Python child (buildSettings.mjs), and a
+test that starts one is never cached (test-input-recorder.mjs), so the
+settings digest it once held guarded nothing and a new row in
+build-settings.json reran every file on every worktree.
 ================
 */
 function cacheKey() {
 	const env = Object.fromEntries(
-		// Runner switches and inherited lock ownership are not test inputs.
-		// A fresh lock token must not discard every unchanged test pass.
-		Object.keys( process.env ).filter( key =>
-			(key.startsWith( "SRO_" ) && key !== "SRO_CHECK_FORCE" && !key.startsWith( "SRO_TEST_" ) &&
-					!key.startsWith( "SRO_REBUILD_LOCK_" ) ||
-				ENV_KEYS.includes( key )) &&
-			// A blank location variable is unset, and an unset one has no entry.
-			!(LOCATION_VARIABLES.has( key ) && !locationPresence( process.env[key] ))
-		)
-			// A location variable's path is no test input: the files under it
-			// are recorded by content, relative to its tree. Whether it is set
-			// is one: code branches on it (assetPacks.mjs reads the pack
-			// baseline only when SRO_ASSET_PACK_BASELINE is set), so a pass
-			// with it unset never vouches for a run with it set. Blank counts
-			// as unset, as its readers trim it (an unnamed release exports
-			// SRO_ASSET_PACK_BASELINE="").
-			.sort().map(
-				key => [ key, LOCATION_VARIABLES.has( key ) ? locationPresence( process.env[key] ) : process.env[key] ]
-			)
+		ENV_KEYS.filter( key => key in process.env ).map( key => [ key, process.env[key] ] )
+	);
+	// A location's path is no test input: the files under it are recorded
+	// by content, relative to its tree. Whether it is set is one: code
+	// branches on it. Blank counts as unset, as its readers trim it.
+	const locations = Object.fromEntries(
+		[ ...LOCATION_VARIABLES ].sort().filter( key => locationPresence( process.env[key] ) ).map( key => [
+			key,
+			LOCATION_SET
+		] )
 	);
 	return JSON.stringify( {
 		format: CACHE_FORMAT,
 		node: process.version,
 		platform: process.platform,
 		arch: process.arch,
-		env
+		env,
+		locations
 	} );
 }
 
@@ -228,6 +277,70 @@ function readIndex( key ) {
 	index.records = readKeyed( recordsPath( repoRoot, key ), key, "records" );
 	index.stats = readKeyed( statsPath, key, "stats" );
 	return index;
+}
+
+/*
+================
+keyDifferences
+
+What separates one cache key from another, as "name: was -> now" lines
+over the key's fields, its environment and its locations ("unset" for a
+missing one).
+================
+*/
+function keyDifferences( was, now ) {
+	const lines = [];
+	for ( const field of [ "format", "node", "platform", "arch" ] ) {
+		if ( was[field] !== now[field] ) lines.push( `${field}: ${was[field]} -> ${now[field]}` );
+	}
+	const before = { ...was.env, ...was.locations }, after = { ...now.env, ...now.locations };
+	for ( const name of movedNames( before, after ) ) {
+		lines.push( `${name}: ${before[name] ?? "unset"} -> ${after[name] ?? "unset"}` );
+	}
+	return lines;
+}
+
+/*
+================
+movedNames
+
+The names whose values differ between two maps, one only one holds
+included, sorted.
+================
+*/
+function movedNames( before, after ) {
+	return [ ...new Set( [ ...Object.keys( before ), ...Object.keys( after ) ] ) ].sort().filter( name =>
+		before[name] !== after[name]
+	);
+}
+
+/*
+================
+explainNewKey
+
+A run whose key holds no records reruns every file, and said only "0
+reused": r204l's release reran 910 files (637 s) for a worker count in the
+key. Names what separates this key from the nearest recorded one.
+================
+*/
+function explainNewKey( key ) {
+	const now = JSON.parse( key );
+	let nearest = null;
+	for ( const file of recordFiles( repoRoot ) ) {
+		let was;
+		try {
+			was = JSON.parse( JSON.parse( fs.readFileSync( file, "utf8" ) ).key );
+		} catch {
+			continue;
+		}
+		const lines = keyDifferences( was, now );
+		if ( lines.length && (!nearest || lines.length < nearest.length) ) nearest = lines;
+	}
+	process.stdout.write(
+		nearest ?
+			`test cache: no records under this key; the nearest recorded key differs in ${nearest.join( ", " )}\n` :
+			"test cache: no records under this key, and no other key is recorded\n"
+	);
 }
 
 /*
@@ -379,20 +492,40 @@ function createFingerprints( index ) {
 
 /*
 ================
-valid
+rerunLine
+
+Why the run's files ran: each first moved input (or NO_RECORD) with how
+many files it reran, most first, RERUN_REASONS_PRINTED of them.
 ================
 */
-function valid( record, fingerprint, name ) {
+function rerunLine( rerunBecause ) {
+	const ranked = [ ...rerunBecause ].sort( ( a, b ) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1) );
+	const named = ranked.slice( 0, RERUN_REASONS_PRINTED ).map( ( [id, count] ) =>
+		`${id.replaceAll( "\t", " " )} (${count})`
+	);
+	const rest = ranked.length - named.length;
+	return `tests rerun because: ${named.join( ", " )}${rest > 0 ? `, and ${rest} more inputs` : ""}`;
+}
+
+/*
+================
+movedInput
+
+The first recorded input of a passed file that no longer holds (its id),
+or null when every input still holds and the pass is reused.
+================
+*/
+function movedInput( record, fingerprint, name ) {
 	for ( const [id, value] of Object.entries( record.inputs ) ) {
 		const tab = id.indexOf( "\t" );
 		const target = decodeTarget( roots, id.slice( tab + 1 ) );
 		// A tree this run does not set cannot vouch for what the test read.
 		if ( target === null || fingerprint( id.slice( 0, tab ), target ) !== value ) {
 			if ( process.env.SRO_TEST_CACHE_EXPLAIN ) process.stdout.write( `rerun ${name}: ${id} changed\n` );
-			return false;
+			return id;
 		}
 	}
-	return true;
+	return null;
 }
 
 /*
@@ -448,6 +581,7 @@ async function main() {
 	const files = testFiles( process.argv.slice( 2 ) );
 	if ( !files.length ) throw new Error( "Usage: node tools/run-tests.mjs <dir|file>..." );
 	const index = readIndex( cacheKey() );
+	if ( process.env.SRO_CHECK_FORCE !== "1" && Object.keys( index.records ).length === 0 ) explainNewKey( index.key );
 	const fingerprint = createFingerprints( index );
 	const recorded = files.map( file => index.records[path.relative( repoRoot, file )] ).filter( Boolean );
 	await fingerprint.prefetch(
@@ -460,9 +594,12 @@ async function main() {
 			).filter( ( [, target] ) => target !== null )
 		)
 	);
+	const rerunBecause = new Map();
 	const pending = files.filter( file => {
 		const record = index.records[path.relative( repoRoot, file )];
-		return !record || !valid( record, fingerprint, path.relative( clientRoot, file ) );
+		const moved = record ? movedInput( record, fingerprint, path.relative( clientRoot, file ) ) : NO_RECORD;
+		if ( moved !== null ) rerunBecause.set( moved, (rerunBecause.get( moved ) ?? 0) + 1 );
+		return moved !== null;
 	} );
 	const reused = files.length - pending.length;
 	const failed = new Set(), passed = new Set();
@@ -486,7 +623,12 @@ async function main() {
 			process.env.NODE_OPTIONS ?? ""
 		} --max-old-space-size=${TEST_HEAP_MB} --import ${recorderUrl} --import ${watchdogUrl}`.trim();
 		try {
-			const stream = run( { files: pending, concurrency: os.availableParallelism(), cwd: clientRoot } );
+			const concurrency = checkJobLimit(
+				process.env,
+				os.availableParallelism(),
+				Math.max( 1, Math.floor( memoryBudgetMB() / TEST_FILE_WEIGHT_MB ) )
+			);
+			const stream = run( { files: pending, concurrency, cwd: clientRoot } );
 			// The stream hands listeners the event's data itself.
 			stream.on( "test:fail", data => {
 				if ( data?.file ) failed.add( path.resolve( data.file ) );
@@ -536,6 +678,7 @@ async function main() {
 	process.stdout.write(
 		`tests: ${files.length} files, ${reused} reused unchanged, ${pending.length} run, ${failed.size} failed in ${seconds}s\n`
 	);
+	if ( rerunBecause.size ) process.stdout.write( `${rerunLine( rerunBecause )}\n` );
 	// The slowest files name themselves every run, budgeted or not, so
 	// the next profile is a log line away (#2907, docs/agents/client-gates.md).
 	const slowest = [ ...fileSeconds ].sort( ( a, b ) => b[1] - a[1] );

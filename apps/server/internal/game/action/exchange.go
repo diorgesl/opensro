@@ -32,6 +32,7 @@ package action
 import (
 	"bytes"
 	"errors"
+	"math"
 
 	log "github.com/sirupsen/logrus"
 	"opensro.online/server/internal/domain"
@@ -74,13 +75,37 @@ func (rt *Runtime) HandleExchangeRequest(division string, c *enterworld.Characte
 		return refuse(wire.ExchangeErrInvalidTarget)
 	}
 	nowMs := rt.Now().UnixMilli()
-	if rt.Exchanges.Trading(division, c.Name) || rt.Exchanges.Trading(division, target.Name) ||
-		rt.Exchanges.Pending(division, target.Name, nowMs) ||
-		rt.ProposalPending != nil && rt.ProposalPending(division, target.Name) {
-		return refuse(wire.ExchangeErrBusy)
+	// The asker's own interaction state, ahead of the reach (the
+	// native door's order): a dead asker, and one keeping a stall of
+	// their own, is busy; a stall visitor gets the stall refusal; an
+	// asker already inside an exchange hears nothing at all; and an
+	// asker with an ask still out cancels it and asks again. An NPC
+	// window or the Open Market would refuse here too, but the port
+	// keeps no such per-player window state to judge.
+	if !enterworld.CharacterAlive(c) || rt.Stalls.Keeping(division, c.Name) {
+		return refuse(wire.ExchangeErrAskerBusy)
 	}
+	if _, visiting := rt.Stalls.Visiting(division, c.Name); visiting {
+		return refuse(wire.ExchangeErrStallVisit)
+	}
+	if rt.Exchanges.Trading(division, c.Name) {
+		return OpResult{}
+	}
+	rt.Exchanges.DropOutgoingRequest(division, c.Name, nowMs)
 	if !rt.exchangeInReach(division, c, target) {
 		return refuse(wire.ExchangeErrTooFar)
+	}
+	// The asked side the same, answered with the busy code: trading,
+	// already asked, holding a party proposal, or sitting in a stall
+	// of their own or another's.
+	if rt.Exchanges.Trading(division, target.Name) ||
+		rt.Exchanges.Pending(division, target.Name, nowMs) ||
+		rt.ProposalPending != nil && rt.ProposalPending(division, target.Name) ||
+		rt.Stalls.Keeping(division, target.Name) {
+		return refuse(wire.ExchangeErrBusy)
+	}
+	if _, visiting := rt.Stalls.Visiting(division, target.Name); visiting {
+		return refuse(wire.ExchangeErrBusy)
 	}
 	rt.Exchanges.Propose(division, c.Name, target.Name, nowMs)
 	prompt := wire.NewWriter(5).U8(exchangePromptKind).U32(enterworld.ObjectIDForCharacter(c)).Payload()
@@ -225,10 +250,15 @@ func (rt *Runtime) applyExchangeMove(division string, c *enterworld.Character, r
 		}
 		frame = wire.EncodeExchangeTakeResult(request.SourceSlot)
 	case wire.MoveTypeExchangeGold:
-		if uint64(request.GoldAmount) > goldOf(snapshot) {
+		// The native table holds a u32; only the port's wide form, on a
+		// SRO_WIDE_TRADE_GOLD shard, carries more (#4264).
+		if request.GoldAmount > math.MaxUint32 && !rt.WideTradeGold {
+			return failureResult(wire.ErrCodeInvalidRequest)
+		}
+		if request.GoldAmount > goldOf(snapshot) {
 			return failureResult(wire.ErrCodeNotEnoughGold)
 		}
-		if err := rt.Exchanges.SetGold(division, c.Name, uint64(request.GoldAmount)); err != nil {
+		if err := rt.Exchanges.SetGold(division, c.Name, request.GoldAmount); err != nil {
 			return failureResult(exchangeMoveCode(err))
 		}
 		_, partner, _ := rt.Exchanges.Snapshot(division, c.Name)
@@ -259,7 +289,14 @@ func (rt *Runtime) exchangeOfferable(c *enterworld.Character, slot uint8) (inven
 	if !ok {
 		return inventory.Item{}, wire.ErrCodeInvalidRequest
 	}
-	if !rt.Tradeable(item.Codename, item.ForgeBound, item.Summon) {
+	// Tradeable below still owns the judgment; the door only names
+	// the refusal, and a summoned pet's item carries its own native
+	// refusal rather than the generic cannot-trade byte (#4490
+	// U18-01).
+	if item.Summon != nil && item.Summon.Summoned {
+		return inventory.Item{}, wire.ExchangeErrSummonedPet
+	}
+	if !rt.Tradeable(item.Codename, item.ForgeBound, item.EarnedBought, item.Summon) {
 		return inventory.Item{}, wire.ExchangeErrCannotTrade
 	}
 	return item, 0
@@ -270,18 +307,36 @@ func (rt *Runtime) exchangeOfferable(c *enterworld.Character, slot uint8) (inven
 Tradeable
 
 Whether an item may pass to another player: the exchange's rule, which
-the market (game/market) applies to a listing too. RefObjCommon CanTrade
-(token 16) must be set, a summoned pet stays with its owner, and two
-port-only seals refuse whatever the reference says.
+the stall offers through and the market (game/market) applies to a
+listing too - the one owner of the decision. RefObjCommon CanTrade
+(token 16) must be set, a summoned pet stays with its owner, a pet
+carrying a bound row stays too, and two port-only seals refuse
+whatever the reference says.
+
+Port-only (#4133): an Item Mall item paid for wholly with earned Silk
+carries its tradability on the instance (earnedBought), because every
+shipped mall row is record-bound - the row alone can never admit it.
+The seal is read first, so a bound instance (a granted-Silk buy, the
+rule off at delivery) refuses whatever the mark says.
 ================
 */
-func (rt *Runtime) Tradeable(codename string, forgeBound bool, summon *domain.CharacterCOS) bool {
+func (rt *Runtime) Tradeable(codename string, forgeBound bool, earnedBought bool, summon *domain.CharacterCOS) bool {
 	// Port-only (forge.go, issue #1980): a bound forged item never
 	// reaches the table, however tradeable its row is.
 	if forgeBound {
 		return false
 	}
 	if summon != nil && summon.Summoned {
+		return false
+	}
+	// Port-only (#4491; the guild warehouse's rule in #4479): a pet
+	// changes hands with everything it carries, so it passes only when
+	// every carried row would pass on its own - a forged-bound row, a
+	// record-bound mall row (#4217) and a sealed helmet alike. The
+	// summoned refusal above leaves only the dormant record to judge,
+	// and it is the record every door holds: the table and the stall
+	// read the bag row, the market reads the stored row.
+	if summon != nil && !rt.carriedRowsTradeable(summon.Container) {
 		return false
 	}
 	items := rt.deps.ItemReferences()
@@ -292,12 +347,35 @@ func (rt *Runtime) Tradeable(codename string, forgeBound bool, summon *domain.Ch
 	if !ok || ref == nil {
 		return false
 	}
-	if value, present := ref.NativeFields.Lookup("canTrade"); !present || value < 1 {
-		return false
+	if !earnedBought {
+		if value, present := ref.NativeFields.Lookup("canTrade"); !present || value < 1 {
+			return false
+		}
 	}
 	// Port-only, not native (halloween.go): a sealed event helmet never
 	// reaches the table either, however tradeable its row is.
 	return !rt.HalloweenHelmetSeal.Sealed(codename)
+}
+
+/*
+================
+carriedRowsTradeable
+
+Whether every row a pet carries would pass Tradeable on its own. The
+one trade judgment applies to the load too, so no door keeps a second
+list of what may not change hands.
+================
+*/
+func (rt *Runtime) carriedRowsTradeable(container *domain.COSContainer) bool {
+	if container == nil {
+		return true
+	}
+	for _, held := range container.Rows {
+		if !rt.Tradeable(held.Codename, held.ForgeBound, held.EarnedBought, held.Summon) {
+			return false
+		}
+	}
+	return true
 }
 
 /*

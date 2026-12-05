@@ -34,13 +34,15 @@ import (
 // live at 100000+ and NPCs at 200000+, so drops start above both.
 const GidBase uint32 = domain.GroundItemGIDBase
 
-// Ground-item lifetime: FIXTURE POLICY, *NOT* NATIVE TRUTH. The client binary
-// carries no ground-item expiry to recover - CIItem_Draw has no lifetime or
-// fade clock, and the 0x36AB handler only despawns when the SERVER says to.
-// Retail's drop lifetime lives in the server binary, which this project does
-// not have, so the duration below is INVENTED for the fixture and must never
-// be cited as reversed truth. The sweep emits the same 0x36AB despawn the
-// pickup path already uses, so the client needs no new case.
+// Ground-item lifetime. The client binary carries no ground-item expiry -
+// CIItem_Draw has no lifetime or fade clock, and the 0x36AB handler only
+// despawns when the SERVER says to. The server's clock is each item's
+// itemdata DecayTime (RefObjCommon column 13, milliseconds): 180000 on
+// almost every v1.150 row, 1800000 on the trade goods. The action sweep
+// reads it per item (ExpireItemsBy); FixtureLifetime is the fallback for a
+// row without one and equals the common 180000. The sweep emits the same
+// 0x36AB despawn the pickup path already uses, so the client needs no new
+// case.
 const (
 	FixtureLifetime = 180 * time.Second
 	SweepInterval   = 5 * time.Second
@@ -79,6 +81,9 @@ type Item struct {
 	// wire itself never carries them.
 	MagicOptions []uint64
 	Data         uint32 // item record data word (+0x38): capsule monster, Spirit clock
+	// LinkedStorage holds a Magic Cube's elixir rows (#3906) across a
+	// drop so pickup restores them; absent on every other ground item.
+	LinkedStorage *domain.COSContainer
 	// StackCount is the heap's count for a stackable ETC drop. It never
 	// reaches the CIItem spawn wire - the native ground label carries no
 	// count for non-gold items - but it is server state so a pickup can
@@ -93,6 +98,10 @@ type Item struct {
 	// ForgeBound marks a GM-forged item on the ground plane (port only,
 	// issue #1980): pickup restores the mark, so a bound drop stays bound.
 	ForgeBound bool
+	// EarnedBought marks an earned-Silk mall item on the ground plane
+	// (port only, issue #4133): pickup restores the mark, so a dropped
+	// earned-bought item stays tradable.
+	EarnedBought bool
 	// DroppedBy records the character that dropped or earned it.
 	DroppedBy string
 	// LostTo is the account whose player kill scattered these trade goods
@@ -296,11 +305,13 @@ func (r *Registry) Add(divisionID string, item Item) Item {
 	item.Gid = GidBase + slot
 	item.MagicOptions = append([]uint64(nil), item.MagicOptions...)
 	item.Summon = domain.CloneCOS(item.Summon)
+	item.LinkedStorage = domain.CloneCOSContainer(item.LinkedStorage)
 	r.division(divisionID)[item.Gid] = item
 	r.noteOwnerStampLocked(item)
 	r.stampLocked(divisionID, item.Gid)
 	item.MagicOptions = append([]uint64(nil), item.MagicOptions...)
 	item.Summon = domain.CloneCOS(item.Summon)
+	item.LinkedStorage = domain.CloneCOSContainer(item.LinkedStorage)
 	return item
 }
 
@@ -356,6 +367,7 @@ func (r *Registry) Get(divisionID string, gid uint32) (Item, bool) {
 	item, ok := r.byDivision[divisionID][gid]
 	item.MagicOptions = append([]uint64(nil), item.MagicOptions...)
 	item.Summon = domain.CloneCOS(item.Summon)
+	item.LinkedStorage = domain.CloneCOSContainer(item.LinkedStorage)
 	return item, ok
 }
 
@@ -418,24 +430,42 @@ func (r *Registry) SetStackCount(divisionID string, gid uint32, count uint16) bo
 	return true
 }
 
-// ExpireItems removes and returns the division's entries whose fixture
-// lifetime has elapsed: DroppedAt is set and now-DroppedAt >= lifetime. The
-// caller emits one 0x36AB despawn per returned entry, exactly like the pickup
-// path. Entries without a timestamp never expire. Results are ordered by
-// entity id so the despawn burst is deterministic.
+// Lifetime answers how long a ground entry lasts after its DroppedAt,
+// from its item kind and its trade owner (a port-only event may mark its
+// goods with a shorter life: action groundLifetime). It runs under the
+// registry lock, so it must not call back into the registry.
+type Lifetime func(refObjID uint32, tradeOwner string) time.Duration
+
 /*
 ================
 ExpireItems
+
+ExpireItemsBy with one lifetime for every entry.
 ================
 */
 func (r *Registry) ExpireItems(divisionID string, now time.Time, lifetime time.Duration) []Item {
+	return r.ExpireItemsBy(divisionID, now, func(uint32, string) time.Duration { return lifetime })
+}
+
+/*
+================
+ExpireItemsBy
+
+Removes and returns the division's entries whose lifetime has elapsed:
+DroppedAt is set and now-DroppedAt >= lifetimeOf(RefObjID, TradeOwner). The caller
+emits one 0x36AB despawn per returned entry, exactly like the pickup
+path. Entries without a timestamp never expire. Results are ordered by
+entity id so the despawn burst is deterministic.
+================
+*/
+func (r *Registry) ExpireItemsBy(divisionID string, now time.Time, lifetimeOf Lifetime) []Item {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	items := r.byDivision[divisionID]
 	var expired []Item
 	for gid, item := range items {
-		if item.DroppedAt.IsZero() || now.Sub(item.DroppedAt) < lifetime {
+		if item.DroppedAt.IsZero() || now.Sub(item.DroppedAt) < lifetimeOf(item.RefObjID, item.TradeOwner) {
 			continue
 		}
 		expired = append(expired, item)
@@ -458,19 +488,30 @@ func (r *Registry) ExpireItems(divisionID string, now time.Time, lifetime time.D
 ================
 HasExpired
 
-The expiry peek behind ExpireItems: some entry sits at or past its
-fixture lifetime. Reads only the stored DroppedAt stamps and never
-detaches a record, so scanning the whole plane costs no copy (the
-sweep's cadence probe used to clone every drop, pet records and their
-cargo included, just to read two fields per row, #2030).
+HasExpiredBy with one lifetime for every entry.
 ================
 */
 func (r *Registry) HasExpired(divisionID string, now time.Time, lifetime time.Duration) bool {
+	return r.HasExpiredBy(divisionID, now, func(uint32, string) time.Duration { return lifetime })
+}
+
+/*
+================
+HasExpiredBy
+
+The expiry peek behind ExpireItemsBy: some entry sits at or past its
+lifetime. Reads only the stored DroppedAt stamps and never detaches a
+record, so scanning the whole plane costs no copy (the sweep's cadence
+probe used to clone every drop, pet records and their cargo included,
+just to read two fields per row, #2030).
+================
+*/
+func (r *Registry) HasExpiredBy(divisionID string, now time.Time, lifetimeOf Lifetime) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	for _, item := range r.byDivision[divisionID] {
-		if !item.DroppedAt.IsZero() && now.Sub(item.DroppedAt) >= lifetime {
+		if !item.DroppedAt.IsZero() && now.Sub(item.DroppedAt) >= lifetimeOf(item.RefObjID, item.TradeOwner) {
 			return true
 		}
 	}
@@ -560,6 +601,7 @@ func (r *Registry) ReleaseExpiredOwners(divisionID string, now time.Time, lifeti
 		items[gid] = item
 		item.MagicOptions = append([]uint64(nil), item.MagicOptions...)
 		item.Summon = domain.CloneCOS(item.Summon)
+		item.LinkedStorage = domain.CloneCOSContainer(item.LinkedStorage)
 		released = append(released, item)
 	}
 	if len(released) > 0 {

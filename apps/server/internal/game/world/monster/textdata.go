@@ -36,10 +36,10 @@ import (
 // oneDamageHitCodenames are the monsters every hit lands on for exactly 1.
 // The v1.188 server's winter event registers the Snow Slave
 // (MOB_EV_WINTER_SNOWMAN, the v1.696 row the Christmas import adds,
-// scripts/winter_event_import.py) as a special target whose fixed damage
+// scripts/content/winter_event_import.py) as a special target whose fixed damage
 // is 1 (combat.OneDamageCap); its MaxHP 5 at level 1 makes five hits.
-// The row exists only in a game root the winter import ran on, so a
-// native root never meets it.
+// The row exists only in a game root the winter import built, and only
+// SRO_CHRISTMAS_EVENT spawns it (#4925), so a native game never meets it.
 var oneDamageHitCodenames = map[string]bool{
 	"MOB_EV_WINTER_SNOWMAN": true,
 }
@@ -57,9 +57,20 @@ type MonsterRef struct {
 	RefObjID uint32
 	// TrainingDummy is a port-only GM target, never a native monster or reward source.
 	TrainingDummy bool
+	// EventActor is a port-only scripted event actor (job war, jobwar.go):
+	// no monster AI, status, knockdown, retaliation or kill reward; shown
+	// to clients as an ownerless transport. Never a native monster row.
+	EventActor bool
 	// OneDamageHits: every hit on the monster lands for exactly 1
 	// (oneDamageHitCodenames).
 	OneDamageHits bool
+	// DimensionPillar marks one of the seven base Dimension Pillars
+	// (forgotten-world-entry-v1188.md claim 2). The pillars' tactics rows
+	// ride the template's PillarControls side map, not this struct: every
+	// Instance copies its Ref, so a per-pillar pointer here would tax
+	// every monster's per-tick snapshot. Set at load only while
+	// SRO_FORGOTTEN_WORLD_ENTRY is on (AppendTemple).
+	DimensionPillar bool
 	// TidWord is the packed RefObj TypeID word the client's GIDObject_SelectRuntimeClassAndSpawn
 	// cascade classifies on. ARBITER-CLOSED (RZ seq42 gate + seq234
 	// column ruling): the binary selects CLASS_CICMONSTER iff
@@ -88,6 +99,11 @@ type MonsterRef struct {
 	// member and the guild, and how long after it was made it must stand
 	// before it may be upgraded again (the fortress structure upgrade).
 	UpgradeGold, UpgradeGuildPoints, BuildMinutes uint32
+	// ReqLevel is _RefObjCommon's ReqLevel1, characterdata column 33: the
+	// level a fortress structure upgrade asks of the member raising a
+	// structure to this one (40, 60 and 90 for tiers 2 to 4). Level is the
+	// tier, not this.
+	ReqLevel uint8
 	// TypeID4 is characterdata column 12. The client classification gates
 	// ignore it, but the reference server's spawn routine reads the full
 	// TypeID word: monster TID4 4 (the MOB_QT_* quest monsters) never
@@ -95,6 +111,18 @@ type MonsterRef struct {
 	// NativeTypeWord packs it into bits 11-15.
 	TypeID4  uint8
 	Codename string
+	// VariantOf names the reference this one is a build-locked copy of
+	// (strint_uniques.go, SRO_STR_INT_UNIQUES); empty for every shipped row.
+	// Callers that ask "which unique is this" by codename (summon policy,
+	// reward rules keyed on a species) read BaseCodename, so a copy keeps its
+	// base's behaviour.
+	VariantOf string
+	// UniqueBuild is the permanent allocation a build-locked copy admits
+	// (strint_uniques.go); UniqueBuildAny is the native rule, any attacker.
+	UniqueBuild UniqueBuild
+	// HomeRadius: column 110 (Except_1) on a non-structure row (SiegeHomeRadius).
+	// Kept in UniqueBuild's padding: every tick copies the reference.
+	HomeRadius uint32
 	// Own characterdata OrgObjCodeName128, used by native default-tactics fallback.
 	OriginalCodename string
 	// NameStrID is characterdata+column 5 (the SN_MOB_* localization key);
@@ -120,6 +148,9 @@ type MonsterRef struct {
 	RiderTransformMode uint8
 	Level              uint8
 	MaxHP              uint32
+	// RecoveryHP is the flat HP the monster's natural recovery restores
+	// per four-second tick (colRecoveryHP); zero recovers nothing.
+	RecoveryHP uint32
 	// Country is RefObjCommon.Country (characterdata column 14): 0 China,
 	// 1 Europe, 2 Islam, 3 random China/Europe. The native drop-reference builder reads this from
 	// the defeated monster, not from the killer, to choose its country bucket.
@@ -158,11 +189,11 @@ type MonsterRef struct {
 	Knockdown          uint32
 	KORecoverMs        uint32
 	DefaultSkillIDs    [10]uint32
-	// MonsterType is characterdata column 15, the static RefObjChar
-	// monster-type byte. v1.150 contains 5,967 normal (0) and 19 unique
-	// (3) rows. The v1.188 GameServer reads the homologous RefObj byte
+	// MonsterType is characterdata column 15, the static RefObjChar monster-type byte. v1.150 contains
+	// 5,967 normal (0) and 19 unique (3) rows. The v1.188 GameServer reads the homologous RefObj byte
 	// before applying per-instance Nest/Hive promotion.
-	MonsterType uint8
+	MonsterType           uint8
+	LevelClampAttackScale float32 // port-only (SRO_MOB_LEVEL_CLAMP, levelclamp.go): attack-range factor, zero is native; fills MonsterType's padding
 	// WalkSpeed / RunSpeed are the per-monster +0x24c/+0x250 sources.
 	// Columns 46/47 are identified by the v1.150 shipped rows (1933 =
 	// 8/22, immobile NPC 7495 = 0/0) and cross-checked against the labelled
@@ -187,17 +218,21 @@ type MonsterRef struct {
 // shipped rows. col 12 (TID4) is NOT consumed by the classification
 // gates.
 const (
-	colService       = 0
-	colRefObjID      = 1
-	colCodename      = 2
-	colNameStrID     = 5
-	colCharBit       = 8
-	colTid1          = 9
-	colTid2          = 10
-	colTid3          = 11
-	colTid4          = 12
-	colCountry       = 14
-	colMonsterType   = 15
+	colService     = 0
+	colRefObjID    = 1
+	colCodename    = 2
+	colNameStrID   = 5
+	colCharBit     = 8
+	colTid1        = 9
+	colTid2        = 10
+	colTid3        = 11
+	colTid4        = 12
+	colCountry     = 14
+	colMonsterType = 15
+	// colRecoveryHP is the reference's +0xD4: the flat HP a monster's
+	// natural recovery restores each four-second tick (characterdata
+	// column 40). A negative value authors no recovery.
+	colRecoveryHP    = 40
 	colWalk          = 46
 	colRun           = 47
 	colScale         = 48
@@ -225,6 +260,8 @@ const (
 	colCanRevive  = 23
 	colCostRepair = 27
 	colCostRevive = 28
+	// _RefObjCommon's ReqLevel1, the first required-level pair's level.
+	colReqLevel1 = 33
 
 	// A structure's upgrade gold, guild points and build minutes.
 	colUpgradeGold        = 110
@@ -296,6 +333,21 @@ func structureTidGate(w uint16) bool {
 
 /*
 ==================
+godEventZoneStructure
+
+The Forgotten World gate rows are OBJECT event zones, not the fortress
+structures' CICATStruct band: they pack as monsters but stand as immutable
+zone objects (forgotten-world-triggers-v1188.md claim 5). The port decodes
+them with the structure create row so a switch can open and close them, so
+the prefix marks them here. Only the staged STRUCTURE_GOD_* kinds carry it.
+==================
+*/
+func godEventZoneStructure(codename string) bool {
+	return strings.HasPrefix(codename, "STRUCTURE_GOD_")
+}
+
+/*
+==================
 LoadMonsterRefs
 
 LoadMonsterRefs scans every characterdata*.txt under textdataDir and
@@ -322,8 +374,16 @@ func LoadMonsterRefs(textdataDir string) map[uint32]MonsterRef {
 		refs := parseMonsterRefTables(textdataDir, tables)
 		return &refs
 	})
-	// MonsterRef is a flat value, so a copied map is the caller's own.
-	return maps.Clone(*parsed)
+	// Parsed references are immutable values; the caller owns its copied map.
+	refs := maps.Clone(*parsed)
+	if !ForgottenWorldEntryEnabled() {
+		for id, ref := range refs {
+			if strings.HasPrefix(ref.Codename, "MOB_GOD_PILLAR_") {
+				delete(refs, id)
+			}
+		}
+	}
+	return refs
 }
 
 // monsterRefParses shares one parse of the same characterdata tables per
@@ -379,8 +439,9 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				continue
 			}
 			word := tidWordFromColumns(charBit, tid1, tid2, tid3)
-			structure := structureTidGate(word)
-			if !monsterTidGate(word) && !structure {
+			codename := strings.TrimSpace(cols[colCodename])
+			structure := structureTidGate(word) || godEventZoneStructure(codename)
+			if !monsterTidGate(word) && !structure && !SiegeGuardTidGate(word) {
 				continue
 			}
 			refObjID, ok := columnUint32(cols, colRefObjID)
@@ -397,8 +458,9 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 ||
 				math.IsNaN(bodyRadius) || math.IsInf(bodyRadius, 0) || bodyRadius < 0 ||
 				// A structure's body is its model's collision (its record
-				// radius is zero); every character has a radius.
-				bodyRadius == 0 && !structure {
+				// radius is zero), and so is a fortress flag's; every
+				// character has a radius.
+				bodyRadius == 0 && !structure && !(SiegeGuardTidGate(word) && tid4 == SiegeFlagTID4) {
 				continue
 			}
 			level, levelOK := columnUint(cols, colLevel)
@@ -436,9 +498,16 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				// preserves packet alignment; it is not the normal UI source.
 				displayName = strings.TrimSpace(cols[colCodename])
 			}
-			codename := strings.TrimSpace(cols[colCodename])
-			var costRepair, costRevive, upgradeGold, upgradeGuildPoints, buildMinutes uint32
+			var recoveryHP uint32
+			if len(cols) > colRecoveryHP {
+				recoveryHP, _ = columnUint32(cols, colRecoveryHP)
+			}
+			var costRepair, costRevive, upgradeGold, upgradeGuildPoints, buildMinutes, homeRadius uint32
 			var canRevive bool
+			var reqLevel uint32
+			if structure && len(cols) > colReqLevel1 {
+				reqLevel, _ = columnUint32(cols, colReqLevel1)
+			}
 			if structure && len(cols) > colCostRevive {
 				costRepair, _ = columnUint32(cols, colCostRepair)
 				costRevive, _ = columnUint32(cols, colCostRevive)
@@ -448,6 +517,9 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				upgradeGold, _ = columnUint32(cols, colUpgradeGold)
 				upgradeGuildPoints, _ = columnUint32(cols, colUpgradeGuildPoints)
 				buildMinutes, _ = columnUint32(cols, colBuildMinutes)
+			}
+			if !structure && len(cols) > colUpgradeGold {
+				homeRadius, _ = columnUint32(cols, colUpgradeGold)
 			}
 			refs[refObjID] = MonsterRef{
 				RefObjID:           refObjID,
@@ -459,6 +531,8 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				UpgradeGold:        upgradeGold,
 				UpgradeGuildPoints: upgradeGuildPoints,
 				BuildMinutes:       buildMinutes,
+				HomeRadius:         homeRadius,
+				ReqLevel:           uint8(reqLevel),
 				TypeID4:            uint8(tid4),
 				Codename:           codename,
 				OneDamageHits:      oneDamageHitCodenames[codename],
@@ -468,6 +542,7 @@ func parseMonsterRefTables(textdataDir string, tables [][][]string) map[uint32]M
 				ModelPath:          strings.TrimSpace(cols[colModel]),
 				Level:              uint8(level),
 				MaxHP:              maxHP,
+				RecoveryHP:         recoveryHP,
 				Country:            uint8(country),
 				CombatPinned:       parameters.CombatPinned,
 				PhysicalDefense:    parameters.PhysicalDefense,
@@ -702,6 +777,62 @@ func textdataSection(cols []string) (string, bool) {
 }
 
 /*
+================
+TemplePillar
+
+One of the seven base Dimension Pillars (forgotten-world-entry-v1188.md
+claim 2). Their tactics rows are attached at load only while
+SRO_FORGOTTEN_WORLD_ENTRY is on, so this is a field read for the AI hot
+paths, never an environment or codename lookup.
+================
+*/
+func (ref MonsterRef) TemplePillar() bool {
+	return ref.DimensionPillar
+}
+
+/*
+==================
+BaseCodename
+
+The shipped codename of the species this reference belongs to: its own,
+unless it is a build-locked copy (strint_uniques.go).
+==================
+*/
+func (ref MonsterRef) BaseCodename() string {
+	if ref.VariantOf != "" {
+		return ref.VariantOf
+	}
+	return ref.Codename
+}
+
+/*
+==================
+AttackRefused
+
+Whether a build-locked copy refuses this attacker (SRO_STR_INT_UNIQUES,
+port-only). The permanent allocation decides: a strictly physical total
+(strength above intelligence) is the STR build, and every other total -
+balanced included - is the INT build. A balanced character therefore
+attacks the INT copy and is refused by the STR one. Every shipped
+reference is UniqueBuildAny and refuses nobody, so the native path is
+unchanged.
+==================
+*/
+func (ref MonsterRef) AttackRefused(strength, intellect int64) bool {
+	switch ref.UniqueBuild {
+	case UniqueBuildSTR:
+		// Strictly physical: an allocation with more intelligence is not
+		// physical, so a balanced character is refused here.
+		return strength <= intellect
+	case UniqueBuildINT:
+		// Magical covers intelligence and balance; only a strictly physical
+		// allocation is refused.
+		return strength > intellect
+	}
+	return false
+}
+
+/*
 ==================
 DisplayName
 
@@ -846,11 +977,12 @@ func decodeUTF16LE(buffer []byte) string {
 	return string(utf16.Decode(units))
 }
 
-// elementResist returns the roll-ordered element resists. Columns are
-// frozen, frostbite, burn, shock, poison, zombie; burn and shock swap.
 /*
 ================
 elementResist
+
+elementResist returns the roll-ordered element resists. Columns are
+frozen, frostbite, burn, shock, poison, zombie; burn and shock swap.
 ================
 */
 func elementResist(cols []string) [6]uint8 {

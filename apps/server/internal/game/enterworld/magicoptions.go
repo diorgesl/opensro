@@ -150,6 +150,31 @@ func (t *TextdataMagicOptions) MagicOptionByCodenameDegree(codename string, degr
 
 /*
 ==================
+MagicOptionByCodename
+
+MagicOptionByCodename resolves a row by its MATTR_* codename alone,
+the lowest param id when several degrees carry it: the tag a
+codename dispatches on is degree-invariant, so any of its rows
+answers for the codename (the worn title's option join,
+internal/game/combat/titleoptions.go).
+==================
+*/
+func (t *TextdataMagicOptions) MagicOptionByCodename(codename string) (*MagicOptionRow, bool) {
+	t.once.Do(t.load)
+	var best *MagicOptionRow
+	for _, row := range t.byParamID {
+		if row.OptionName != codename {
+			continue
+		}
+		if best == nil || row.ParamID < best.ParamID {
+			best = row
+		}
+	}
+	return best, best != nil
+}
+
+/*
+==================
 AllMagicOptions
 
 AllMagicOptions publishes the bounded immutable reference catalogue once.
@@ -256,7 +281,8 @@ func (t *TextdataMagicOptions) load() {
 	// refusing any id collision with the loaded table. A collision leaves the
 	// table empty, so a caller that skips Load() fails closed instead of
 	// serving a half-applied table.
-	overlays := AvatarV188MagicOptions()
+	// The Devil's Spirit stone's row rides with them (nasrunoption.go).
+	overlays := PortMagicOptions()
 	for _, overlay := range overlays {
 		if _, exists := t.byParamID[overlay.ParamID]; exists {
 			t.loadErr = AvatarV188OptionCollisionError(overlay.ParamID)

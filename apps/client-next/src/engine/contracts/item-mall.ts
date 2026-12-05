@@ -23,6 +23,18 @@ export type MallBadge = "new" | "hot" | "recommended";
 
 /*
 ================
+MallGender
+
+A package's wearer sex (port-only, issue #4480): the server reads it
+from a content item's own ReqGender (0 female, 1 male), never from a
+package or item name. Absent on ungendered packages and against
+servers predating the field.
+================
+*/
+export type MallGender = "male" | "female";
+
+/*
+================
 MallOffer
 ================
 */
@@ -42,6 +54,10 @@ export interface MallOffer {
 	readonly purchaseLimit: number;
 	readonly itemIds: readonly number[];
 	readonly badge?: MallBadge;
+	readonly gender?: MallGender;
+	// How many of its one item the package delivers when more than one
+	// (the "_11" packs); absent for a single or a bundle (mallTitle).
+	readonly count?: number;
 }
 
 /*
@@ -67,6 +83,12 @@ export interface MallState {
 	readonly tabs: readonly MallTab[];
 	readonly offers: readonly MallOffer[];
 	readonly silk: number;
+	// The earned half of the port's two Silk balances (#4133): the
+	// playtime-earned credits a purchase draws first. silk stays the
+	// granted half; a purchase paid wholly from earnedSilk is tradable
+	// while earnedTradable holds (SRO_EARNED_SILK_TRADABLE).
+	readonly earnedSilk: number;
+	readonly earnedTradable: boolean;
 	readonly giftSilk: number;
 	readonly points: number;
 	readonly pending: boolean;

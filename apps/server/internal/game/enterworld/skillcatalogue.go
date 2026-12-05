@@ -50,8 +50,9 @@ type SkillUiRow struct {
 	GroundTarget  bool   `json:"groundTarget,omitempty"`
 	CooldownGroup uint8  `json:"cooldownGroup,omitempty"`
 	CooldownMs    uint32 `json:"cooldownMs"`
-	// ActionMs is the action actor's lifetime (ActionLifecycleMs, columns
-	// 12 + 13): the client holds the caster's action state 2, and with it
+	// ActionMs is the action actor's lifetime (ActionLifecycleMs: the
+	// folded casting time, columns 11 + 12, plus column 13's recovery):
+	// the client holds the caster's action state 2, and with it
 	// every ground click, for this long (client CIDecoSkill 8E0A23, 877240).
 	// Omitted when either column is unpinned.
 	ActionMs uint64 `json:"actionMs,omitempty"`
@@ -88,6 +89,10 @@ type SkillUiRow struct {
 	// to, once its weapon kinds match the loadout. The client resolves the
 	// same row to claim the chase's reach. Omitted for every other row.
 	BasicAttack bool `json:"basicAttack,omitempty"`
+	// Passive marks a learn-applied program (SkillExecutionPassive): never
+	// pressed. The client still receives Admit for its reqi display, so
+	// Auto-Skills must filter on this rather than on a missing Admit.
+	Passive bool `json:"passive,omitempty"`
 	// MP and MPPercent are the cast's authored MP cost (flat plus percent of
 	// maximum MP), before the caster's consumption rate (parameter 0x8D):
 	// the client does not stand a cooldown in for a press the caster cannot
@@ -380,6 +385,7 @@ func (t *TextdataSkills) SpawnSkillRows() []SpawnSkillRow {
 			}
 			projection.UI.RangeUp = row.BuffModifiers.Ru
 			projection.UI.BasicAttack = basicAttacks[row.Codename]
+			projection.UI.Passive = t.ExecutionPlan(row.ID).Kind() == SkillExecutionPassive
 			// Only a player's own skill is pressed from a shortcut slot; a
 			// monster row's cost would only grow the catalogue every client loads.
 			if row.Consumption.Pinned && playerSkillCodename(row.Codename) {

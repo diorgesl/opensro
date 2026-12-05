@@ -54,10 +54,11 @@ const (
 	navBlocked
 	navExhausted
 	navUnavailable
+	navPending
 	navOutcomeCount
 )
 
-var navOutcomeNames = [navOutcomeCount]string{"ready_direct", "ready_detour", "blocked", "exhausted", "unavailable"}
+var navOutcomeNames = [navOutcomeCount]string{"ready_direct", "ready_detour", "blocked", "exhausted", "unavailable", "pending"}
 
 // navProbeBounds are the upper bounds of the probes-per-plan histogram;
 // one more bucket holds the rest (the 256 budget, monster_route.go).
@@ -80,6 +81,8 @@ type NavigationMetrics struct {
 	legs, legActors, legSteps, legRechecked atomic.Uint64
 	legCadenceArms, legSuspended            atomic.Uint64
 	legRest                                 [restGuardCount]atomic.Uint64
+	legSleep                                [dormancyRefusalCount]atomic.Uint64
+	legScans                                [scanBucketCount]atomic.Uint64
 	legModeSteps                            [stepModeCount]atomic.Uint64
 }
 
@@ -132,6 +135,8 @@ func navOutcomeProbes(route *monster.NavigationRoute) (navOutcome, int) {
 		return navBlocked, probes
 	case monster.NavigationSearchExhausted:
 		return navExhausted, probes
+	case monster.NavigationSearchPending:
+		return navPending, probes
 	}
 	return navUnavailable, probes
 }
@@ -205,6 +210,16 @@ func (m *NavigationMetrics) leg(stats *legStats) {
 			m.legModeSteps[mode].Add(uint64(count))
 		}
 	}
+	for bucket, count := range stats.scans {
+		if count != 0 {
+			m.legScans[bucket].Add(uint64(count))
+		}
+	}
+	for verdict, count := range stats.sleepCensus {
+		if count != 0 {
+			m.legSleep[verdict].Add(uint64(count))
+		}
+	}
 }
 
 /*
@@ -270,6 +285,12 @@ func (m *NavigationMetrics) LegSnapshot() map[string]uint64 {
 	put("rechecked", m.legRechecked.Load())
 	put("cadence_arms", m.legCadenceArms.Load())
 	put("suspended", m.legSuspended.Load())
+	for bucket := range m.legScans {
+		put("scan."+scanBucketNames[bucket], m.legScans[bucket].Load())
+	}
+	for verdict := range m.legSleep {
+		put("sleep."+dormancyRefusalNames[verdict], m.legSleep[verdict].Load())
+	}
 	for guard := range m.legRest {
 		put("rest."+restGuardNames[guard], m.legRest[guard].Load())
 	}

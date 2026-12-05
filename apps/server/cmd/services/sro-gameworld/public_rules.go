@@ -7,7 +7,7 @@ Every player-facing port-only switch, read through the same function the
 game reads it with, so the site shows the shard's live setting, plus the
 deliberate deviations that have no switch. Operator-only switches (movement
 clip telemetry, data paths, GM commands) are not player-facing and are left
-out; unlistedSettings names each shard setting left out and why, and a test
+out; public_rules_unlisted.go names each shard setting left out and why, and a test
 keeps every setting either here or there.
 
 ===========================================================================
@@ -21,125 +21,71 @@ import (
 	"time"
 
 	"opensro.online/server/internal/agent/publicstats"
+	"opensro.online/server/internal/data/store"
 	"opensro.online/server/internal/game/action"
 	"opensro.online/server/internal/game/caravan"
+	"opensro.online/server/internal/game/caravanai"
 	"opensro.online/server/internal/game/companion"
+	"opensro.online/server/internal/game/dynamicranking"
 	"opensro.online/server/internal/game/enterworld"
+	"opensro.online/server/internal/game/honor"
 	"opensro.online/server/internal/game/item/alchemy"
 	"opensro.online/server/internal/game/item/commerce"
+	"opensro.online/server/internal/game/item/loot"
+	"opensro.online/server/internal/game/macro"
+	"opensro.online/server/internal/game/magiccube"
 	"opensro.online/server/internal/game/nasrun"
 	"opensro.online/server/internal/game/progression"
+	livepresence "opensro.online/server/internal/game/social"
 	"opensro.online/server/internal/game/social/chat"
-	"opensro.online/server/internal/game/social/contributor"
+	"opensro.online/server/internal/game/social/eventbot"
 	"opensro.online/server/internal/game/sookarena"
+	"opensro.online/server/internal/game/tombbox"
 	"opensro.online/server/internal/game/tunables"
+	"opensro.online/server/internal/game/uniquehistory"
+	"opensro.online/server/internal/game/uniquestatus"
 	"opensro.online/server/internal/game/world/alexandria"
+	"opensro.online/server/internal/game/world/battlearena"
 	"opensro.online/server/internal/game/world/climate"
 	"opensro.online/server/internal/game/world/monster"
 	"opensro.online/server/internal/game/world/movement"
 	"opensro.online/server/internal/game/world/pharaohtemple"
 	"opensro.online/server/internal/game/world/simulation"
+	"opensro.online/server/internal/game/world/temple"
 	"opensro.online/server/internal/game/world/townarea"
-	"opensro.online/server/internal/platform/connjournal"
-	"opensro.online/server/internal/platform/economy"
 	"opensro.online/server/internal/transport"
 )
 
-// unlistedSettings are the shard settings the rules page leaves out, each
-// with the reason; every other setting is a rule (public_rules_test.go).
-var unlistedSettings = map[string]string{
-	progression.EnvHalloweenEventWindow:   "the dates of the Halloween event rule, not a rule of its own",
-	progression.EnvChristmasEventWindow:   "the dates of the Christmas event rule, not a rule of its own",
-	progression.EnvChristmasEventMode:     "which Christmas event the Christmas rule describes, not a rule of its own",
-	progression.EnvSoOkChristmasBoxChance: "a tuning of the Christmas event rule, not a rule of its own",
-	progression.EnvSoOkChristmasGifts:     "a tuning of the Christmas event rule, not a rule of its own",
-	action.EnvGMSetSpeed:                  "a GM command, not a rule players meet",
-	action.EnvGMItemForge:                 "a GM command, not a rule players meet",
-	monster.EnvTrainingDummy:              "GM-only training targets",
-	simulation.EnvBetaUniqueRespawn:       "unique monster spawn timing is not published",
-	simulation.EnvJanganCaveRespawn:       "spawn timing is not published",
-	"SRO_MAINTENANCE_MESSAGE":             "the refusal code during a release window, not a rule players meet",
-	contributor.EnvContributorTitles:      "a title over Discord contributors' names, not a rule players meet",
-	companion.EnvPetInventoryPages:        "the older shared value the grab pet and transport bag rules fall back to",
-	// The tunables a rule's own text shows (game/tunables).
-	"SRO_MOST_WANTED_TEST_KILLS":      "shown in the Most Wanted test pacing rule",
-	"SRO_MOST_WANTED_TEST_BOUNTY":     "shown in the Most Wanted test pacing rule",
-	"SRO_CHAT_ITEM_LINKS_PER_MESSAGE": "the limit of the item-link rule",
-	// The movement packets a moving player's viewers get (#3721): a wire
-	// detail that changes no rule a player meets.
-	"SRO_POSITION_STREAM":             "which movement packets viewers get, not a rule players meet",
-	"SRO_MALL_STARTER_SILK":           "the starting silk of the beta silk rule",
-	"SRO_JOB_KILL_NOTICES_PER_MINUTE": "shown in the job-kill repeat rule",
-	"SRO_JOB_KILL_REPEAT_MINUTES":     "shown in the job-kill repeat rule",
-	"SRO_SOX_NOTICE_MIN_DEGREE":       "shown in the seal-drop notice rule",
-	action.EnvAnnouncePlusFailMin:     "shown in the failed-reinforcement notice rule",
-	// Client presentation values (uiTuning): the Short notices row is a
-	// player's own Experimental choice, and the chat wait is the port's.
-	"SRO_SHORT_NOTICE_SHOW_MS":           "timing of a player's own Experimental Short notices row",
-	"SRO_SHORT_NOTICE_FADE_MS":           "timing of a player's own Experimental Short notices row",
-	"SRO_CHAT_ACK_TIMEOUT_MS":            "the client's wait before warning that a chat line may not have arrived",
-	"SRO_MOST_WANTED_NOTICES_PER_MINUTE": "a cap on the Most Wanted notices, an operator throttle",
-	// The survival arena rule names its checkpoint chests, not their pacing.
-	"SRO_SOOK_CHECKPOINT_SECONDS": "operator pacing of the survival arena rule's checkpoint chests",
-	"SRO_SOOK_CHEST_CAPACITY":     "operator size of the survival arena rule's checkpoint chests",
-	// The trade group: each number is shown in its own rule's text.
-	"SRO_TRADE_ROUTE_DONWHANG_PERCENT":         "shown in the trade tiers rule",
-	"SRO_TRADE_ROUTE_HOTAN_PERCENT":            "shown in the trade tiers rule",
-	"SRO_TRADE_ROUTE_SAMARKAND_PERCENT":        "shown in the trade tiers rule",
-	"SRO_TRADE_ROUTE_CONSTANTINOPLE_PERCENT":   "shown in the trade tiers rule",
-	"SRO_TRADE_FIVE_STAR_THIEF_PERCENT":        "shown in the trade tiers rule",
-	"SRO_TRADE_FIVE_STAR_HUNTER_PERCENT":       "shown in the trade tiers rule",
-	"SRO_TRADE_FIVE_STAR_BOUNTY_PERCENT":       "shown in the trade tiers rule",
-	"SRO_TRADE_FIVE_STAR_BOUNTY_FLOOR_PERCENT": "shown in the trade tiers rule",
-	"SRO_THIEF_PARTY_PERCENT_EACH":             "shown in the thief party bonus rule",
-	"SRO_THIEF_PARTY_PERCENT_CAP":              "shown in the thief party bonus rule",
-	"SRO_TRADE_JOB_TRADER_PERCENT_PER_HUNTER":  "shown in the trade job bonus rule",
-	"SRO_TRADE_JOB_TRADER_PERCENT_CAP":         "shown in the trade job bonus rule",
-	"SRO_TRADE_JOB_HUNTER_PERCENT_PER_TRADER":  "shown in the trade job bonus rule",
-	"SRO_TRADE_JOB_HUNTER_PERCENT_CAP":         "shown in the trade job bonus rule",
-	// Deployment plumbing: how the shard's transport is served, not a
-	// rule players meet (their client is offered the same world either
-	// way).
-	"SRO_WEBTRANSPORT_PUBLIC": "operator transport serving switch, not a gameplay rule",
-	// Build-time inputs (#1745): the variant build's import tools read
-	// them when the server data is built; the GameWorld reads neither,
-	// so there is no running rule for the page to state.
-	"SRO_CAP110_ITEMS":  "degree-11 equipment build input, consumed when the server data is built",
-	"SRO_HONOR_GOODS":   "honor store goods build input, consumed when the server data is built",
-	"SRO_CAP110_SKILLS": "degree-11 skill build input, consumed when the server data is built",
-	// Cosmetic item rows the variant build imports; the GameWorld reads no
-	// such switch, the items simply exist in the built data.
-	"SRO_MALL_AVATARS": "mall avatar build input, consumed when the server data is built",
-	// The Styria Clash arena map (#3272 slice 1): the variant build merges
-	// its ground; nothing links to it and the GameWorld reads no switch
-	// until the Battle Arena engine (#3648) makes it a rule.
-	"SRO_REFERRALS":    "the website's referral page shows its own numbers from the referral route",
-	"SRO_STYRIA_CLASH": "Styria Clash arena map build input; players cannot reach it until #3648",
-	"SRO_AI_CARAVANS":  "the AI caravans are not seen by players or paid yet; they become a rule with the escort and parley rewards (#3704)",
-	"SRO_CONSIGNMENT":  "the market pages state their own fee, duration and listing cap",
-	// Staff telemetry (#1639): name-free kill and EXP rates for the
-	// staff console; players never meet it.
-	action.EnvKillStats: "staff kill and EXP rate telemetry, not a rule players meet",
-	// Staff telemetry (#1691): name-free seal counts by degree and tier
-	// for the staff console; players never meet it.
-	economy.EnvSealCensus:            "staff seal census telemetry, not a rule players meet",
-	connjournal.EnvConnectionJournal: "the staff connection census, not a rule players meet",
-	// Staff telemetry (#2538): the Sun counting cycle measures supply
-	// before any Sun knob; players never meet it.
-	action.EnvSunDropCount: "staff Sun drop counting for one measurement cycle, not a rule players meet",
+/*
+================
+equipSwitchOn
+
+Whether the equipment switch scroll behind one flag is on.
+================
+*/
+func equipSwitchOn(env string) bool {
+	for _, scroll := range commerce.EquipSwitchScrolls {
+		if scroll.Env == env {
+			return commerce.EquipSwitchEnabledFromEnv(scroll)
+		}
+	}
+	return false
 }
 
 /*
 ================
 publicRules
 
-Built once at boot: the switches are read from the environment at startup,
-so the list cannot change while the GameWorld runs.
+Built once at boot from the runtime it describes: the switches are read
+from the environment at startup, and the Magic POP entries from the state
+ConfigureGacha settled (a flag whose tables were absent serves the v1.150
+machine, so the page must say so).
 ================
 */
-func publicRules() publicstats.RulesResponse {
+func publicRules(items *action.Runtime) publicstats.RulesResponse {
 	silkRate, _ := action.BetaSilkFromEnv()
 	silkActiveOnly, _ := action.BetaSilkActiveOnlyFromEnv()
+	earnedTradable, _ := action.EarnedSilkTradableFromEnv()
 	stackSizes, _ := enterworld.StackSizesFromEnv()
 	alchemyRates, _ := alchemy.ReinforceRatesFromEnv()
 	alchemyMaxPlus, _ := alchemy.ReinforceMaxPlusFromEnv()
@@ -149,28 +95,59 @@ func publicRules() publicstats.RulesResponse {
 	dropMix, _ := progression.BetaDropMixFromEnv()
 	growth := progression.BetaGrowthFromEnv()
 	betaMastery, _ := progression.BetaMasteryFromEnv()
+	betaMasteryNow := "The native race-specific mastery totals apply."
+	if betaMastery > 0 {
+		betaMasteryNow = fmt.Sprintf("Every character may train masteries up to a total of %d; each mastery's own limits stay.", betaMastery)
+	}
 	betaMasteryEarly, _ := enterworld.BetaMasteryEarlyFromEnv()
 	levelCap, _ := progression.LevelCapFromEnv()
+	// The Magic POP page reports what the machine serves, not just the
+	// switch: the flag is on while its tables are absent, and the v1.150
+	// machine and pool v2 are what ConfigureGacha settled.
+	gachaV1696, gachaPoolV2 := items.GachaRuleState()
 	pharaohGear, _ := monster.PharaohGearRateFromEnv()
+	mobLevelClampOn, _ := monster.MobLevelClampFromEnv()
+	fwCooldownMs := temple.EntryCooldownMs()
+	fwCooldownNow := "The Dimension Hole's reuse wait and the Forgotten World re-entry wait both last the native five hours (300 minutes)."
+	if fwCooldownMs != temple.CooldownMs {
+		fwCooldownNow = fmt.Sprintf("The Dimension Hole's reuse wait and the Forgotten World re-entry wait both last %d minutes.", fwCooldownMs/(60*1000))
+	}
 	alexandriaOn, _ := alexandria.EnabledFromEnv()
 	shopGoods, _ := commerce.ExtraGoodsFromEnv()
 	janganAlchemyOn, _ := commerce.JanganAlchemyShopActiveFromEnv()
-	xlPotionsOn, _ := commerce.JanganXLPotionsFromEnv()
+	xlPotionsOn, _ := commerce.TownXLPotionsFromEnv()
 	hideAlexandriaD11, _ := commerce.AlexandriaHideD11GoodsFromEnv()
+	aboveDegree9GoodsOff, _ := commerce.AboveDegree9GoodsOffFromEnv()
 	thiefCartTownAreasOn, _ := townarea.ThiefCartTownAreasFromEnv()
 	petPages, _ := companion.PetInventoryPagesFromEnv()
+	storagePages, _ := storagePagesFromEnv()
 	mallGoods, _ := commerce.MallExtraGoodsFromEnv()
 	mallCategoriesOn, _ := commerce.MallCategoriesFromEnv()
+	mallP2WScrollsOff, _ := commerce.MallP2WScrollsOffFromEnv()
 	rideFactor, rideOn, _ := enterworld.MallRideSpeedFromEnv()
 	flagWar, _ := action.FlagWarSettingsFromEnv()
 	settings := tunables.Current()
 	testKills := settings.Int(tunables.MostWantedTestKills)
+	alchemyMaxPlusNow := fmt.Sprintf("The native +%d reinforcement ceiling applies.", alchemy.NativeReinforceCeiling)
+	if alchemyMaxPlus > 0 {
+		alchemyMaxPlusNow = fmt.Sprintf("Reinforcement stops at +%d.", alchemyMaxPlus)
+	}
+	eventBotNow := "Nobody answers to the name EventBot; no automated chat events run."
+	if eventbot.EnabledFromEnv() {
+		eventBotNow = "EventBot announces the schedule file's chat events, takes entries and answers by whisper, draws each round's winner and pays the file's item prize (audited, capped per account per day)."
+	}
+	caravanCfg := caravanai.ConfigFromEnv()
 	return publicstats.RulesResponse{
 		Rules: []publicstats.Rule{
-			{Flag: progression.EnvLevelCap, On: levelCap == progression.ExpansionLevelCap,
+			{Flag: caravanai.EnvAICaravans, On: caravanCfg.Enabled,
+				Native: "These autonomous player-like caravan agents are a port-only addition.",
+				Now: fmt.Sprintf("AI traders, hunters and thieves use the three-town highway. Nearby Hunters can escort recruiting Traders for gold, staying close for nearly the whole run, with at most %d paid deliveries per Hunter per UTC day; hiring an AI agent costs %s gold.",
+					caravanai.MaxPaidEscortsPerDay, caravanai.GoldText(caravanCfg.HireFeeGold)),
+				Why: "Populates the trade roads with optional job encounters."},
+			{Flag: progression.EnvLevelCap, On: levelCap == progression.Degree10LevelCap || levelCap == progression.ExpansionLevelCap,
 				Native: "The character level cap is 90.",
-				Now:    "The character level cap is 110, using the installed v1.150 experience curve.",
-				Why:    "Optional progression for the Alexandria expansion."},
+				Now:    fmt.Sprintf("The character level cap is %d, using the installed v1.150 experience curve.", levelCap),
+				Why:    "Optional progression past the native cap."},
 			{Flag: monster.EnvCap110Monsters, On: monster.Cap110Enabled(),
 				Native: "The v1.150 monster population and equipment drop catalog.",
 				Now:    "Alexandria field monsters at levels 100-110 and database equipment drops through level 110.",
@@ -192,21 +169,45 @@ func publicRules() publicstats.RulesResponse {
 				Now:    "The Pharaoh Temple opens in the Storm and Cloud Desert: two desert gates (one for the merchant and hunter jobs, one for the thief job) lead to the Temple and its six sanctums, for characters of level 105 and over.",
 				Why:    "Endgame dungeon for the optional cap-110 expansion."},
 			{Flag: monster.EnvCap110Temple, On: monster.TempleEnabled(),
-				Native: "There is no temple instance.",
-				Now:    "The temple's band worlds open as instances: a party shares its own layer (four or eight residents, by world), a solo player enters alone, and a character outside a band's levels is refused.",
+				Native: "There is no Forgotten World.",
+				Now:    "Forgotten World's instanced worlds (Togui Village, Flame Mountain and the Shipwreck) and their monsters are loaded on the server, and the talismans register into the Collection Book. They have no entrance unless the Forgotten World entry rule is also on.",
 				Why:    "Instanced group hunting for the optional cap-110 expansion."},
+			{Flag: monster.EnvForgottenWorldEntry, On: monster.ForgottenWorldEntryEnabled(),
+				Native: "There is no way into Forgotten World.",
+				Now:    "Killing monsters can raise a Dimension Pillar; its summons drop Dimension Holes. A Hole used anywhere outside an instance world opens a gate to Togui Village, Flame Mountain or the Shipwreck that only its user can enter, within the world's level band and the re-entry limit below. Inside, clearing each hive's monsters activates the next nests, opens the area's gates and posts the v1.188 trigger notices.",
+				Why:    "Ports the v1.188 entry chain for the optional Forgotten World."},
+			{Flag: temple.EnvShipwreckFrom90, On: temple.ShipwreckFrom90Enabled(),
+				Native: "The Shipwreck's lower worlds and their Dimension Holes admit characters of level 91 to 100.",
+				Now:    "The Shipwreck's lower worlds and their Dimension Holes admit characters of level 90 to 100. Every other Forgotten World band keeps its levels.",
+				Why:    "At the level-90 cap a character can raise the Shipwreck's pillar and win its Holes, but could never use them (owner 2026-12-04)."},
+			{Flag: temple.EnvCooldownMinutes, On: fwCooldownMs != temple.CooldownMs,
+				Native: "A Dimension Hole cannot be used again for five hours (300 minutes), and the same five hours keep a player out of a Forgotten World they just entered.",
+				Now:    fwCooldownNow,
+				Why:    "Owner request (2026-12-04): on a small shard one death or a short run ended a player's evening."},
 			{Flag: monster.EnvSkytemple, On: monster.SkytempleEnabled(),
 				Native: "There is no Sky Temple.",
 				Now:    "The Sky Temple's four fields open above Jangan's Jupiter Temple, hunting grounds of monsters at levels 131 to 178.",
 				Why:    "Higher hunting grounds for the optional expansion's upper levels."},
+			{Flag: monster.EnvJanganCaveExtraNests, On: monster.JanganCaveExtraNestsEnabled(),
+				Native: "The Jangan cave's monsters stand in camps with long empty corridors and halls between them.",
+				Now:    "About 3,000 more groups of the same monsters stand in those gaps, so the floors fill evenly.",
+				Why:    "Players walked a long way between camps. Off by default; the original camps alone are the native setting."},
+			{Flag: monster.EnvAlexandriaExtraNests, On: monster.AlexandriaExtraNestsEnabled(),
+				Native: "Alexandria's field monsters stand alone, one per spot, with long empty ground between them.",
+				Now:    "Each spot holds six monsters, and about 900 more spots stand on the empty ground.",
+				Why:    "Parties found too little to hunt in Alexandria. Off by default; the original field alone is the native setting."},
 			{Flag: monster.EnvRoc, On: monster.RocEnabled(),
 				Native: "There is no Roc chain: the village chief offers none of its quests and no quest monster stands on the Roc mountain.",
 				Now:    "The village chief offers the Roc chain's first quest, and its feather masks and rock golem clones stand on the Roc mountain.",
 				Why:    "The way to the Roc, the later clients' Roc mountain boss, opens one step at a time."},
 			{Flag: monster.EnvArabia, On: monster.ArabiaEnabled(),
 				Native: "There is no Arabia.",
-				Now:    "The Arabia continent opens east of Jangan: Baghdad town, its three fields and Petra, and the Baghdad dungeon, hunting grounds of monsters at levels 120 to 130.",
+				Now:    "The Arabia continent opens east of Jangan: Baghdad town, its three fields and Petra, hunting grounds of monsters at levels 120 to 130.",
 				Why:    "Higher hunting grounds for the optional expansion's upper levels."},
+			{Flag: monster.EnvBaghdadDungeon, On: monster.BaghdadDungeonEnabled(),
+				Native: "There is no Baghdad dungeon.",
+				Now:    "The Baghdad dungeon opens from the city's own portals: a shared dungeon of monsters at levels 120 to 130 beneath Baghdad.",
+				Why:    "The dungeon half of the Arabia expansion, opened apart from the continent."},
 			{Flag: monster.EnvConstantinople, On: monster.ConstantinopleEnabled(),
 				Native: "Constantinople has no fortress; Jangan's is the only fortress war.",
 				Now:    "The Constantinople fortress stands west of the city with its gates, towers and fort stone, and joins the fortress war beside Jangan's.",
@@ -215,10 +216,6 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Hotan's fortress holds no fortress war.",
 				Now:    "The Hotan fortress joins the fortress war with its fort stone, gates and towers, and its official stands at the fortress.",
 				Why:    "A fortress the later client fights over, for guilds in the west."},
-			{Flag: monster.EnvBanditFortress, On: monster.BanditFortressEnabled(),
-				Native: "The Bandit fortress near Jangan holds no fortress war.",
-				Now:    "The Bandit fortress near Jangan joins the fortress war with its fort stone and gates, at a lower application fee than Jangan's.",
-				Why:    "A smaller fortress the later client fights over, for guilds not ready for Jangan."},
 			{Flag: monster.EnvCap110Qinshi, On: monster.QinshiEnabled(),
 				Native: "The Qin-Shi Emperor Tomb holds its v1.150 monsters.",
 				Now:    "The tomb's upper floors also hold the later database's level 81-110 monsters.",
@@ -235,6 +232,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "There is no Muhan, the Battlefield of Infinity.",
 				Now:    "Muhan, the Battlefield of Infinity, stands open: eight arenas (solo and party, for levels 75, 85, 95 and 105) each run twenty waves of monsters.",
 				Why:    "Wave-defence hunting from a later client, imported as optional content."},
+			{Flag: battlearena.Env, On: battlearena.Enabled(),
+				Native: "There is no Battle Arena.",
+				Now:    "The Battle Arena takes applications at the arena manager: random, party and guild matches on the later client's Score and Capture the Flag arenas, paid in arena coins the arena exchanger trades for goods.",
+				Why:    "Player-versus-player matches from a later client, imported as optional content."},
 			{Flag: monster.EnvHunting2, On: monster.Hunting2Enabled(),
 				Native: "There is no second hunting ground set.",
 				Now:    "The second hunting grounds stand open: a shared area of level 49-140 monsters.",
@@ -259,6 +260,14 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Growth pets use their original skills and stats.",
 				Now:    "Bear, wolf, penguin and crow have two active and three passive skill rows. Monster equipment drops can also yield same-degree pet gear with up to six bonuses; the database controls its relative drop chance.",
 				Why:    "Owner-approved attack-pet expansion; competitive and instanced worlds keep original stats."},
+			{Flag: EnvStoragePages, On: storagePages.Personal > 0,
+				Native: "A storage keeper's warehouse holds 5 pages (150 slots).",
+				Now:    storagePagesNow("The warehouse", storagePages.Personal),
+				Why:    "Requested by players and approved by the owner: more storage without an expansion item."},
+			{Flag: EnvGuildStoragePages, On: storagePages.Guild > 0,
+				Native: "Guild storage opens at guild level 2 with 1 page and grows one page a level to 4 pages at level 5.",
+				Now:    guildStoragePagesNow(storagePages),
+				Why:    "Requested by players and approved by the owner: guild storage that keeps up with the larger warehouse."},
 			{Flag: companion.EnvGrabPetInventoryPages, On: petPages.Grab > 0,
 				Native: "A grab pet's bag holds 28 slots.",
 				Now:    petInventoryPagesNow("grab pet", petPages.Grab),
@@ -285,8 +294,9 @@ func publicRules() publicstats.RulesResponse {
 				Why:    "Testers can train skills without long grinding."},
 			{Flag: progression.EnvBetaDropRate, On: growth.Enabled,
 				Native: "A kill rolls each of its drops once.",
-				Now:    fmt.Sprintf("A kill rolls each of its drops %d times.", growth.DropRate),
-				Why:    "So plus upgrades and alchemy can be tried without long farming."},
+				Now: fmt.Sprintf("A kill rolls each of its drops %d times, except a Forgotten World treasure box's or boss's talismans: they roll once, at %d times the retail chance.",
+					growth.DropRate, progression.BetaTalismanFactor),
+				Why: "So plus upgrades and alchemy can be tried without long farming."},
 			{Flag: progression.EnvBetaDropCap, On: growth.Enabled && growth.DropCap > 0,
 				Native: "A monster drops as many items as its rolls give, within its own capacity.",
 				Now:    fmt.Sprintf("A kill drops at most %d ordinary items.", growth.DropCap),
@@ -301,7 +311,7 @@ func publicRules() publicstats.RulesResponse {
 				Why:    "Beta balance, so testers can try seal gear."},
 			{Flag: progression.EnvBetaMastery, On: betaMastery > 0,
 				Native: "The total of all mastery levels is capped at 300 for Chinese characters and at twice the level, up to 240, for Europeans.",
-				Now:    fmt.Sprintf("Every character may train masteries up to a total of %d; each mastery's own limits stay.", betaMastery),
+				Now:    betaMasteryNow,
 				Why:    "Testers can try every mastery tree on one character."},
 			{Flag: enterworld.EnvBetaMasteryEarly, On: betaMasteryEarly && betaMastery == 0,
 				Native: "The total of all mastery levels is capped at 300 for Chinese characters and at twice the level, up to 240, for Europeans.",
@@ -320,22 +330,34 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Degree-9 Seal of Sun gear almost never drops from monsters.",
 				Now:    fmt.Sprintf("It drops from monsters of level 76 to 90 at up to %d times its original chance, but never wider than the Moon class, so a Sun stays about twice as rare as a Moon.", progression.SunRateFromEnv().MassMultiplier()),
 				Why:    "Owner-approved for the beta so the top seal enters the economy from hunting; shops never sell it, and the original chance returns with one setting."},
+			{Flag: progression.EnvSunCurveFix, On: progression.SunCurveFixFromEnv(),
+				Native: "Degree-8 Seal of Sun gear is rarer than degree-9: a level-71 monster's Sun expects more kills than a level-88 one's.",
+				Now:    "The degree-8 Sun class is widened to the degree-9 class's effective width, so a field Sun expects the same kills at either degree.",
+				Why:    "Owner-approved so no degree's Sun is harder than the top degree's; the original rows return with one setting."},
 			{Flag: progression.EnvUniqueGapExempt, On: progression.UniqueRulesFromEnv().GapExempt,
 				Native: "A monster's drops thin out once you are more than six levels above it and stop entirely far above it, uniques included.",
 				Now:    "A unique's drops ignore the level gap: a level-90 hunter loots Tiger Girl as fully as a level-20 one.",
 				Why:    "Owner-approved for the beta, so capped hunters can still hunt the low-level uniques; the original returns with one setting."},
 			{Flag: progression.EnvUniquePopTicket, On: progression.UniqueRulesFromEnv().PopTicket,
 				Native: "A unique's assigned rewards are rolled per kill, and the level-gap rule can refuse every one of them.",
-				Now:    "Every unique kill leaves exactly one Magic Pop ticket.",
+				Now:    "Every unique kill leaves exactly two Magic Pop tickets.",
 				Why:    "Owner-approved for the beta, so every unique kill pays its ticket; the original returns with one setting."},
 			{Flag: progression.EnvUniqueMaxLevelLoot, On: progression.UniqueRulesFromEnv().MaxLevelLoot,
 				Native: "A unique's equipment is rolled from the table of the unique's own level.",
-				Now:    "A unique within ten levels of the highest installed loot level rolls its equipment from that level: degree 9 with the native catalog, degree 11 with the cap-110 catalog installed. Every other unique keeps its own level's table.",
-				Why:    "Opt-in beta tuning, so the endgame uniques pay the endgame table; off keeps the native equipment table for every unique."},
+				Now:    "Every unique's equipment rolls at the level cap's degree: degree 9 at cap 90, 10 at cap 100, 11 at cap 110, whatever the unique's own level, and its ordinary pieces take the top strength tier.",
+				Why:    "Opt-in beta tuning, so every unique pays the cap's table; off keeps the native equipment table for every unique."},
+			{Flag: loot.EnvHighLevelSeals, On: loot.HighLevelSealsEnabled(),
+				Native: "Monsters above level 94 never drop sealed (SoX) equipment: no rare row exists past level 94.",
+				Now:    "Monsters of level 95-110 can drop a Seal of Star item of the degree their level drops, at the level-94 rate (about 0.27% of equipment drops).",
+				Why:    "Opt-in tuning so the endgame field has a seal roll; off keeps the native table."},
 			{Flag: progression.EnvUniqueSealDrops, On: progression.UniqueRulesFromEnv().SealDrops,
 				Native: "A unique drops sealed (SoX) equipment only from its ordinary rare roll, without a guaranteed seal reward.",
-				Now:    "Every unique kill leaves one Seal of Star of the top degree and one Seal of Moon on a kill in ten. No Seal of Sun is guaranteed; it drops only from the ordinary rare roll.",
+				Now:    "Every unique kill leaves one Seal of Star of the top degree and a Seal of Moon on a kill in five. A Seal of Sun drops at the unique's own chance: Tiger Girl and Cerberus 1%, Captain Ivy and Uruchi 5%, Isyutaru 8%, Lord Yarkan 10%, Demon Shaitan 15%, the White Viper 50% and the Black Viper 25% (STR and INT copies alike); other uniques guarantee no Sun.",
 				Why:    "Opt-in beta tuning to reward competition for uniques; off keeps ordinary rare rolls without a guaranteed seal reward."},
+			{Flag: monster.EnvStrIntUniques, On: monster.StrIntUniquesEnabled(),
+				Native: "Each field unique spawns once per species: one Tiger Girl, one Cerberus, one Uruchi, and so on.",
+				Now:    "Tiger Girl, Cerberus, Captain Ivy, Uruchi, Isyutaru, Lord Yarkan and Main Shaitan also have an STR copy and an INT copy on the species' own spawn points, so all three can be up at once on their usual timers and loot, though never two of them on the same spot. A strictly physical character can damage the STR copy only; everyone else, balanced characters included, can damage the INT copy only.",
+				Why:    "Port-only: the original has no such split, so a physical and a magical party can each hunt the same species here; the single spawn returns with one setting."},
 			{Flag: progression.EnvBetaShopOnlyDegree9, On: progression.BetaShopOnlyDegree9FromEnv().Enabled(),
 				Native: "Monsters drop magic stones and attribute stones of every degree; Lucky Powder never drops.",
 				Now:    "Degree-9 magic stones and attribute stones no longer drop; Jangan's smith and grocer sell them, and every town's grocer sells degree-9 Lucky Powder.",
@@ -352,7 +374,18 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Monsters drop items of every degree their level allows, degree 10 and 11 included in the new areas.",
 				Now:    "No monster drops an item above degree 9: equipment, elixirs, Lucky Powder, stones, tablets or elements. Every degree-9-and-below drop keeps its chance, and items already owned are kept.",
 				Why:    "The level cap stays 90 while community polls decide what the new areas drop; this keeps new degree-10 gear out of the economy until they close."},
-			{Flag: nasrun.Env, On: nasrun.Enabled(os.Getenv(nasrun.Env)), Native: "Avatar storage holds four avatars: hat, dress, attachment and flag.", Now: "A fifth avatar socket holds a Devil's Spirit.", Why: "Optional port-only step toward the later Devil's Spirit (#3456)."},
+			{Flag: commerce.EnvAboveDegree9GoodsOff, On: aboveDegree9GoodsOff,
+				Native: "The port's later-client stock sells degree 10 stones and degree 10-11 Lucky Powder in the shops, and degree 10-11 Astral and Immortal stones in the Item Mall.",
+				Now:    "No shop and no Item Mall sells an item above degree 9: Jangan's 10th-degree tab is gone, and degree 9 is the strongest stone or powder on any shelf. Items already owned are kept.",
+				Why:    "The level cap stays 90, so degree 10+ items stay out of the economy from every source, shops included; the switch brings the stock back when the cap rises."},
+			{Flag: nasrun.Env, On: nasrun.Enabled(os.Getenv(nasrun.Env)), Native: "Avatar storage holds four avatars: hat, dress, attachment and flag.", Now: "A fifth avatar socket holds a Devil's Spirit. The Item Mall lists Spirits and extension gear, and with SRO_MALL_CATEGORIES on also the authored Sabakun's Jewel offer, unless SRO_NASRUN_UNIQUE_DROPS reserves the Spirits and the jewel for uniques.", Why: "Optional port-only step toward the later Devil's Spirit (#3456)."},
+			{Flag: nasrun.UniqueDropsEnv, On: nasrun.UniqueDropsEnabled(os.Getenv),
+				Native: "The later Item Mall sells Devil's Spirits; uniques award no Spirit tokens or lucky drops.",
+				Now:    "Unique kills award Spirit tokens and lucky drops; honor shops sell token goods, and the mall keeps only extension gear on its Nasrun Others shelf.",
+				Why:    "Owner decision (#4360): the Devil's Spirit and Sabakun's Jewel come from uniques and their tokens, not the mall."},
+			{Flag: tombbox.Env, On: tombbox.Enabled(os.Getenv(tombbox.Env)), Native: "The Ch'in Tomb's second floor holds no treasure box, and no monster drops the boxes' keys.", Now: "Four treasure boxes stand on the tomb's second floor. Tomb monsters can drop their keys, and a key opens its box for gold, potions, a recipe, a top-degree item, damage or guards.", Why: "The v1.150 client defines the boxes, keys and talk; the later client removed the boxes (#4810)."},
+			{Flag: magiccube.Env, On: magiccube.Enabled(os.Getenv(magiccube.Env)), Native: "The game has no Magic Cube: elixirs stay in the bag.", Now: "The Item Mall sells sixteen Magic Cubes that hold matching elixirs (weapon, armor, accessory or shield); a cube refuses sale or consignment while it holds any, and dropping, trading or stalling one keeps its elixirs with it.", Why: "Optional port-only step toward the later Magic Cube (#3906)."},
+			{Flag: macro.Env, On: macro.Enabled(os.Getenv), Native: "The game has no macro window: only the v1.150 auto-potion.", Now: "The server keeps each character's SRO Macro settings (auto-potion, auto-skill and auto-hunt) and their on/off states, and returns them at every login.", Why: "Optional port-only step toward the later official SRO Macro (#3907)."},
 			{Flag: sookarena.Env, On: sookarena.Enabled(os.Getenv(sookarena.Env)), Native: "Event So-ok offers no solo survival arena.", Now: "Three private survival entries per account per UTC day, shared by its characters, five stages, fivefold EXP/SP and checkpoint reward chests.", Why: "Optional port-only survival event."},
 			{Flag: progression.EnvHalloweenEvent, On: progression.HalloweenEventFromEnv().ActiveAt(time.Now()),
 				Native: "No Halloween event runs: monsters drop no jewelry boxes and So-ok offers no gift exchange.",
@@ -375,6 +408,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Silk is bought for the account.",
 				Now:    "The hourly silk counts only while you play: each action keeps it going for ten minutes.",
 				Why:    "A character left idle in town earned as much as one playing."},
+			{Flag: action.EnvEarnedSilkTradable, On: earnedTradable,
+				Native: "Item Mall purchases are bound to the account.",
+				Now:    "Silk you earn by playing is its own balance, spent first: an item it pays for whole can be traded. Anything the starter, a grant or a referral paid for stays bound. The mall shows both balances and says which way a buy lands before you confirm.",
+				Why:    "Retail binds mall items because its silk is bought with money; ours is earned by playing, so earned silk buys tradable goods. Granted silk cannot be farmed into tradable items."},
 			{Flag: enterworld.EnvBetaStarterKit, On: enterworld.BetaStarterKitEnabled(),
 				Native: "Characters start with the retail creation items only.",
 				Now:    "Every character also holds a return scroll and a speed scroll that are never used up.",
@@ -391,15 +428,27 @@ func publicRules() publicstats.RulesResponse {
 				Native: "A quick move into or out of storage takes the first empty slot.",
 				Now:    "A quick move lands on a matching stack with room first.",
 				Why:    "Owner decision: storage fills less with split stacks."},
+			{Flag: store.EnvQuickCharacterDelete, On: store.QuickCharacterDeleteFromEnv(),
+				Native: "A deleted character can be restored for seven days before it is gone.",
+				Now:    "A deleted character can be restored for one day before it is gone; the character select screen counts down that day.",
+				Why:    "Owner decision 2026-11-27: seven days held names and slots too long."},
 			{Flag: enterworld.EnvInventoryPages, On: enterworld.InventoryPagesFromEnv(),
 				Native: "A new character carries one page of 32 bag slots, and the six expansion quests add 16 more.",
 				Now:    "A new character carries two and a half pages (80 bag slots), and the expansion quests still add their 16, reaching the full three pages. Turning the rule off is native only for what new characters start with: a character already raised keeps its larger bag and every item in it.",
 				Why:    "Owner decision 2026-11-07 (#2769): players found the expansion quests not worth half a page."},
-			{Flag: action.EnvRaisedGoldCaps, On: action.RaisedGoldCapsFromEnv(),
+			{Flag: action.EnvRaisedGoldCaps, On: action.RaisedGoldCapsFromEnv() || action.StorageGoldDepositLimitFromEnv() != action.NativeStorageGoldDepositLimit,
 				Native: "A stall offer asks at most 1,000,000,000 gold, and one warehouse gold deposit moves at most 100,000,000.",
 				Now: fmt.Sprintf("A stall offer asks at most %s gold, and one warehouse gold deposit moves at most %s.",
-					groupedGold(int64(action.RaisedStallPriceLimit)), groupedGold(int64(action.RaisedStorageGoldDepositLimit))),
+					groupedGold(int64(action.StallPriceLimitFromEnv())), groupedGold(int64(action.StorageGoldDepositLimitFromEnv()))),
 				Why: "Large trades and shared warehouse funds needed more room than the original's caps allowed; the original caps return with one setting."},
+			{Flag: action.EnvWideTradeGold, On: action.WideTradeGoldFromEnv(),
+				Native: "One trade window carries at most 4,294,967,295 gold.",
+				Now:    "One trade window carries any amount of gold the player holds.",
+				Why:    "Owner decision 2026-11-26 (#4264): players moving more than 100 billion gold needed dozens of trades."},
+			{Flag: action.EnvInventorySort, On: action.InventorySortFromEnv(),
+				Native: "Items stay where the player put them; the bag, the warehouse and a pet's bag are tidied by hand, one drag at a time.",
+				Now:    "A button beside the close button of the inventory, the warehouse, the guild warehouse and a pet's bag merges partial stacks and orders the items by kind. It makes the same moves a player's drags would, one at a time, and the server checks each one.",
+				Why:    "A convenience the original never had; it stays off unless the shard turns it on."},
 			{Flag: action.EnvReverseReturnMap, On: action.ReverseReturnMapFromEnv(),
 				Native: "The reverse return scroll offers the last recall point and the last death point.",
 				Now:    "It also offers places on the map: the later client's own list when the server imported it, else town gates and unique monster areas.",
@@ -414,24 +463,48 @@ func publicRules() publicstats.RulesResponse {
 				Why:    "Beta balance: gold buys enhancement."},
 			{Flag: commerce.EnvJanganAlchemyShop, On: janganAlchemyOn,
 				Native: "Jangan's grocer is Grocery Trader Jinjin, her alchemy goods share one tab, and the smith sells the elixirs.",
-				Now:    "Jangan's grocer is OpenSRO Alchemy - Jangan: elixirs and powders, attribute stones and alchemy stones on three tabs of their own, the elixirs moved from the smith.",
+				Now:    "Jangan's grocer is OpenSRO Alchemy - Jangan: elixirs and powders, attribute stones, alchemy stones and degree-10 stones (at the degree-9 prices) on four tabs of their own, the elixirs moved from the smith.",
 				Why:    "A player's request: one alchemy shop in Jangan."},
-			{Flag: commerce.EnvJanganXLPotions, On: xlPotionsOn,
-				Native: "Jangan's potion merchant sells the two smallest HP and MP potions; X-Large potions sell only in Hotan.",
-				Now:    "Jangan's potion merchant also sells X-Large HP and MP potions at Hotan's price of 900 gold.",
-				Why:    "The owner's convenience set: the endgame potions in the starting town."},
+			{Flag: commerce.EnvTownXLPotions, On: xlPotionsOn,
+				Native: "Each town's potion merchant sells its own HP and MP sizes; X-Large potions sell only in Hotan.",
+				Now:    "Jangan, Donwhang, Constantinople and Samarkand also sell X-Large HP and MP potions at Hotan's price of 900 gold.",
+				Why:    "The owner's convenience set: the endgame potions in every town."},
 			{Flag: commerce.EnvMallExtraGoods, On: len(mallGoods) > 0,
 				Native: "The Item Mall lists the v1.150 goods.",
 				Now:    "It also lists avatar outfits the client ships but its mall never listed.",
 				Why:    "Beta balance: the outfits were already in the game data."},
 			{Flag: commerce.EnvMallCategories, On: mallCategoriesOn,
 				Native: "The Item Mall's categories are the v1.150 shops: Expendables, Avatar, Pet, Premium and Alchemy.",
-				Now:    "A HOT shop joins them with Halloween exclusives and recommended goods, Premium and Alchemy gain tabs of their own, the Destruction Rondo is listed for silk, and Premium's Gears tab sells the later mall's leveled magic stones.",
+				Now:    "A HOT shop joins them with Halloween exclusives and recommended goods, Premium and Alchemy gain tabs of their own, and the Destruction Rondo is listed for silk.",
 				Why:    "Owner ask (#3257): the later mall's shape; clients without the Experimental categories row keep the shipped mall."},
+			{Flag: commerce.EnvMallP2WScrollsOff, On: mallP2WScrollsOff,
+				Native: "The Item Mall sells damage increase and absorption scrolls, resurrection scrolls and the instant return scroll.",
+				Now:    "The Item Mall no longer sells the combat and resurrection scrolls. Scrolls a player already owns still work; the EXP boosters and the reverse return and high-speed return scrolls are still sold.",
+				Why:    "Owner decision (2026-11-28): silk must not buy a combat edge. The high-speed return scroll came back (owner, 2026-11-30): a faster trip to town is no combat edge."},
 			{Flag: action.EnvNameChangeScroll, On: action.NameChangeScrollFromEnv(),
 				Native: "A character's name never changes.",
 				Now:    "The Item Mall sells a name-change scroll for 500 silk; the new name applies at the next login, renames cool down for 30 days, and the old name stays reserved for 90 days.",
 				Why:    "Owner decision (#1689): a paid, rate-limited way to fix a name."},
+			{Flag: commerce.EnvStatResetScroll, On: commerce.ResetScrollEnabledFromEnv(commerce.ResetScrolls[commerce.StatReset]),
+				Native: "Stat points come back only through the level-tier recall scrolls.",
+				Now:    "The Item Mall sells a Stat Recall (All Levels) for 690 silk: every stat point you spent comes back, at any level.",
+				Why:    "Owner decision (2026-11-21): one stat reset for every level."},
+			{Flag: commerce.EnvSkillResetScroll, On: commerce.ResetScrollEnabledFromEnv(commerce.ResetScrolls[commerce.SkillReset]),
+				Native: "Skill and mastery points come back one rank at a time, for gold and restoration potions.",
+				Now:    "The Item Mall sells a Scroll of Skill Restore for 690 silk: every skill is forgotten, every mastery goes back to 0 and every spent point comes back.",
+				Why:    "Owner decision (2026-11-21): a full build change for silk."},
+			{Flag: commerce.EnvWeaponSwitchScroll, On: equipSwitchOn(commerce.EnvWeaponSwitchScroll),
+				Native: "A weapon keeps its kind for good.",
+				Now:    "The Item Mall sells a weapon switch scroll for 1490 silk: use it on a weapon in the bag to turn it into another kind, Chinese or European, of the same degree, grade and seal; its plus and blue options are kept.",
+				Why:    "Owner decision: try another build without farming the weapon again."},
+			{Flag: commerce.EnvArmorSwitchScroll, On: equipSwitchOn(commerce.EnvArmorSwitchScroll),
+				Native: "Armor and shields keep their race for good.",
+				Now:    "The Item Mall sells an armor switch scroll for 990 silk: use it on armor or a shield in the bag to turn it into the same piece of the other race (robe and garment, light armor and protector, heavy armor and armor); its plus and blue options are kept.",
+				Why:    "Owner decision (2026-11-21): change race without farming the gear again."},
+			{Flag: commerce.EnvAccessorySwitchScroll, On: equipSwitchOn(commerce.EnvAccessorySwitchScroll),
+				Native: "Accessories keep their race for good.",
+				Now:    "The Item Mall sells an accessory switch scroll for 990 silk: use it on an earring, necklace or ring in the bag to turn it into the same accessory of the other race; its plus and blue options are kept.",
+				Why:    "Owner decision (2026-11-21): change race without farming the gear again."},
 			{Flag: simulation.EnvBetaPlayerMap, On: simulation.BetaPlayerMapEnabled(),
 				Native: "The world map shows only your own position.",
 				Now:    "The world map also shows other players.",
@@ -450,7 +523,7 @@ func publicRules() publicstats.RulesResponse {
 				Why:    "Players asked for it; the original rates return with one setting."},
 			{Flag: alchemy.EnvReinforceMaxPlus, On: alchemyMaxPlus > 0,
 				Native: "Items can be reinforced far beyond +11.",
-				Now:    fmt.Sprintf("Reinforcement stops at +%d.", alchemyMaxPlus),
+				Now:    alchemyMaxPlusNow,
 				Why:    "The success table ends at +11; the cap keeps gear in the balanced range."},
 			{Flag: action.EnvTeamDeathRevive, On: !teamDeathRevive,
 				Native: "A death in a free battle or the arena revives on the spot, at any level.",
@@ -468,6 +541,11 @@ func publicRules() publicstats.RulesResponse {
 				Native: "A caravan ambush has one bandit per cargo star, sometimes one more, and rarely twice as many.",
 				Now:    "An ambush is fixed by the cargo's stars: 1 star 2 bandits, 2 stars 3, 3 stars 4, 4 stars 7, 5 stars 10.",
 				Why:    "Requested for the beta so a bigger cargo draws a clearly bigger ambush; the original returns with one setting."},
+			{Flag: monster.EnvMobLevelClamp, On: mobLevelClampOn,
+				Native: "Every monster keeps its own level, hit points, defence, attack and rewards, however high its level.",
+				Now: fmt.Sprintf("Ordinary monsters above the level cap (%d) stand at level %d. Their hit points, defence, attack, parry, evasion, hit rate and EXP drop by the growth a typical monster gains over the levels they lost, so each keeps its own character, and they keep 1%% more per level they lost (at most 20%%) on hit points, defence, attack and EXP. They drop what a level-%d monster drops, plus their own special items.",
+					levelCap, levelCap-1, levelCap-1),
+				Why: "Owner request: the higher monsters match the level gap while staying a little stronger; the original returns with one setting."},
 			{Flag: monster.EnvJobMonsterSpeed, On: monster.JobMonsterSpeedFromEnv(),
 				Native: "Thief and hunter monsters move at their original speed.",
 				Now:    "Thief and hunter monsters walk and run 30% faster.",
@@ -536,6 +614,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Only a revival makes you briefly untouchable; a scroll, gate or move arrives as attackable as you left.",
 				Now:    "After a return scroll, reverse return scroll, gate or move, you are untouchable for 6 seconds (11 in a fortress war) once loading ends: monsters ignore you and you cannot attack.",
 				Why:    "Requested so a slow load cannot end with monsters already attacking; the original returns with one setting."},
+			{Flag: action.EnvQuickFuse, On: action.QuickFuseFromEnv(),
+				Native: "Fuse plays a short preparation effect (about 0.8 s) before the attempt is sent, and the window takes no new press until the result effect has played.",
+				Now:    "Fuse sends the attempt at once and takes the next press as soon as the result arrives; the effects still play.",
+				Why:    "Requested so repeated fusing is not slowed by the animation; the success rates are unchanged, and the original timing returns with one setting."},
 			{Flag: action.EnvJobSuitHidesArmor, On: action.JobSuitHidesArmorFromEnv(),
 				Native: "Only a thief suit hides the armour worn under it; trader and hunter suits are drawn over it.",
 				Now:    "Trader and hunter suits hide worn armour too.",
@@ -574,6 +656,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "When a unique dies, the shard is told only who killed it.",
 				Now:    "Everyone who damaged it also sees the twelve players who did the most damage, with each one's share and party place, and their own place.",
 				Why:    "So every attacker sees what their part was. Off by default; the original notice alone is the native setting."},
+			{Flag: eventbot.EnvEventBot, On: eventbot.EnabledFromEnv(),
+				Native: "Nobody answers to the name EventBot; the original runs no automated chat events.",
+				Now:    eventBotNow,
+				Why:    "Automated chat events from the shard's schedule file, with drawn winners and audited item prizes. Off by default; the original silence is the native setting."},
 			{Flag: movement.EnvCaveSeamStep, On: movement.CaveSeamStepFromEnv(),
 				Native: "A monster chasing you through a cave can get stuck pacing at a few doorways.",
 				Now:    "It steps through those doorways and keeps following.",
@@ -598,10 +684,18 @@ func publicRules() publicstats.RulesResponse {
 				Native: "A transport can be summoned while the Bandit Den Return Scroll counts down.",
 				Now:    "No transport can be summoned during that countdown.",
 				Why:    "Thieves left stolen goods on the ground and loaded them just before arriving; the original rule returns with one setting."},
-			{Flag: action.EnvGachaPoolV2, On: action.GachaPoolV2FromEnv(),
-				Native: "Magic Pop's six weapon prizes are the plain Lv76 weapons, and the losing pool carries no Hwan scroll.",
-				Now:    "The six weapons pay their Star (Seal of Star) step at 30 in 10000 each, and a losing ticket can draw a Hwan scroll at 300 in 10000.",
+			{Flag: action.EnvMagicPopV1696, On: gachaV1696,
+				Native: "The Magic Pop machine offers twelve fixed prizes on one page: six degree 7-8 Seal of Star weapons and six consumables.",
+				Now:    "The machine is the later client's Magic POP: a select window picks a class, type and degree, and its prize table pages through event Seal gear and more.",
+				Why:    "The owner chose the later client's Magic POP as the default; the original machine returns with one setting."},
+			{Flag: action.EnvGachaPoolV2, On: gachaPoolV2,
+				Native: "Magic Pop's six weapon prizes are the degree 7-8 Seal of Star weapons, and the losing pool carries no Hwan scroll.",
+				Now:    "The six weapons pay their degree-9 Star (Seal of Star) step at 30 in 10000 each, and a losing ticket can draw a Hwan scroll at 300 in 10000. Applies only while the v1.696 Magic POP is off.",
 				Why:    "Owner-approved for the beta so a ticket can pay a Star weapon; the retail pool returns with one setting."},
+			{Flag: action.EnvMagicPopSealChances, On: action.MagicPopSealChancesActive(),
+				Native: "A Magic Pop seal prize wins at its table chance: at degree 9, 30 in 10000 for Star, 20 for Moon and 10 for Sun.",
+				Now:    "A picked Seal of Star wins 50 in 100, a Seal of Moon 10 in 100 and a Seal of Sun 5 in 100, at every degree. Every other prize keeps its table chance, and a lost roll pays the same consolation as before.",
+				Why:    "Owner-approved so the tickets uniques leave pay seals to players who play; the table chances return with one setting."},
 			{Flag: action.EnvTraderCargoDrop, On: action.TraderCargoDropFromEnv(),
 				Native: "A trader killed while riding a transport, or logging out with one, takes the goods with it; only the transport's own death drops them.",
 				Now: "A trader killed while riding drops the goods around the transport. Logging out outside a town kills a loaded transport where it stands and drops " +
@@ -638,6 +732,18 @@ func publicRules() publicstats.RulesResponse {
 				Native: "Jobs have only their native ranking; nothing scores honor.",
 				Now:    "A trader's sale scores honor points from its profit and a thief's sale at the thieves' merchant scores more, up to 250 a run and 1000 a day per account, shared by all its characters. Every day at 05:00 server time the last 7 days are ranked per job: #1 is King, the top 10% Gold and the top 30% Silver.",
 				Why:    "Owner-approved spec (#3530), so job play has a standing of its own that alts and bots cannot buy."},
+			{Flag: honor.EnvEnabled, On: honor.Enabled(os.Getenv(honor.EnvEnabled)),
+				Native: "Honor points come only from Academy graduations; the storage keeper's Honor Ranking ranks Academies and its buffs go to their masters.",
+				Now:    "Honor System Rework: activities award honor points to a weekly score and a permanent balance. The Honor Ranking shows the week's characters; at 00:00 and 12:00 UTC its top 50 receive the honor buffs, and every Monday 00:00 UTC the week starts over. The balance never resets and buys at the Honor Shop. Graduations no longer give honor.",
+				Why:    "Owner-approved (2026-11-30): Academy graduation was farmed with throwaway characters; honor now rewards play, and the weekly race starts fresh."},
+			{Flag: livepresence.EnvV1696Social, On: livepresence.V1696SocialFromEnv(),
+				Native: "A party matching listing shows only its title, leader, member count and level range.",
+				Now:    "With the later interface option on, right-clicking a party matching listing shows each member's race, level and two masteries, as the later client does.",
+				Why:    "Owner-approved (2026-12-03): the later interface's party, guild and community actions, behind one setting."},
+			{Flag: action.EnvAttendance, On: action.AttendanceFromEnv(),
+				Native: "There is no attendance calendar; logging in on consecutive days earns nothing.",
+				Now:    "Each character keeps a monthly attendance calendar. A day runs from 04:00 to 04:00 server time, and a new month starts empty.",
+				Why:    "Owner ask (#3255), so regular play has a monthly goal of its own."},
 			{Flag: action.EnvAnnouncePlus, On: action.AnnouncementsFromEnv().Plus,
 				Native: "Reinforcement results are private.",
 				Now:    "Everyone sees \"<player> advanced <item> (<seal>) to +N\" for +7 and above.",
@@ -664,9 +770,25 @@ func publicRules() publicstats.RulesResponse {
 				Why:    "Owner report (#2852); the original banner-only win returns with one setting."},
 			{Flag: action.EnvAnnouncePlusFail, On: action.AnnouncementsFromEnv().PlusFail,
 				Native: "A failed reinforcement is private.",
-				Now: fmt.Sprintf("Everyone sees \"<alias> failed +N on <item>: destroyed\", \"saved by Immortal\" or \"dropped to +M\" for a failed reinforce attempted at +%d or above, for players who opted in on the account page, named by job alias (\"a player\" when they set none), never by character name.",
+				Now: fmt.Sprintf("Everyone sees \"<alias> failed +N on <item>: destroyed\", \"saved by Immortal\" or \"dropped to +M\" for a failed reinforce attempted at +%d or above, for every player who has not opted out on the account page or with /plusfail off, named by job alias (\"a player\" when they set none), never by character name.",
 					action.AnnouncementsFromEnv().PlusFailMin),
-				Why: "Owner report (#2852), keeping the break notice's alias rule (#1738); the original silence returns with one setting, and the opt-in stays off until a player turns it on."},
+				Why: "Owner report (#2852), made an opt-out for every player by the owner's decision (#3682), keeping the break notice's alias rule (#1738); the original silence returns with one setting, and a single player's silence returns with their opt-out."},
+			{Flag: uniquestatus.EnvUniqueStatus, On: uniquestatus.Enabled(os.Getenv),
+				Native: "No window lists the uniques; a spawn or a kill is announced as it happens and then is gone.",
+				Now:    "The Unique Status window (Experimental row) lists every unique with its level, Alive or Dead, and for the dead when it died (server time) and who killed it - the same states and kill record as the public API's uniques page. A player can mark uniques to be told in game, and in the browser, when they spawn or die.",
+				Why:    "Feature request (#3531), so hunters can see which uniques are up without leaving the game; the original silence returns with one setting, and no respawn timing is ever shown."},
+			{Flag: uniquehistory.EnvUniqueHistory, On: uniquehistory.Enabled(os.Getenv),
+				Native: "A unique kill is announced as it happens and then is gone; no kill history is kept for players.",
+				Now:    "The Unique History window (Main Menu, its own Experimental row) lists the shard's latest hundred unique kills - the unique, who killed it and when (server time) - from the same kill record as the public API's uniques page.",
+				Why:    "Owner ask in the Main Menu epic (#3256), split out as #4961, so hunters can see who took a unique without leaving the game; the original silence returns with one setting, and no respawn timing is ever shown."},
+			{Flag: dynamicranking.EnvDynamicRanking, On: dynamicranking.Enabled(os.Getenv),
+				Native: "No window ranks the shard's players; who leads is outside knowledge.",
+				Now:    "The Dynamic Ranking window (Main Menu, its own Experimental row) lists the shard's top fifty players by level and by unique kills - the same boards, in the same order, as the public rankings page - composed fresh each time the window asks.",
+				Why:    "Owner ask in the Main Menu epic (#3256), split out as #4960, so who leads the shard is readable without leaving the game; the original silence returns with one setting."},
+			{Flag: enterworld.EnvMainMenu, On: enterworld.MainMenuFromEnv(),
+				Native: "The menu offers no event schedule, achievements or changelog.",
+				Now:    "The Main Menu window (Experimental row) also offers Event Schedule, which opens the week's event calendar, Achievements, which shows the progress the shard tracks, and Changelog, which shows the patch notes the catalogue publishes.",
+				Why:    "Feature request (#4962), so the week's events, a player's progress and the latest changes are readable without leaving the game; the original menu returns with one setting."},
 			{Flag: action.EnvJobKillNoticeRepeat, On: action.AnnouncementsFromEnv().JobKillRepeat,
 				Native: fmt.Sprintf("The same two players' job kills are announced at most once every %d minutes.",
 					settings.Int(tunables.JobKillRepeatMinutes)),
@@ -771,6 +893,12 @@ the winter event (Winter Princess and Knights), or So-Ok's Christmas Gift.
 */
 func christmasRule(now time.Time) publicstats.Rule {
 	native := "No Christmas event runs: the towns stay undecorated, no event snow falls and no winter monsters come."
+	if progression.ChristmasModeFromEnv() == progression.ChristmasModeDecoration {
+		return publicstats.Rule{Flag: progression.EnvChristmasEvent, On: progression.ChristmasDecorationFromEnv().ActiveAt(now),
+			Native: native,
+			Now:    "Christmas in the towns: while the season lasts, every city wears its Christmas decoration (trees, snowmen, wreaths and gift boxes) and plays Christmas carols. No event monsters, drops or snow come with it.",
+			Why:    "The later client's town decoration and the carols for the season, without an event."}
+	}
 	if progression.ChristmasModeFromEnv() == progression.ChristmasModeSoOk2006 {
 		return publicstats.Rule{Flag: progression.EnvChristmasEvent, On: progression.SoOkChristmasFromEnv().ActiveAt(now),
 			Native: native,

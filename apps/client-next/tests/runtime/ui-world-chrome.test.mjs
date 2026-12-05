@@ -10,13 +10,16 @@ modules the client ships, not a per-test bundle.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import fc from "fast-check";
 import { defined } from "../helpers/defined.mjs";
+import {
+	publishedAssetExistsSync,
+	readPublishedAssetBytesSync,
+	readPublishedAssetJsonSync
+} from "../../../../scripts/lib/publishedAsset.mjs";
 const { frameRing, frameParts } = await import( "../../src/engine/foundation/ui/frame-ring.ts" );
 const { decodeUiFont, titleText, resolveTextOverlaps } = await import(
 	"../../src/engine/foundation/rendering/ui-glyphs.ts"
@@ -28,23 +31,17 @@ const { partyProposalLayout } = await import( "../../src/engine/foundation/ui/pa
 const { decodeAuthoredLayout, authoredRect } = await import( "../../src/engine/foundation/ui/authored-layout.ts" );
 const { createHudResources } = await import( "../../src/engine/runtime/ui/hud/resources.ts" );
 const { hotbarSlot } = await import( "../../src/engine/foundation/gameplay/quickslots.ts" );
-const atlas = JSON.parse(
-	readFileSync( CLIENT_PUBLIC_ROOT + "/assets/fonts/native-ui-font-atlas.json", "utf8" )
-);
-const layout = JSON.parse(
-	readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/ifsystemwnd.json", "utf8" )
-);
+const atlas = readPublishedAssetJsonSync( "/assets/fonts/native-ui-font-atlas.json" );
+const layout = readPublishedAssetJsonSync( "/assets/cif/layouts/ifsystemwnd.json" );
 
 test("HUD admission retains native atlas UVs and natural-size controls, rejects malformed input", () => {
-	const raw = JSON.parse(
-			readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/ginterface.json", "utf8" )
-		),
+	const raw = readPublishedAssetJsonSync( "/assets/cif/layouts/ginterface.json" ),
 		decoded = decodeAuthoredLayout( raw );
 	assert.deepEqual( decoded.GDR_PLAYER_MINI_INFO.uv, [ .723633, 0, .930664 - .723633, .136719 ] );
 	raw.controlsByName.GDR_PLAYER_MINI_INFO.rect.width = 999;
 	assert.equal( decoded.GDR_PLAYER_MINI_INFO.rect[2], 212, "admitted layout owns its snapshot" );
 	const bar = decodeAuthoredLayout(
-		JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/ifunderbar.json", "utf8" ) )
+		readPublishedAssetJsonSync( "/assets/cif/layouts/ifunderbar.json" )
 	);
 	assert.deepEqual( authoredRect( bar.GDR_DECORATE_3, 112, 716 ), [ 789, 676, ...bar.GDR_DECORATE_3.size ] );
 	raw.controlsByName.GDR_PLAYER_MINI_INFO.properties.UV_LT.value.x = "bad";
@@ -98,7 +95,7 @@ test("HUD metadata disposal cancels each owned request and cannot publish late r
 test("new published popup resources prepare automatically without a runtime filename list", () => {
 	const jobs = new Map();
 	let serial = 0;
-	const future = "/assets/images/Media_extracted/interface/new-published-control.png";
+	const future = "/assets/images/Media_extracted/interface/new-published-control.texture";
 	const hud = createHudResources( {
 		available: () => 4 - jobs.size,
 		/*
@@ -108,19 +105,19 @@ test("new published popup resources prepare automatically without a runtime file
 		*/
 		request( url ) {
 			const path = decodeURIComponent( new URL( url ).pathname );
-			if ( !existsSync( CLIENT_PUBLIC_ROOT + path ) ) {
+			if ( !publishedAssetExistsSync( path ) ) {
 				jobs.set( ++serial, { kind: "error", id: serial, error: "absent", absent: true } );
 				return serial;
 			}
 			if ( !path.endsWith( ".json" ) ) {
-				const bytes = readFileSync( CLIENT_PUBLIC_ROOT + path );
+				const bytes = readPublishedAssetBytesSync( path );
 				jobs.set( ++serial, {
 					kind: "bytes",
 					buffer: bytes.buffer.slice( bytes.byteOffset, bytes.byteOffset + bytes.byteLength )
 				} );
 				return serial;
 			}
-			const raw = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + path, "utf8" ) );
+			const raw = readPublishedAssetJsonSync( path );
 			if ( path.endsWith( "/ifmainpopup.json" ) ) {
 				raw.resourcesByDdjPath["new-control.ddj"] = { publicPath: future };
 			}
@@ -154,6 +151,82 @@ test("new published popup resources prepare automatically without a runtime file
 	}
 });
 
+/*
+================
+publishedHudAssets
+
+An asset loader over the published tree for createHudResources, with
+`edit` given each JSON document before the HUD reads it.
+================
+*/
+function publishedHudAssets( edit ) {
+	const jobs = new Map();
+	let serial = 0;
+	return {
+		available: () => 4 - jobs.size,
+		/*
+		================
+		request
+		================
+		*/
+		request( url ) {
+			const path = decodeURIComponent( new URL( url ).pathname );
+			if ( !publishedAssetExistsSync( path ) ) {
+				jobs.set( ++serial, { kind: "error", id: serial, error: "absent", absent: true } );
+				return serial;
+			}
+			if ( !path.endsWith( ".json" ) ) {
+				const bytes = readPublishedAssetBytesSync( path );
+				jobs.set( ++serial, {
+					kind: "bytes",
+					buffer: bytes.buffer.slice( bytes.byteOffset, bytes.byteOffset + bytes.byteLength )
+				} );
+				return serial;
+			}
+			const raw = readPublishedAssetJsonSync( path );
+			edit( path, raw );
+			jobs.set( ++serial, { kind: "bytes", buffer: new TextEncoder().encode( JSON.stringify( raw ) ).buffer } );
+			return serial;
+		},
+		/*
+		================
+		take
+		================
+		*/
+		take( id ) {
+			const value = jobs.get( id );
+			jobs.delete( id );
+			return value;
+		},
+		cancel: id => jobs.delete( id )
+	};
+}
+
+test("the renewal Item Mall's whole image list is warm before F10 opens it", t => {
+	if ( !publishedAssetExistsSync( "/assets/data/renewal-mall.json" ) ) {
+		t.skip( "no renewal mall catalogue published" );
+		return;
+	}
+	// A picture only the catalogue's own list names, as most of its 97 are.
+	const listed = "/assets/images/Media_extracted/later/interface/mall/listed-only.texture";
+	const hud = createHudResources(
+		publishedHudAssets( ( path, raw ) => {
+			if ( path.endsWith( "/renewal-mall.json" ) ) raw.images.push( { path: listed } );
+		} ),
+		"http://fixture.invalid"
+	);
+	try {
+		for ( let i = 0; i < 100 && !hud.data(); i++ ) hud.step();
+		assert.equal( hud.error(), null );
+		const data = defined( hud.data() ), warm = new Set( data.warmPaths );
+		assert.ok( data.renewalMall, "the published catalogue decodes" );
+		assert.ok( warm.has( listed ) );
+		assert.deepEqual( data.renewalMall.images.filter( path => !warm.has( path ) ), [] );
+	} finally {
+		hud.dispose();
+	}
+});
+
 test("normal-tile projection covers its interior exactly without scaling source texels", () => {
 	fc.assert(
 		fc.property( fc.integer( { min: 1, max: 800 } ), fc.integer( { min: 1, max: 600 } ), ( w, h ) => {
@@ -180,17 +253,18 @@ test("normal-tile projection covers its interior exactly without scaling source 
 });
 
 test("party popup uses native runtime positions and natural option artwork with client insets", () => {
-	const png = readFileSync(
-		CLIENT_PUBLIC_ROOT + "/assets/images/Media_extracted/interface/messagebox/msgbox_blackbox.png"
+	const texture = readPublishedAssetBytesSync(
+		"/assets/images/Media_extracted/interface/messagebox/msgbox_blackbox.texture"
 	);
-	const size = [ png.readUInt32BE( 16 ), png.readUInt32BE( 20 ) ], p = partyProposalLayout( 1200, 900, size );
+	// The NTX header: magic, then little-endian width and height.
+	const size = [ texture.readUInt32LE( 4 ), texture.readUInt32LE( 8 ) ], p = partyProposalLayout( 1200, 900, size );
 	assert.deepEqual( p.frame, [ 450, 362, 300, 176 ] );
 	assert.deepEqual( p.background, [ 466, 402, 268, 120 ] );
 	assert.deepEqual( p.accept, [ 522, 501, 76, 24 ] );
 	assert.deepEqual( p.refuse, [ 602, 501, 76, 24 ] );
 	assert.deepEqual( p.options[0].image, [ 494, 455, ...size ] );
 	assert.deepEqual( p.options[0].text, [ 497, 462, size[0] - 6, size[1] - 13 ] );
-	const authored = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/ifmessagebox.json", "utf8" ) )
+	const authored = readPublishedAssetJsonSync( "/assets/cif/layouts/ifmessagebox.json" )
 		.sections.find( s => s.name === "MsgBoxINIF" ).nodes;
 	assert.equal( p.name[2], authored.find( n => n.id === 1 ).rect.width );
 	assert.equal( p.question[2], authored.find( n => n.id === 2 ).rect.width );
@@ -213,8 +287,8 @@ test("frame remainders preserve native texel scale and leave the interior undraw
 		fc.property( fc.integer( { min: 80, max: 1200 } ), fc.integer( { min: 116, max: 900 } ), ( w, h ) => {
 			const quads = frameRing(
 				[ 7, 11, w, h ],
-				prefix,
-				frameParts().map( part => sizes.get( prefix + part + ".png" ) ),
+				frameParts().map( part => prefix + part + ".texture" ),
+				frameParts().map( part => sizes.get( prefix + part + ".texture" ) ),
 				[ 0, 0, 1600, 1200 ]
 			);
 			assert.equal( quads.reduce( ( sum, q ) => sum + q.rect[2] * q.rect[3], 0 ), w * h - (w - 80) * (h - 116) );
@@ -231,9 +305,23 @@ test("frame remainders preserve native texel scale and leave the interior undraw
 		} ),
 		{ seed: 1506740, numRuns: 150 }
 	);
-	assert.deepEqual( frameRing( [ 0, 0, 380, 420 ], prefix, [], [ 0, 0, 1200, 900 ] ), [] );
+	assert.deepEqual(
+		frameRing( [ 0, 0, 380, 420 ], frameParts().map( part => prefix + part + ".texture" ), [], [
+			0,
+			0,
+			1200,
+			900
+		] ),
+		[]
+	);
 	assert.throws(
-		() => frameRing( [ 0, 0, 380, 420 ], prefix, frameParts().map( () => [ 0, 128 ] ), [ 0, 0, 1200, 900 ] ),
+		() =>
+			frameRing(
+				[ 0, 0, 380, 420 ],
+				frameParts().map( part => prefix + part + ".texture" ),
+				frameParts().map( () => [ 0, 128 ] ),
+				[ 0, 0, 1200, 900 ]
+			),
 		/extent/
 	);
 	assert.equal( frameParts().length, 8 );
@@ -341,18 +429,18 @@ test("native combo children reserve the arrow and draw their authored border ins
 	assert.deepEqual( c.quads[2].rect, [ 234, 80, 2, 3 ] );
 	assert.deepEqual( c.quads[5].rect, [ 100, 83, 1, 14 ] );
 	assert.deepEqual( defined( c.quads.at( -1 ) ).rect, [ 236, 80, 20, 20 ] );
-	assert.ok( c.paths.some( p => p.endsWith( "_focus.png" ) ) );
-	assert.ok( c.paths.some( p => p.endsWith( "_press.png" ) ) );
+	assert.ok( c.paths.some( p => p.endsWith( "_focus.texture" ) ) );
+	assert.ok( c.paths.some( p => p.endsWith( "_press.texture" ) ) );
 });
 
-const { barChrome } = await import( "../../src/engine/foundation/ui/bar.ts" );
+const { barChrome, barParts } = await import( "../../src/engine/foundation/ui/bar.ts" );
 const { matchingSlots } = await import( "../../src/engine/foundation/ui/matching-slots.ts" );
 test("empty and partially filled party/academy pages retain every authored slot", () => {
 	for (
 		const [name, type] of [ [ "ifpartymatch", "CIFPartyMatchSlot" ], [ "ifmentormatch", "CIFMentorMatchSlot" ] ]
 	) {
 		const layout = decodeAuthoredLayout(
-			JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/" + name + ".json", "utf8" ) )
+			readPublishedAssetJsonSync( "/assets/cif/layouts/" + name + ".json" )
 		);
 		const empty = matchingSlots( layout, type, [], 100, 200 ),
 			filled = matchingSlots( layout, type, [ { id: 7 } ], 100, 200 );
@@ -365,14 +453,19 @@ test("empty and partially filled party/academy pages retain every authored slot"
 	}
 });
 test("Academy and matching title bars cover their middle without stretching the tail texels", () => {
-	const out = barChrome( [ 10, 20, 326, 24 ], "/bar_", p => p.endsWith( "mid.png" ) ? [ 24, 24 ] : [ 12, 24 ], [
-		0,
-		0,
-		800,
-		600
-	] );
+	const out = barChrome(
+		[ 10, 20, 326, 24 ],
+		barParts().map( p => "/bar_" + p + ".texture" ),
+		p => p.endsWith( "mid.texture" ) ? [ 24, 24 ] : [ 12, 24 ],
+		[
+			0,
+			0,
+			800,
+			600
+		]
+	);
 	assert.equal( out.quads.reduce( ( sum, q ) => sum + q.rect[2], 0 ), 326 );
-	assert.ok( out.quads.some( q => q.texture === "/bar_mid.png" ) );
+	assert.ok( out.quads.some( q => q.texture === "/bar_mid.texture" ) );
 	assert.equal( defined( out.quads.at( -1 ) ).uv[2], 14 / 24 );
 	// The pieces tile edge to edge and sample nearest, as the stretch-ring
 	// chrome does: the area sampler fades a tiled piece's edge pixels, so
@@ -384,17 +477,17 @@ test("Academy and matching title bars cover their middle without stretching the 
 	}
 });
 test("Skills selects Create and MainSkillWnd without importing Withdrawal overrides", () => {
-	const raw = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/cif/layouts/ifskill.json", "utf8" ) );
+	const raw = readPublishedAssetJsonSync( "/assets/cif/layouts/ifskill.json" );
 	const main = decodeAuthoredLayout( raw, [ "Create", "MainSkillWnd" ] );
 	assert.deepEqual( main.GDR_SKILL_BG.rect, [ 27, 12, 319, 17 ] );
-	assert.ok( main.GDR_SKILL_BOTTOM_BOX.texture.endsWith( "/skill/skl_wnd_box.png" ) );
+	assert.ok( main.GDR_SKILL_BOTTOM_BOX.texture.endsWith( "/skill/skl_wnd_box.texture" ) );
 	assert.deepEqual( authoredRect( main.GDR_SKILL_BOTTOM_BOX, 0, 0 ), [ 0, 299, 364, 36 ] );
 	assert.throws( () => decodeAuthoredLayout( raw, [ "absent" ] ), /Missing authored section/ );
 });
 
 const { decodeQuestPresentation } = await import( "../../src/engine/foundation/ui/quest-presentation.ts" );
 test("quest presentation uses the quest catalog, reward symbols and byte-joined warning variant", () => {
-	const raw = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/data/questData.json", "utf8" ) ),
+	const raw = readPublishedAssetJsonSync( "/assets/data/questData.json" ),
 		catalog = decodeQuestPresentation( raw ),
 		row = raw.rows.find( r => r.startsWith( "3\t" ) ).split( "\t" );
 	assert.equal( catalog.records[3].title, raw.textEntries[row[2]] );

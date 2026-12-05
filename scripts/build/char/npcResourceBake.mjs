@@ -24,7 +24,6 @@ import {
 	pickAttachedMotionClips,
 	attachedMotionMetadata
 } from "./attachedMotionClips.mjs";
-import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { characterMaterialVariants } from "./materialVariants.mjs";
 import path from "node:path";
@@ -44,19 +43,21 @@ import { assembleCompoundCharacter } from "./itemAttachments.mjs";
 import { parseSkillAniSet } from "./parseSkillEffect.mjs";
 import { parseBan, parseCharacterBsr } from "./formats.mjs";
 import { SKILL_EFFECT_ANIMATION_ID_BY_NAME } from "./native/skillEffectAnimationRegistry.ts";
-import { dataAssetPath, dataRoot, loadDataAsset, loadMaterialTextures } from "../shared/jmxAssetIO.mjs";
+import { dataAssetExists, loadDataAsset, loadMaterialTextures } from "../shared/jmxAssetIO.mjs";
 import { runGraph } from "../graph/graph.mjs";
 import { claimPublicFile } from "../shared/publicationLedger.mjs";
 import { normalizeAssetPath } from "../shared/assetPaths.mjs";
 import { loadOptionalDataAsset } from "../shared/optionalDataAsset.mjs";
 import { qinshiTombCombatEnabled } from "../shared/qinshiTomb.mjs";
-import { imageSourceRoot, retailTextdataRoot } from "../world/paths.mjs";
+import { TEXTDATA_FOLDER } from "../../lib/gameTree.mjs";
+import { modelReadRoots } from "../world/paths.mjs";
 
 const MODULE_FILE = fileURLToPath( import.meta.url );
-const textdataDir = retailTextdataRoot;
+// Game path of the native skilleffect source, read in place (#5294).
+const SKILL_EFFECT_GAME_PATH = `${TEXTDATA_FOLDER}/skilleffect.txt`;
 // The trees one resource's bake reads: extracted game data and converted
 // images (the native texture cache lives under the latter).
-const MODEL_READ_ROOTS = { data: dataRoot, images: imageSourceRoot };
+const MODEL_READ_ROOTS = modelReadRoots();
 
 /*
 ================
@@ -92,8 +93,13 @@ function buildRetailAnimationCatalog( bsr, clips ) {
 }
 
 // The default-set motions bakeCharacterResource requires of a monster resource.
+// A death model needs only death (4): 8E64F0 asks for deathLoop (0x24) too,
+// but 8E7150 returns without playing when neither the current nor the default
+// set has the state, so a death BSR without one is native data (v1.696
+// yuno_die.bsr, #4864). Requiring 4 is an inference: it is the one motion
+// 8E64F0 plays on a body that is dying, so a death BSR without it is broken.
 export const BODY_REQUIRED_STATES = [ 0 ];
-export const DEATH_REQUIRED_STATES = [ 4, 36 ];
+export const DEATH_REQUIRED_STATES = [ 4 ];
 const nonDefaultSkillStatesByTomb = new Map();
 
 /*
@@ -114,7 +120,7 @@ function nonDefaultMonsterSkillStates() {
 	let cached = nonDefaultSkillStatesByTomb.get( tombKey );
 	if ( cached ) return cached;
 	cached = new Map();
-	const aniMap = parseSkillAniSet( path.join( textdataDir, "skilleffect.txt" ) );
+	const aniMap = parseSkillAniSet( SKILL_EFFECT_GAME_PATH );
 	for ( const [name, row] of aniMap ) {
 		if ( !/^MSKILL_/i.test( name ) ) continue;
 		const set = String( row.aniGroup ?? "default" ).toLowerCase();
@@ -152,6 +158,33 @@ export function bakeTables() {
 		skillStates: nonDefaultMonsterSkillStates(),
 		tombCombat: qinshiTombCombatEnabled()
 	};
+}
+
+/*
+================
+skillScopedAnimationSets
+
+The default set whole and, of each other set, only the states a monster
+skill selects (tables.skillStates). A compound's body is the generic
+character BSR with every weapon set, so its bake keeps only these; every
+bake takes its non-default skill clips from them; the BSR parity audit
+checks a compound's bindings against the same scope.
+================
+*/
+export function skillScopedAnimationSets( animationSets, skillStates ) {
+	const scoped = [];
+	for ( const set of animationSets ?? [] ) {
+		const setKey = set.name.toLowerCase();
+		if ( setKey === "default" ) {
+			scoped.push( set );
+			continue;
+		}
+		const wantedIds = skillStates.get( setKey );
+		if ( !wantedIds ) continue;
+		const states = set.states.filter( state => wantedIds.has( state.stateId ) );
+		if ( states.length > 0 ) scoped.push( { ...set, states } );
+	}
+	return scoped;
 }
 
 /*
@@ -197,7 +230,7 @@ export async function materialVariantSlots( bsrPath, isMob ) {
 	if ( source === null ) return [];
 	const slots = [];
 	for ( const [slot, materialPath] of characterMaterialVariants( source, bsrPath ) ) {
-		if ( slot !== 0 && fs.existsSync( dataAssetPath( materialPath ) ) ) slots.push( slot );
+		if ( slot !== 0 && dataAssetExists( materialPath ) ) slots.push( slot );
 	}
 	return slots.sort( ( a, b ) => a - b );
 }
@@ -225,6 +258,9 @@ export function npcResourceAction( request, tables = bakeTables() ) {
 	return {
 		name: `npc:${bsrPath}`,
 		outputRoot: publicAssetsRoot,
+		// Written whole by the bake inside its run, never rewritten after:
+		// the store and the tree share one copy (graph/store.mjs).
+		link: true,
 		outputs: files.map( file => path.relative( publicAssetsRoot, file ).split( path.sep ).join( "/" ) ),
 		code: [ MODULE_FILE ],
 		params: {
@@ -280,8 +316,7 @@ Bake one character BSR resource. Primary RefObj models and secondary
 CICRide models use the same native resource loader, so they must share one
 compiler path as well; only the manifest identity differs. requiredStates
 are the default-set motions a monster resource cannot lack: stand (0) for a
-body, death and deathLoop (4, 36) for a characterInfo death model, which
-8E64F0 only ever plays those two motions on.
+body, death (4) for a characterInfo death model (DEATH_REQUIRED_STATES).
 ================
 */
 export async function bakeCharacterResource(
@@ -299,22 +334,10 @@ export async function bakeCharacterResource(
 	let avatar;
 	if ( isCpd ) {
 		const assembled = await assembleCompoundCharacter( bsrPath, source, { tombCombat: tables.tombCombat } );
-		const skillStatesBySet = tables.skillStates;
-		const scopedSets = [];
-		for ( const set of assembled.bsr.animationSets ?? [] ) {
-			const setKey = set.name.toLowerCase();
-			if ( setKey === "default" ) {
-				scopedSets.push( set );
-				continue;
-			}
-			const wantedIds = skillStatesBySet.get( setKey );
-			if ( !wantedIds ) continue;
-			const states = set.states.filter( ( state ) => wantedIds.has( state.stateId ) );
-			if ( states.length > 0 ) {
-				scopedSets.push( { ...set, states } );
-			}
-		}
-		bsr = { ...assembled.bsr, animationSets: scopedSets };
+		bsr = {
+			...assembled.bsr,
+			animationSets: skillScopedAnimationSets( assembled.bsr.animationSets, tables.skillStates )
+		};
 		materialSets = assembled.materialSets;
 		avatar = assembled.avatar;
 	} else {
@@ -328,6 +351,15 @@ export async function bakeCharacterResource(
 				slotForMesh: ( _mp, i ) => primSlot( i )
 			} ) :
 			await assembleStaticBsrModel( bsrPath );
+	}
+	// A BSR that authors no animation table at all (the archive's four
+	// balloons: pet_bear_a reskins with 0 paths and 0 sets) has nothing for
+	// native CPrimAnimation to open, so the client draws it in its bind pose.
+	// Its required states do not apply; one that authors a table but lacks a
+	// required state still fails below.
+	const authoredStatic = !bsr.animationPaths?.length && !bsr.animationSets?.length;
+	if ( authoredStatic && isMob && requiredStates.length ) {
+		console.log( `[npc] ${bsrPath}: authors no animation table; published in its bind pose` );
 	}
 	const clips = [];
 	const movementRules = isMob ?
@@ -364,7 +396,7 @@ export async function bakeCharacterResource(
 	) {
 		const state = findDefaultAnimationState( bsr, stateId );
 		if ( !state?.animationPath ) {
-			if ( isMob && requiredStates.includes( stateId ) ) {
+			if ( isMob && !authoredStatic && requiredStates.includes( stateId ) ) {
 				throw new Error( `${bsrPath} has no authored default animation state ${stateId} (${role})` );
 			}
 			continue;
@@ -437,13 +469,11 @@ export async function bakeCharacterResource(
 				...pickDefaultSetStateTableMetadata( bsr, state.stateId )
 			};
 		}
-		for ( const set of bsr.animationSets ?? [] ) {
+		for ( const set of skillScopedAnimationSets( bsr.animationSets, tables.skillStates ) ) {
 			const setKey = set.name.toLowerCase();
 			if ( setKey === "default" ) continue;
-			const wantedIds = tables.skillStates.get( setKey );
-			if ( !wantedIds ) continue;
 			for ( const state of set.states ) {
-				if ( !state.animationPath || !wantedIds.has( state.stateId ) ) continue;
+				if ( !state.animationPath ) continue;
 				const role = `native:${setKey}:${state.stateId}`;
 				if ( animationStates[role] ) continue;
 				const shared = clips.find( ( clip ) => clip.path === state.animationPath );

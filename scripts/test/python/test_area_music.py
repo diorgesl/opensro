@@ -14,13 +14,14 @@ reported.
 
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
 import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 
-import area_music as music  # noqa: E402
+from content import area_music as music
 
 
 def cp949(rows):
@@ -104,13 +105,11 @@ class AreaSelectionTests(unittest.TestCase):
 		self.assertEqual(music.dungeon_ids(info), [1, 16])
 
 	def test_the_variant_regions_are_its_terrain_files_and_dungeons(self):
-		with tempfile.TemporaryDirectory() as scratch:
-			out = Path(scratch)
-			(out / "Map_extracted" / "84").mkdir(parents=True)
-			(out / "Map_extracted" / "84" / "73.m").write_bytes(b"")
-			(out / "Map_extracted" / "84" / "73.o").write_bytes(b"")
-			(out / "Map_extracted" / "tile2d").mkdir()
-			self.assertEqual(music.variant_regions(out, [16]), {(73, 84), (16, music.DUNGEON_SECTOR_Y)})
+		# A native sector, one a layer added, and a tile folder that is no
+		# sector: the regions are the tree's terrain files, either layer.
+		variant = pk2_fixture.scratch_variant(self, {"Map/84/73.m": b"", "Map/84/73.o": b"", "Map/tile2d/a.ddj": b""})
+		variant.write("Map/85/74.m", b"")
+		self.assertEqual(music.variant_regions(variant, [16]), {(73, 84), (74, 85), (16, music.DUNGEON_SECTOR_Y)})
 
 	def test_imported_regions_without_an_area_are_reported(self):
 		regions = {(73, 84), (90, 90), (20, music.DUNGEON_SECTOR_Y)}
@@ -225,6 +224,17 @@ class LaterTrackTests(unittest.TestCase):
 		self.assertEqual(asked, [["ARABIA_TOWN.ogg"]])
 		self.assertEqual(converted, ["ARABIA_TOWN.mp3"])
 		self.assertEqual(absent, ["VSRO_ONLY.ogg"])
+
+	# ================
+	# test_a_converted_track_is_published_under_its_folded_name
+	#
+	# The asset step resolves an area's track to its lower-case name; a file
+	# kept as "Battlearena_1.mp3" was never found on a case-sensitive host.
+	# ================
+	def test_a_converted_track_is_published_under_its_folded_name(self):
+		self.assertEqual(music.track_mp3_name("Battlearena_1.ogg"), "battlearena_1.mp3")
+		self.assertEqual(music.track_mp3_name("Egypt_Town_Alexandria1.ogg"), "egypt_town_alexandria1.mp3")
+		self.assertEqual(music.track_mp3_name("jangan_town.ogg"), "jangan_town.mp3")
 
 	# ================
 	# test_a_later_track_no_archive_holds_stops_the_build

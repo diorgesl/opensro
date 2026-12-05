@@ -15,8 +15,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 
-const { merchantSelection, merchantQuote, merchantPage, merchantCommand } = await import(
-	sourceFileUrl( "src/engine/foundation/ui/merchant.ts" ).href
+const {
+	merchantSelection,
+	merchantQuote,
+	merchantPriceRows,
+	merchantPriceLabel,
+	merchantPage,
+	merchantCommand,
+	merchantSaleQuantity,
+	merchantDropRefusal,
+	MERCHANT_NOTICE_CATEGORY
+} = await import( sourceFileUrl( "src/engine/foundation/ui/merchant.ts" ).href );
+const { constantNativeNotice } = await import(
+	sourceFileUrl( "src/engine/foundation/gameplay/native-notice.ts" ).href
 );
 const offer = ( tab, slot, price = "60" ) => ({ tab, slot, refObjId: 100 + slot, name: "Item", price, maxStack: 50 });
 const inventory = [ {
@@ -109,6 +120,43 @@ test("sale requires the authoritative quote and cannot confirm a replaced invent
 			magic: [ "123" ]
 		} ]
 	) assert.equal( merchantQuote( selection, shop, [ item ], "1", "0" ), null );
+});
+test("empty Magic Cube sells as bag stack 1 (quantity is StoredItemCount)", () => {
+	// TID 3/2/3: InventoryItem.quantity is StoredItemCount; an empty cube
+	// carries 0 there, but the server quotes and commits Quantity 1.
+	const cube = {
+		slot: 13,
+		refObjId: 35568,
+		name: "Magic Cube",
+		quantity: 0,
+		plus: 0,
+		durability: 0,
+		variance: "0",
+		magic: [],
+		typeFlags: 0x9cc
+	};
+	assert.equal( merchantSaleQuantity( cube ), 1 );
+	assert.equal( merchantSaleQuantity( { ...cube, quantity: 7 } ), 0, "non-empty is not sellable" );
+	assert.equal( merchantSaleQuantity( inventory[0] ), 4 );
+	const shop = {
+		...fixture(),
+		saleQuotes: [ { slot: 13, refObjId: 35568, quantity: 1, price: "0" } ]
+	};
+	const selection = merchantSelection( "sell", 13, shop, [ cube ] );
+	assert.ok( selection );
+	shop.saleQuotes = [ ...shop.saleQuotes ];
+	const quote = merchantQuote( selection, shop, [ cube ], "1", "0" );
+	assert.equal( quote?.maximum, 1 );
+	assert.equal( quote?.valid, true );
+	assert.equal( quote?.total, 0n );
+	assert.deepEqual( merchantCommand( selection, quote.quantity ), {
+		kind: "shop-sell",
+		slot: 13,
+		quantity: 1
+	} );
+	const holding = merchantSelection( "sell", 13, shop, [ { ...cube, quantity: 3 } ] );
+	shop.saleQuotes = [ ...shop.saleQuotes ];
+	assert.equal( merchantQuote( holding, shop, [ { ...cube, quantity: 3 } ], "1", "0" )?.valid, false );
 });
 test("buyback identity survives ordinal shifts but rejects eviction, repricing and merchant replacement", () => {
 	const shop = fixture(), selection = merchantSelection( "buyback", 1, shop, inventory );
@@ -231,4 +279,67 @@ test("a token offer checks the shop's token balance, not gold", () => {
 	assert.equal( merchantQuote( selection, { ...shop, nasrunTokens: 60 }, inventory, "1", "0" ).valid, true );
 	assert.equal( merchantQuote( selection, { ...shop, nasrunTokens: 59 }, inventory, "1", "0" ).valid, false );
 	assert.equal( merchantQuote( selection, shop, inventory, "1", "1000000" ).valid, false, "no balance sent" );
+});
+
+/*
+================
+merchantDropRefusalLines
+
+5B2630: a worn item is refused with {1, 0x3F} at any store; a bag item is
+refused with {1, 0x3B} only while the store trades a transport's goods;
+a COS bag row (not the player's inventory) is never judged here.
+================
+*/
+test("the store refuses a worn item, and a bag item during a transport trade", () => {
+	const line = drop => {
+		const code = merchantDropRefusal( drop );
+		return code === null ? null : constantNativeNotice( MERCHANT_NOTICE_CATEGORY, code )?.key;
+	};
+	for ( const transportTrade of [ false, true ] ) {
+		for ( const slot of [ 0, 6, 12 ] ) {
+			assert.equal(
+				line( { fromInventory: true, slot, transportTrade } ),
+				"UIIT_MSG_STRGERR_CANT_SELL_EQUIPED_ITEM",
+				`worn ${slot}`
+			);
+		}
+		assert.equal(
+			line( { fromInventory: true, slot: 13, transportTrade } ),
+			transportTrade ? "UIIT_MSG_STRGERR_CANNOT_DEAL_AT_SHOP" : null
+		);
+		assert.equal( line( { fromInventory: false, slot: 3, transportTrade } ), null, "COS bag row" );
+	}
+});
+
+test("a gold-and-honor package prices one confirm row per currency; a single price keeps one row", () => {
+	const dual = {
+		tab: 0,
+		slot: 0,
+		refObjId: 1,
+		name: "Seal",
+		price: "27000000",
+		currency: 1,
+		prices: [ { currency: 1, amount: "27000000" }, { currency: 32, amount: "1000" } ],
+		maxStack: 5
+	};
+	assert.deepEqual( merchantPriceRows( dual, 2, 54000000n, true ), [
+		{ currency: 1, amount: 54000000n },
+		{ currency: 32, amount: 2000n }
+	] );
+	assert.deepEqual( merchantPriceRows( { ...dual, prices: undefined }, 1, 27000000n, true ), [ {
+		currency: 1,
+		amount: 27000000n
+	} ] );
+	assert.deepEqual( merchantPriceRows( { ...dual, currency: 32, prices: undefined }, 3, 3000n, true ), [
+		{ currency: 32, amount: 3000n }
+	] );
+	assert.deepEqual( merchantPriceRows( dual, 1, null, true ), [] );
+	// Activity Honor off: the native confirm, one row of the quoted total in gold.
+	assert.deepEqual( merchantPriceRows( dual, 2, 54000000n, false ), [ { currency: 1, amount: 54000000n } ] );
+	assert.deepEqual( merchantPriceRows( { ...dual, currency: 32, prices: undefined }, 3, 3000n, false ), [
+		{ currency: 1, amount: 3000n }
+	] );
+	assert.deepEqual( merchantPriceRows( dual, 1, null, false ), [] );
+	assert.equal( merchantPriceLabel( 1, "Gold" ), "Gold" );
+	assert.equal( merchantPriceLabel( 32, "Gold" ), "HP" );
 });

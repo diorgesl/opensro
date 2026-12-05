@@ -19,9 +19,16 @@ Step 3c: the six MEETROC questdata rows join under their source ids and
 leave by codename when off, restoring the native table byte for byte;
 the quest kinds' committed nests (scripts/data/roc/quest-nests.json)
 become roc-monsters.txt, and a nest naming an unstaged kind refuses.
+
+Step 5d: the eight ARCHEMY exchanges (source ids 377-384) ride the same
+two lists, and their trophies' drops join the rewards file's fixed rules.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+from core import pin_file
+import later_fixtures
+import pk2_fixture
+from core import game_tree
 import hashlib
 import json
 import os
@@ -30,12 +37,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import import_vsro_alexandria as tables  # noqa: E402
-import roc_import as roc  # noqa: E402
-from test_hunting2_import import archive_bytes, later_row, skill_row, utf16  # noqa: E402
+from vsro import import_vsro_alexandria as tables
+from content import roc_import as roc
+from test_hunting2_import import archive_bytes, later_row, skill_row, utf16
 
 NATIVE_TAHOMET_SYMBOL = "SN_MOB_RM_TAHOMET"
 ROC_SKILL = 7101
+# The summit event's enrage: no kind's skill columns name it (#4054).
+ROC_ENRAGE_SKILL = 7102
 # The key item: its id in the source client, and the one a variant
 # that carries it gives it.
 KEY_ITEM = "ITEM_QNO_RM_MEETROC_6_01"
@@ -44,7 +53,9 @@ VARIANT_KEY_ID = "50100"
 MOUNTAIN_BUILDING = "24296"
 NATIVE_QUEST = ["1", "1", "QTUTORIAL_CH", "1", "x", "SN_QTUTORIAL_CH", "SN_PAY", "xxx", "SN_PAYCON", "SN_NN", "SN_NC"]
 SOURCE_QUEST_IDS = {"QNO_RM_MEETROC_1": "91", "QNO_RM_MEETROC_2": "92", "QNO_RM_MEETROC_6": "96",
-	"QNO_RM_MEETROC_ECT_1": "374", "QNO_RM_MEETROC_ECT_2": "375", "QNO_RM_MEETROC_ECT_3": "376"}
+	"QNO_RM_MEETROC_ECT_1": "374", "QNO_RM_MEETROC_ECT_2": "375", "QNO_RM_MEETROC_ECT_3": "376",
+	"QNO_RM_ARCHEMY_1": "377", "QNO_RM_ARCHEMY_2": "378", "QNO_RM_ARCHEMY_3": "379", "QNO_RM_ARCHEMY_4": "380",
+	"QNO_RM_ARCHEMY_5": "381", "QNO_RM_ARCHEMY_6": "382", "QNO_RM_ARCHEMY_7": "383", "QNO_RM_ARCHEMY_8": "384"}
 
 
 # ================
@@ -72,7 +83,7 @@ def contents_row(code, columns=17):
 
 
 # v1.150 ships the contents rows of MEETROC_1, _2 and _6; the client
-# ships all six.
+# ships all fourteen.
 NATIVE_CONTENTS = [contents_row(code, 13) for code in ("QTUTORIAL_CH", "QNO_RM_MEETROC_1", "QNO_RM_MEETROC_2", "QNO_RM_MEETROC_6")]
 SOURCE_CONTENTS = [contents_row(code) for code in SOURCE_QUEST_IDS]
 GUARDIANS = {"MOB_QT_%02d_ROCKY_CLON2" % n for n in range(1, 8)}
@@ -133,7 +144,7 @@ def symbol_of(code):
 # ================
 class RocImportTest(unittest.TestCase):
 	def setUp(self):
-		tables._verified_archives.clear()
+		pin_file.forget_verified_archives()
 
 	# ================
 	# fixture
@@ -147,11 +158,10 @@ class RocImportTest(unittest.TestCase):
 	# ================
 	def fixture(self, base, overrides=None, quests=None, contents=None, ui=None):
 		vsro, native, output = base / "vsro", base / "native", base / "output"
-		text_root = output / roc.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		vsro.mkdir()
-		(native / roc.TEXT_ROOT).mkdir(parents=True)
-		(native / roc.TEXT_ROOT / roc.UI_TABLE).write_bytes(utf16(NATIVE_UI))
+		pk2_fixture.native_client(native, pk2_fixture.text_files({roc.UI_TABLE: utf16(NATIVE_UI)}))
 		native_char = ["0"] * 104
 		native_char[1], native_char[2], native_char[5] = "100", "MOB_RM_TAHOMET", NATIVE_TAHOMET_SYMBOL
 		guardians = []
@@ -159,17 +169,15 @@ class RocImportTest(unittest.TestCase):
 			row = ["0"] * 104
 			row[1], row[2] = str(5871 + n), "MOB_QT_%02d_ROCKY_CLON2" % n
 			guardians.append(row)
-		(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char] + guardians))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-		(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char] + guardians})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
 		(text_root / "textdataname.txt").write_bytes(utf16([["1", NATIVE_TAHOMET_SYMBOL, "Tahomet"]]))
 		(text_root / "skilleffect.txt").write_bytes(utf16([
 			["#section", "characterinfo"], ["MOB_RM_TAHOMET"] + ["0"] * 12, ["#section", "skillaniset"]]))
 		(text_root / "teleportdata.txt").write_bytes(utf16([gate_row("1", "GATE_CH", "2094", "1")]))
 		(text_root / "teleportbuilding.txt").write_bytes(utf16([]))
 		(text_root / "teleportlink.txt").write_bytes(utf16([]))
-		(text_root / "itemdata.txt").write_bytes(utf16([["itemdata_5000.txt"]]))
-		(text_root / "itemdata_5000.txt").write_bytes(utf16([["1", "7", "ITEM_ETC_NATIVE"]]))
+		later_fixtures.write_sharded(text_root, "itemdata.txt", {"itemdata_5000.txt": [["1", "7", "ITEM_ETC_NATIVE"]]})
 		(text_root / roc.QUEST_TABLE).write_bytes(utf16([NATIVE_QUEST]))
 		(text_root / roc.CONTENTS_TABLE).write_bytes(utf16(NATIVE_CONTENTS))
 		rows = []
@@ -179,10 +187,10 @@ class RocImportTest(unittest.TestCase):
 		for code, row in (overrides or {}).items():
 			rows = [row if old[2] == code else old for old in rows]
 		media = {
-			"characterdata.txt": utf16([["characterdata_6000.txt"]]),
-			"characterdata_6000.txt": utf16(rows),
-			"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-			"skilldata_6000.txt": utf16([skill_row(ROC_SKILL, "MSKILL_RM_ROC_TEST")]),
+			**later_fixtures.sharded("characterdata.txt", {"characterdata_6000.txt": rows}),
+			"skilldata.txt": later_fixtures.index("skilldata_6000.txt"),
+			"skilldata_6000.txt": utf16([skill_row(ROC_SKILL, "MSKILL_RM_ROC_TEST"),
+				skill_row(ROC_ENRAGE_SKILL, "MSKILL_RM_ROC_ATTACK10")]),
 			"textdata_object.txt": utf16([[str(at), symbol_of(code), "x", "x", code, "f", "x", "a", "b", "c"]
 				for at, code in enumerate(roc.KINDS) if code != "MOB_RM_TAHOMET_ROC"]
 				+ [["1", "SN_STORE_RC_TAHOMET_GATE", "k", "", "", "s", "t", "j", "Summit Gate", "v"]]),
@@ -190,8 +198,7 @@ class RocImportTest(unittest.TestCase):
 			"teleportbuilding.txt": utf16([building_row(MOUNTAIN_BUILDING, "STORE_RC_TAHOMET_GATE"),
 				building_row("24297", "STORE_ROC_FRONT_GATE")]),
 			"teleportlink.txt": utf16(SOURCE_LINKS),
-			"itemdata.txt": utf16([["itemdata_20000.txt"]]),
-			"itemdata_20000.txt": utf16([["1", SOURCE_KEY_ID, KEY_ITEM]]),
+			**later_fixtures.sharded("itemdata.txt", {"itemdata_20000.txt": [["1", SOURCE_KEY_ID, KEY_ITEM]]}),
 			"questdata.txt": utf16(SOURCE_QUESTS if quests is None else quests),
 			"questcontentsdata.txt": utf16(SOURCE_CONTENTS if contents is None else contents),
 			roc.UI_TABLE: utf16(SOURCE_UI if ui is None else ui),
@@ -213,7 +220,7 @@ class RocImportTest(unittest.TestCase):
 		self.merged = []
 		self.pinned = []
 
-		def merge_world(spec, native_root, out, root, regions, build_monsters):
+		def merge_world(spec, variant, root, regions, build_monsters):
 			self.merged.append((spec.label, list(regions)))
 			return {"enabled": True, "regions": len(regions), "monsters": build_monsters()}
 
@@ -278,7 +285,7 @@ class RocImportTest(unittest.TestCase):
 	def test_the_summit_link_names_the_variant_key_item(self):
 		with tempfile.TemporaryDirectory() as root:
 			vsro, native, output, text_root, pins = self.fixture(Path(root))
-			(text_root / "itemdata.txt").write_bytes(utf16([["itemdata_5000.txt"], ["itemdata_25000.txt"]]))
+			(text_root / "itemdata.txt").write_bytes(later_fixtures.index("itemdata_5000.txt", "itemdata_25000.txt"))
 			(text_root / "itemdata_25000.txt").write_bytes(utf16([["1", VARIANT_KEY_ID, KEY_ITEM]]))
 			summary = self.run_import(vsro, native, output, pins, "on")
 			summit = next(row for row in self.links(text_root) if row[1:3] == ["160", "162"])
@@ -307,7 +314,8 @@ class RocImportTest(unittest.TestCase):
 			summary = self.run_import(vsro, native, output, pins, "on")
 			self.assertEqual(sorted(summary["characters"]), sorted(roc.KINDS))
 			self.assertTrue(all(identity > 100 for identity in summary["characters"].values()))
-			self.assertEqual(list(summary["skills"]), ["MSKILL_RM_ROC_TEST"])
+			# The enrage is staged by codename: the event casts it, no kind names it.
+			self.assertEqual(sorted(summary["skills"]), ["MSKILL_RM_ROC_ATTACK10", "MSKILL_RM_ROC_TEST"])
 			shard = (text_root / roc.CHARACTER_SHARD).read_bytes().decode("utf-16")
 			converted = [line.split("\t") for line in shard.splitlines() if "\tMOB_RM_ROC\t" in line][0]
 			self.assertEqual(len(converted), 120)
@@ -365,10 +373,13 @@ class RocImportTest(unittest.TestCase):
 			vsro, native, output, text_root, pins = self.fixture(Path(root))
 			piece = ["0"] * 13
 			piece[0], piece[1], piece[2], piece[9:13] = "1", "8", "ITEM_CH_BLADE_11_A", ["3", "1", "6", "2"]
-			(text_root / "itemdata.txt").write_bytes(utf16([["itemdata_5000.txt"], ["itemdata_110000.txt"]]))
+			(text_root / "itemdata.txt").write_bytes(later_fixtures.index("itemdata_5000.txt", "itemdata_110000.txt"))
 			(text_root / "itemdata_110000.txt").write_bytes(utf16([piece]))
 			summary = self.run_import(vsro, native, output, pins, "on")
 			self.assertEqual(summary["rewards"]["random"], 8)
+			# The fixture installs no trophy: all eight drops wait.
+			self.assertEqual(summary["rewards"]["trophies"], 0)
+			self.assertEqual(len(summary["rewards"]["waitingTrophies"]), 8)
 			written = json.loads((text_root / roc.roc_rewards.REWARDS_FILE).read_text(encoding="utf-8"))
 			self.assertEqual({rule["Monster"] for rule in written["Random"]} - set(roc.KINDS), set())
 			self.run_import(vsro, native, output, pins, "")
@@ -381,9 +392,9 @@ class RocImportTest(unittest.TestCase):
 		return [row[2] for row in tables.table_rows((text_root / roc.QUEST_TABLE).read_bytes()) if len(row) > 2]
 
 	# ================
-	# test_on_stages_the_six_quests_under_their_source_ids
+	# test_on_stages_the_chain_quests_under_their_source_ids
 	# ================
-	def test_on_stages_the_six_quests_under_their_source_ids(self):
+	def test_on_stages_the_chain_quests_under_their_source_ids(self):
 		with tempfile.TemporaryDirectory() as root:
 			vsro, native, output, text_root, pins = self.fixture(Path(root))
 			summary = self.run_import(vsro, native, output, pins, "on")
@@ -461,14 +472,15 @@ class RocImportTest(unittest.TestCase):
 	# ================
 	# test_on_stages_only_the_contents_rows_v1150_lacks
 	#
-	# The three ECT rows come from the client, cut to v1.150's thirteen
-	# columns; the native MEETROC_1 row stays as v1.150 ships it.
+	# The ECT and ARCHEMY rows come from the client, cut to v1.150's
+	# thirteen columns; the native MEETROC_1 row stays as v1.150 ships it.
 	# ================
 	def test_on_stages_only_the_contents_rows_v1150_lacks(self):
 		with tempfile.TemporaryDirectory() as root:
 			vsro, native, output, text_root, pins = self.fixture(Path(root))
 			summary = self.run_import(vsro, native, output, pins, "on")
-			ect = ["QNO_RM_MEETROC_ECT_1", "QNO_RM_MEETROC_ECT_2", "QNO_RM_MEETROC_ECT_3"]
+			ect = ["QNO_RM_MEETROC_ECT_1", "QNO_RM_MEETROC_ECT_2", "QNO_RM_MEETROC_ECT_3"] + \
+				[f"QNO_RM_ARCHEMY_{n}" for n in range(1, 9)]
 			self.assertEqual(summary["contents"], ect)
 			rows = tables.table_rows((text_root / roc.CONTENTS_TABLE).read_bytes())
 			self.assertEqual(rows[:len(NATIVE_CONTENTS)], NATIVE_CONTENTS)
@@ -481,7 +493,7 @@ class RocImportTest(unittest.TestCase):
 	def test_a_contents_row_the_client_lacks_refuses(self):
 		with tempfile.TemporaryDirectory() as root:
 			vsro, native, output, text_root, pins = self.fixture(Path(root), contents=SOURCE_CONTENTS[:-1])
-			with self.assertRaisesRegex(ValueError, "row for Roc quest QNO_RM_MEETROC_ECT_3"):
+			with self.assertRaisesRegex(ValueError, "row for Roc quest QNO_RM_ARCHEMY_8"):
 				self.run_import(vsro, native, output, pins, "on")
 
 	# ================
@@ -511,6 +523,7 @@ class RocImportTest(unittest.TestCase):
 			vsro, native, output, text_root, pins = self.fixture(Path(root))
 			row = ["0"] * 120
 			row[1], row[2] = "200", "MOB_RM_ROC"
+			(text_root / "characterdata.txt").write_bytes(later_fixtures.index("characterdata_5000.txt", "characterdata_7000.txt"))
 			(text_root / "characterdata_7000.txt").write_bytes(utf16([row]))
 			with self.assertRaisesRegex(ValueError, "already stands"):
 				self.run_import(vsro, native, output, pins, "on")
@@ -545,6 +558,49 @@ class RocImportTest(unittest.TestCase):
 			self.run_import(vsro, native, output, pins, "")
 			rows = tables.table_rows((text_root / roc.UI_TABLE).read_bytes())
 			self.assertEqual([row[1] for row in rows], ["UIIT_MSG_QUEST_ROC_BERSERKER_START"])
+
+	# ================
+	# test_a_multi_line_message_keeps_its_bytes
+	#
+	# An earlier layer has written the interface table, with a native
+	# multi-line message: CRLF ends its record, a bare LF and a blank line
+	# sit inside it. On twice and then off, that record's bytes stay as
+	# they were and off gives back the earlier layer's table exactly
+	# (r204's English coverage gate found 12 such messages cut).
+	# ================
+	def test_a_multi_line_message_keeps_its_bytes(self):
+		with tempfile.TemporaryDirectory() as root:
+			vsro, native, output, text_root, pins = self.fixture(Path(root))
+			message = "1\tUIIT_MSG_LONG\tfirst\nsecond\n\nafter a blank\t\t\t\t\t\tEnglish\r\n"
+			earlier = "\ufeff" + "\t".join(NATIVE_UI[0]) + "\r\n" + message
+			(text_root / roc.UI_TABLE).write_bytes(earlier.encode("utf-16-le"))
+			for _ in range(2):
+				self.run_import(vsro, native, output, pins, "on")
+				text = (text_root / roc.UI_TABLE).read_bytes().decode("utf-16")
+				self.assertIn(message, text)
+				self.assertEqual(text.count(AGAIN), 1)
+			self.run_import(vsro, native, output, pins, "")
+			self.assertEqual((text_root / roc.UI_TABLE).read_bytes(), earlier.encode("utf-16-le"))
+
+	# ================
+	# test_a_dropped_record_ends_where_the_build_ends_it
+	#
+	# The records dropped are the ones the asset build reads
+	# (splitTextDataRecords): a bare CR inside a message does not start a
+	# line, so a "<digits>\t" after it stays inside the dropped message,
+	# and a "//" line ends the record, so the comment after it survives.
+	# ================
+	def test_a_dropped_record_ends_where_the_build_ends_it(self):
+		with tempfile.TemporaryDirectory() as root:
+			native = pk2_fixture.native_client(Path(root) / "native", {})
+			table = ("\ufeff1\tUIIT_KEEP\tkept\r\n"
+					 "2\tUIIT_DROP\tfirst\r9\tstill the message\r\n"
+					 "// a comment the build skips\r\n"
+					 "3\tUIIT_TAIL\ttail\r\n")
+			with game_tree.variant_tree(native, Path(root) / "out") as variant:
+				variant.write(pk2_fixture.text_path(roc.UI_TABLE), table.encode("utf-16-le"))
+				kept = roc.without_ui_texts(variant, {"UIIT_DROP"}).decode("utf-16")
+			self.assertEqual(kept, "1\tUIIT_KEEP\tkept\r\n// a comment the build skips\r\n3\tUIIT_TAIL\ttail\r\n")
 
 	# ================
 	# test_a_client_without_the_again_line_refuses

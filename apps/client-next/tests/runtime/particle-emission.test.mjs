@@ -10,12 +10,15 @@ modules the client ships, not a per-test bundle.
 ===========================================================================
 */
 import "../helpers/native-source-loader.mjs";
+import { geometryFake } from "../helpers/geometry-commands.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 const { particleEmission, particleBirthFrames } = await import(
 	"../../src/engine/foundation/animation/particle-emission.ts"
 );
-const { createCharacters } = await import( "../../src/engine/runtime/renderer/characters/characters.ts" );
+const { createCharacters, BATCH_IDLE_PREPARES } = await import(
+	"../../src/engine/runtime/renderer/characters/characters.ts"
+);
 const { createParticleReference } = await import( "../helpers/particle-reference.mjs" );
 const emitter = { start: 2, duration: 10, period: 2, limit: 3, rate: .5 };
 test("fractional emission accumulates across opportunities and stops at its cumulative cap", () => {
@@ -146,6 +149,8 @@ test("particle batches retain GPU storage while retired rows become empty and re
 		assert.equal( f.releases, 0 );
 	}
 	f.step( [] );
+	assert.equal( f.releases, 0, "an emptied batch idles for its key's next rows" );
+	for ( let i = 0; i < BATCH_IDLE_PREPARES; i++ ) f.step( [] );
 	assert.equal( f.releases, 1 );
 });
 
@@ -360,21 +365,20 @@ largest particle capacity, so a few dozen fill the render budget.
 */
 function crowdFixture( body ) {
 	const c = createCharacters(), reference = createParticleReference(), births = new Map();
-	const gpu = {
+	const gpu = geometryFake( {
 		upload( data ) {
 			return { gid: data.positions[0], indexCount: 3, instanceCount: 1 };
 		},
 		updateInstances( draw ) {
 			return draw;
 		},
-		updateBones() {},
 		presentParticles( draw, particles ) {
 			births.set( draw.gid, reference.present( draw, particles ).matrices[12] );
 		},
 		release( draw ) {
 			reference.release( draw );
 		}
-	};
+	} );
 	const images = {
 		upload() {
 			return {};

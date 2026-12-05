@@ -12,18 +12,27 @@ files listed in dungeoninfo.txt.
 import { resolveDungeonWater } from "./dungeonWater.mjs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { refreshPrecompressedSidecars } from "../../generatedManifestSidecars.mjs";
 import { sha256Hex } from "../../shared/hash.mjs";
 import { BinaryReader } from "../../shared/jmxBinaryReader.mjs";
 import { writeJsonIfChanged } from "../../shared/jsonOut.mjs";
-import { notedExists as exists, notedReadFile as readFile } from "../io.mjs";
+import { buildGameTree, canonicalGamePath } from "../../../lib/gameTree.mjs";
+import { dataAssetExists, dataGamePath, loadDataAsset } from "../../shared/jmxAssetIO.mjs";
 import { parseJmxBmsStaticMesh, parseJmxResourceBsr } from "../objects/formats.mjs";
-import { extractedRoot, normalizeAssetPath, publicRoot, toHex16 } from "../paths.mjs";
-import { readDungeonInfoRows } from "./dungeonInfo.mjs";
+import { normalizeAssetPath, publicRoot, toHex16 } from "../paths.mjs";
+import { DUNGEON_INFO_PATH, readDungeonInfoRows } from "./dungeonInfo.mjs";
 
 const DUNGEON_RESOURCE_FORMAT = "sro-dungeon-resources";
 const DUNGEON_RESOURCE_VERSION = 3;
 export const DUNGEON_RESOURCE_PUBLIC_PATH = "/assets/world/dungeon/dungeon-resources.json";
+// The folder a dungeoninfo DOF name (Dungeon\...) is relative to.
+const DOF_FOLDER = "Data";
+// A DOF name separates its folders with either slash.
+const DOF_NAME_SEPARATORS = /[\\/]+/;
+
+// The builder 0xAD19F0 stores the constant 99999.0 (the dword at 0xC3B78C)
+// into D3DLIGHT9::Range for every authored Light1 point light; no DOF scalar
+// is a range. Recorded in research/findings/dungeon-block-light-attenuation.md.
+const DUNGEON_LIGHT_RANGE = 99999;
 
 /*
 ================
@@ -31,10 +40,8 @@ buildDungeonResourceManifest
 ================
 */
 export async function buildDungeonResourceManifest( options = {} ) {
-	const sourceExtractedRoot = options.extractedRoot ?? extractedRoot;
-	const dungeonInfoPath = options.dungeonInfoPath ??
-		path.join( sourceExtractedRoot, "Data_extracted", "dungeon", "dungeoninfo.txt" );
-	const dofRoot = options.dofRoot ?? path.join( sourceExtractedRoot, "Data_extracted" );
+	const dungeonInfoPath = DUNGEON_INFO_PATH;
+	const tree = buildGameTree();
 	const targetPath = options.targetPath ?? path.join( publicRoot, DUNGEON_RESOURCE_PUBLIC_PATH.replace( /^\//, "" ) );
 
 	const entries = await readDungeonInfoRows( dungeonInfoPath );
@@ -47,13 +54,15 @@ export async function buildDungeonResourceManifest( options = {} ) {
 			continue;
 		}
 		seenDofNames.add( normalizedName );
-		const sourcePath = resolveDofPath( dofRoot, entry.dofName );
-		const bytes = await readFile( sourcePath );
+		// dungeoninfo.txt names the DOF with its authored case; the game
+		// tree folds it as the client does (#3962).
+		const sourcePath = canonicalGamePath( resolveDofPath( entry.dofName ) );
+		const bytes = tree.read( sourcePath );
 		const presentation = readDofPresentation( bytes, sourcePath );
 		const waterSurfaces = await resolveDungeonWater(
 			presentation,
-			async name => parseJmxResourceBsr( await readFile( dataAssetPath( sourceExtractedRoot, name ) ), name ),
-			async name => parseJmxBmsStaticMesh( await readFile( dataAssetPath( sourceExtractedRoot, name ) ), name )
+			async name => parseJmxResourceBsr( await loadDataAsset( name ), name ),
+			async name => parseJmxBmsStaticMesh( await loadDataAsset( name ), name )
 		);
 		for ( const residentPath of presentation.blocks.map( block => block.path ) ) {
 			residentPaths.add( normalizeAssetPath( residentPath ) );
@@ -61,7 +70,7 @@ export async function buildDungeonResourceManifest( options = {} ) {
 		resources.push( {
 			dofName: entry.dofName,
 			normalizedName,
-			sourcePath: toExtractedRelative( sourcePath, sourceExtractedRoot ),
+			sourcePath,
 			byteLength: bytes.byteLength,
 			sha256: sha256Hex( bytes ),
 			rawBase64: bytes.toString( "base64" ),
@@ -69,15 +78,15 @@ export async function buildDungeonResourceManifest( options = {} ) {
 			waterSurfaces
 		} );
 	}
-	const navResources = await buildDungeonNavResources( sourceExtractedRoot, residentPaths );
+	const navResources = await buildDungeonNavResources( residentPaths );
 
 	const manifest = {
 		format: DUNGEON_RESOURCE_FORMAT,
 		version: DUNGEON_RESOURCE_VERSION,
 		publicPath: DUNGEON_RESOURCE_PUBLIC_PATH,
 		source: {
-			dungeonInfoPath: toExtractedRelative( dungeonInfoPath, sourceExtractedRoot ),
-			dofRoot: toExtractedRelative( dofRoot, sourceExtractedRoot )
+			dungeonInfoPath,
+			dofRoot: DOF_FOLDER
 		},
 		entries: entries.map( entry => ({
 			regionId: entry.regionId,
@@ -93,10 +102,6 @@ export async function buildDungeonResourceManifest( options = {} ) {
 
 	await mkdir( path.dirname( targetPath ), { recursive: true } );
 	await writeJsonIfChanged( targetPath, manifest );
-	// A cached build (dungeonWorldsAction.mjs) leaves the sidecars to its caller.
-	if ( options.refreshSidecars !== false ) {
-		await refreshPrecompressedSidecars( [ targetPath ], { onlyWhenStale: true } );
-	}
 	return {
 		publicPath: DUNGEON_RESOURCE_PUBLIC_PATH,
 		dungeonCount: manifest.entries.length,
@@ -112,8 +117,8 @@ export async function buildDungeonResourceManifest( options = {} ) {
 resolveDofPath
 ================
 */
-function resolveDofPath( dofRoot, dofName ) {
-	return path.join( dofRoot, ...dofName.split( /[\\/]+/ ) );
+function resolveDofPath( dofName ) {
+	return [ DOF_FOLDER, ...dofName.split( DOF_NAME_SEPARATORS ) ].join( "/" );
 }
 
 /*
@@ -127,33 +132,23 @@ function normalizeDofName( dofName ) {
 
 /*
 ================
-toExtractedRelative
-================
-*/
-function toExtractedRelative( filePath, sourceExtractedRoot ) {
-	return path.relative( sourceExtractedRoot, filePath ).replaceAll( "\\", "/" );
-}
-
-/*
-================
 buildDungeonNavResources
 ================
 */
-async function buildDungeonNavResources( sourceExtractedRoot, residentPaths ) {
+async function buildDungeonNavResources( residentPaths ) {
 	const bsr = [];
 	const meshPaths = new Set();
 	let objectId = 0x80000000;
 
 	for ( const sourcePath of [ ...residentPaths ].sort() ) {
-		const absolutePath = dataAssetPath( sourceExtractedRoot, sourcePath );
-		if ( !(await exists( absolutePath )) ) {
+		if ( !dataAssetExists( sourcePath ) ) {
 			throw new Error( `DOF resident BSR is missing: ${sourcePath}` );
 		}
-		const resource = parseJmxResourceBsr( await readFile( absolutePath ), sourcePath );
+		const resource = parseJmxResourceBsr( await loadDataAsset( sourcePath ), sourcePath );
 		bsr.push( {
 			objectId,
 			sourcePath,
-			sourceGamePath: toExtractedRelative( absolutePath, sourceExtractedRoot ),
+			sourceGamePath: dataGamePath( sourcePath ),
 			renderMeshSection: resource.renderMeshSection,
 			meshPaths: resource.meshPaths
 		} );
@@ -165,11 +160,10 @@ async function buildDungeonNavResources( sourceExtractedRoot, residentPaths ) {
 
 	const meshes = [];
 	for ( const sourcePath of [ ...meshPaths ].sort() ) {
-		const absolutePath = dataAssetPath( sourceExtractedRoot, sourcePath );
-		if ( !(await exists( absolutePath )) ) {
+		if ( !dataAssetExists( sourcePath ) ) {
 			throw new Error( `DOF resident BSR references missing BMS: ${sourcePath}` );
 		}
-		const mesh = parseJmxBmsStaticMesh( await readFile( absolutePath ), sourcePath );
+		const mesh = parseJmxBmsStaticMesh( await loadDataAsset( sourcePath ), sourcePath );
 		if ( !mesh.nativePayloads?.length ) {
 			continue;
 		}
@@ -199,19 +193,6 @@ async function buildDungeonNavResources( sourceExtractedRoot, residentPaths ) {
 		bsr,
 		meshes
 	};
-}
-
-/*
-================
-dataAssetPath
-================
-*/
-function dataAssetPath( sourceExtractedRoot, sourcePath ) {
-	return path.join(
-		sourceExtractedRoot,
-		"Data_extracted",
-		...normalizeAssetPath( sourcePath ).split( "/" )
-	);
 }
 
 /*
@@ -340,25 +321,24 @@ export function readDofPresentation( bytes, sourcePath ) {
 			// DunBlockLightEntry, read by CRTDunBlock_ReadFromArchive
 			// (0x00AD8090): a counted name, the position, three colour
 			// triplets and three scalars (15 floats at entry +0x1C). The
-			// runtime entry->D3DLIGHT9 builder was not located in the
-			// client binary, so the triplet semantics are an inference:
-			// authored order diffuse, ambient, specular. Two independent
-			// sources agree: in every shipped DOF the second triplet is
-			// the darkest and the third the brightest (the D3D
-			// fill/highlight order), and the frozen legacy oracle
-			// (tests/oracles .../dungeon/parseDof.ts) annotates the same
-			// order "per wiki". The scalars are range, linear attenuation,
-			// constant attenuation (the constant is 1.5 across the Qin-Shi
-			// floors and 0 in Donwhang, the linear term 0.005-0.02
-			// throughout); exported below as the (constant, linear) pair.
+			// entry's builder 0xAD19F0 fills D3DLIGHT9 in the same order:
+			// fields 3-5 Diffuse, 6-8 Ambient, 9-11 Specular, Range the
+			// constant 99999.0 (0xC3B78C), then fields 12/13/14 into
+			// Attenuation0/1/2 (0xAD1A96..0xAD1AAB).
+			// RenderLight_ApplyLight1 (0xA5A7F0) uploads (Att0, Att1, Att2,
+			// 0) as vertex shader constant 0xF, so the falloff is
+			// 1 / (constant + linear * d + quadratic * d * d). Exported
+			// below as the (constant, linear) pair plus the separate
+			// quadratic term.
 			lights.push( {
 				name: lightName,
 				position: fields.slice( 0, 3 ),
 				diffuse: fields.slice( 3, 6 ),
 				ambient: fields.slice( 6, 9 ),
 				specular: fields.slice( 9, 12 ),
-				range: fields[12],
-				attenuation: [ fields[14], fields[13] ]
+				range: DUNGEON_LIGHT_RANGE,
+				attenuation: [ fields[12], fields[13] ],
+				attenuationQuadratic: fields[14]
 			} );
 		}
 

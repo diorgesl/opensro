@@ -372,6 +372,32 @@ func (rt *Runtime) advanceMonsterAbnormal(division string, gid uint32, nowMs int
 
 /*
 ================
+abnormalFatalHitOwner
+
+The player the reference server's monster-death event names for a death
+in this update: the attacker of the tick that emptied the HP. A status
+tick lands through the victim's own hit processing with the record's
+source looked up by id as the attacker (or none for a source gone from
+the world, or a dead source's non-lethal tick), and that processing
+raises the death event with it; a pet's or COS's attacker becomes its
+owner on the way. Hits stop at the death (monsterAbnormalOwner.Hit), so
+on a fatal update the fatal tick is the last one. Used for the Battle
+Arena's kill credit only; the rewards keep the roster's owner above.
+================
+*/
+func abnormalFatalHitOwner(ctx monsterAbnormalContext, division string, hits []simulation.MonsterAbnormalHit) *enterworld.Character {
+	if len(hits) == 0 {
+		return nil
+	}
+	fatal := hits[len(hits)-1]
+	if !fatal.Credited {
+		return nil
+	}
+	return ctx.rewardOwner(division, fatal.SourceGID, fatal.SourceName)
+}
+
+/*
+================
 advanceMonsterAbnormalInPass
 
 advanceMonsterAbnormal within a pass: rosters carries the pass's
@@ -401,6 +427,7 @@ func (rt *Runtime) advanceMonsterAbnormalInPass(division string, gid uint32, now
 	roster := rt.passRoster(rosters, division, character, nowMs)
 	// A pet's or COS's burn credits its owner's rewards but no quest kill.
 	roster.companionKill = companion
+	roster.arenaKiller, roster.arenaKillerSet = abnormalFatalHitOwner(ctx, division, plan.Effects.Hits), true
 	var impact simulation.MonsterDamageResult
 	var settlement monsterSettlement
 	commit := func() bool {
@@ -427,6 +454,21 @@ func (rt *Runtime) advanceMonsterAbnormalInPass(division string, gid uint32, now
 	if !committed {
 		return nil
 	}
+	if hits := plan.Effects.Hits; impact.Fatal && len(hits) > 0 {
+		last := hits[len(hits)-1]
+		if last.SavageRend && last.Credited {
+			owner := ctx.rewardOwner(division, last.SourceGID, last.SourceName)
+			if owner != nil {
+				if step, ok := rt.wolfCompanion(division, owner, last.SourceGID, nowMs); ok {
+					rt.grantRendKillShield(step, last.Applied)
+				}
+			}
+		}
+	}
+	// The pass's door has closed: a sharing kill's deferred fan-out
+	// runs now, before the settlement is published (#4883).
+	rt.settleQuestKillShares(division, &settlement)
+	rt.trackAchievementKills(division, &settlement)
 	var public []wire.Frame
 	var private []privateFrames
 	send := func(id int64, frames ...wire.Frame) {
@@ -473,14 +515,14 @@ func (rt *Runtime) advanceMonsterAbnormalInPass(division string, gid uint32, now
 	if len(public) > 0 {
 		batch := simulation.DivisionFrames{DivisionID: division, SourceGID: gid}
 		for _, f := range public {
-			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, Scope: f.Scope})
+			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, OnceKey: f.OnceKey, Scope: f.Scope})
 		}
 		out = append(out, batch)
 	}
 	for _, p := range private {
 		batch := simulation.DivisionFrames{DivisionID: division, OnlyCharacterID: p.id}
 		for _, f := range p.frames {
-			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, Scope: f.Scope})
+			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, OnceKey: f.OnceKey, Scope: f.Scope})
 		}
 		out = append(out, batch)
 	}
@@ -519,11 +561,13 @@ func timeBombFrame(gid, damage uint32, fatal bool) wire.Frame {
 ==================
 monsterImpactAbnormalFrames
 
-monsterImpactAbnormalFrames follows committed direct impacts on a survivor:
+monsterImpactAbnormalFrames follows committed impacts on a survivor:
 withdrawn casts, the stop, the speed pair and, when its status changed,
 the status frame (flags 4). Its HP rides no public frame: the reference
 server broadcasts a monster's status alone and sends its HP only to the
-players that hold it, once per tick (monstervitals.go).
+players that hold it, once per tick (monstervitals.go). Lanes whose own
+result frame carries no status answer (a hawk strike, a pulse or a
+returned hit, a Temptation fight) publish through here too (#3680).
 ==================
 */
 func (rt *Runtime) monsterImpactAbnormalFrames(division string, gid uint32, impacts []simulation.MonsterDamageResult) []wire.Frame {

@@ -9,7 +9,12 @@ import, the on/off/on rebuild and the absent-client skip.
 
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+from content import variant_tables
+from core import game_tree
+from content import alexandria_npcs as characters
+import later_fixtures
 import json
 import os
 from pathlib import Path
@@ -19,11 +24,12 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-import avatar_archive  # noqa: E402
-import cap110_items as items  # noqa: E402
-import mall_avatar_import as importer  # noqa: E402
-import sro_pk2  # noqa: E402
-from test_cap110_items import archive_bytes, utf16  # noqa: E402
+from avatars import avatar_effects as auras
+from cap110 import cap110_items as items
+from avatars import mall_avatar_import as importer
+from core import sro_pk2
+from test_cap110_items import archive_bytes, utf16
+from core import pin_file
 
 FIRST_ID = 24371
 
@@ -60,6 +66,72 @@ def native_row(identity, code="ITEM_CH_SWORD_01"):
 	return row
 
 
+# ================
+# effect_row
+#
+# One later skilleffectset row as the v1.696 client authors a worn aura.
+# ================
+def effect_row(key, effect, bone, phase="ACT_L", attach="AT_LOOP", offset="0,0,0", scale="none", service="1"):
+	row = ["0"] * auras.EFFECT_COLUMNS
+	row[auras.EFFECT_SERVICE], row[auras.EFFECT_KEY] = service, key
+	row[auras.EFFECT_PHASE], row[auras.EFFECT_ATTACH] = phase, attach
+	row[auras.EFFECT_FOLDER], row[auras.EFFECT_FILE], row[auras.EFFECT_BONE] = "system\\", effect, bone
+	row[auras.EFFECT_OFFSET], row[auras.EFFECT_SCALE] = offset, scale
+	return row
+
+
+class AvatarEffectTests(unittest.TestCase):
+	# ================
+	# test_worn_loops_follow_the_avatar_name_and_refuse_what_they_cannot_draw
+	# ================
+	def test_worn_loops_follow_the_avatar_name_and_refuse_what_they_cannot_draw(self):
+		code = "ITEM_MALL_AVATAR_M_BLUE_SOULKNIGHT"
+		rows = [
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_a.efp", "Bip01 L Forearm"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_s.efp", "none", scale="SCT_EFFECT_SCALE,1.2"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_eye.efp", "#Bip01 Head", offset="1.1,0.3,1"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_eye.efp", "@Bip01 Head"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_x.efp", "Bip01", phase="ACT_S", attach="AT_ONE_FOLLOW"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_gone.efp", "Bip01 Head"),
+			effect_row("AVATAR_M_BLUE_SOULKNIGHT", "avatar_m_bluesoulknight_t.efp", "Bip01 L Thigh", service="0"),
+			effect_row("AVATAR_M_NOT_IMPORTED", "avatar_m_other.efp", "Bip01 Head"),
+		]
+		present = {"system/avatar_m_bluesoulknight_a.efp", "system/avatar_m_bluesoulknight_s.efp",
+			"system/avatar_m_bluesoulknight_eye.efp", "system/avatar_m_bluesoulknight_x.efp", "system/avatar_m_other.efp"}
+		effects, refused = auras.avatar_effects(rows, [avatar(code, FIRST_ID)], present.__contains__)
+		self.assertEqual(effects, {code: [
+			{"effectPath": "system/avatar_m_bluesoulknight_a.efp", "bone": "Bip01 L Forearm", "root": False, "scale": 1.0},
+			{"effectPath": "system/avatar_m_bluesoulknight_s.efp", "bone": "", "root": True, "scale": 1.2},
+			{"effectPath": "system/avatar_m_bluesoulknight_eye.efp", "bone": "Bip01 Head", "root": False, "scale": 1.0,
+				"offset": [1.1, 0.3, 1.0]},
+		]})
+		self.assertEqual([entry["reason"] for entry in refused], [
+			"bone token @Bip01 Head", "not a worn loop (ACT_S AT_ONE_FOLLOW)",
+			"missing effect system/avatar_m_bluesoulknight_gone.efp",
+		])
+
+	# ================
+	# test_the_later_spellings_of_an_avatar_name_are_found
+	# ================
+	def test_the_later_spellings_of_an_avatar_name_are_found(self):
+		cases = {
+			"ITEM_MALL_AVATAR_M_DARKLKNIGHT": "AVATAR_DARKLKNIGHT",
+			"ITEM_MALL_AVATAR_W_DARKLKNIGHT_HAT": "AVATAR_DARKLKNIGHT_W_HAT",
+			"ITEM_MALL_AVATAR_M_VIKING_HAT": "AVATAR_VIKING_HAT",
+			"ITEM_MALL_AVATAR_M_PIRATECREW_2": "AVATAR_M_PIRATECREW2",
+		}
+		for code, key in cases.items():
+			self.assertIn(key, auras.effect_keys(code))
+		self.assertIn("AVATAR_M_SAYTAN", auras.effect_keys("ITEM_MALL_AVATAR_M_SAYTAN_DRESS", "item\\Avatar\\avatar_m_saytan.bsr"))
+		# The codename's own spelling comes first: BlueSoul keeps its rows.
+		self.assertEqual(auras.effect_keys("ITEM_MALL_AVATAR_M_BLUE_SOULKNIGHT")[0], "AVATAR_M_BLUE_SOULKNIGHT")
+		row = avatar("ITEM_MALL_AVATAR_M_DARKLKNIGHT", FIRST_ID)
+		effects, _ = auras.avatar_effects(
+			[effect_row("AVATAR_DARKLKNIGHT", "avatar_darknight_body.efp", "Bip01 Spine")], [row], lambda path: True,
+		)
+		self.assertEqual(list(effects), ["ITEM_MALL_AVATAR_M_DARKLKNIGHT"])
+
+
 class TextLayoutTests(unittest.TestCase):
 	# ================
 	# test_v1696_row_takes_the_vsro_layout
@@ -69,7 +141,7 @@ class TextLayoutTests(unittest.TestCase):
 		cells = importer.vsro_text_row(row)
 		self.assertEqual(len(cells), importer.VSRO_TEXT_COLUMNS)
 		self.assertEqual(cells[:4], ["1", "SN_X", "ko", ""])
-		self.assertEqual(cells[importer.TEXT_ENGLISH], "Devil")
+		self.assertEqual(cells[characters.TEXT_ENGLISH_COLUMN], "Devil")
 		self.assertNotIn(importer.V1696_ABSENT, cells[3:])
 
 	# ================
@@ -92,7 +164,7 @@ class SwitchTests(unittest.TestCase):
 	# test_explicit_off_is_off
 	# ================
 	def test_explicit_off_is_off(self):
-		for value in ("off", "0", "false", "no", " OFF "):
+		for value in ("off", "0", "false", " OFF "):
 			self.assertFalse(importer.enabled({importer.FLAG: value}), value)
 
 	# ================
@@ -164,14 +236,17 @@ class SelectionTests(unittest.TestCase):
 		self.assertEqual(summary["skipped"][0]["missing"], ["model"])
 
 	# ================
-	# test_unrenderable_rows_are_skipped
+	# test_environment_mapped_hats_are_imported
+	#
+	# The Earth Spirit hats were held out while the item-model builder
+	# refused a material-scoped environment map; characterEnvironment.mjs
+	# now draws that scope, so the hats import like every other avatar.
 	# ================
-	def test_unrenderable_rows_are_skipped(self):
+	def test_environment_mapped_hats_are_imported(self):
 		rows = later_rows() + [avatar("ITEM_MALL_AVATAR_M_EARTHSPIRIT_HAT", FIRST_ID + 9)]
 		added, summary = importer.select_avatars([native_row(10)], rows)
-		self.assertEqual(summary["added"], 4)
-		self.assertEqual(summary["skipped"][0]["code"], "ITEM_MALL_AVATAR_M_EARTHSPIRIT_HAT")
-		self.assertEqual(summary["skipped"][0]["missing"], ["environment-mapped material"])
+		self.assertIn("ITEM_MALL_AVATAR_M_EARTHSPIRIT_HAT", [row[items.CODENAME] for row in added])
+		self.assertEqual(summary["skipped"], [])
 
 	# ================
 	# test_rows_without_name_text_are_skipped
@@ -283,11 +358,12 @@ class MallTests(unittest.TestCase):
 	# ================
 	def test_strip_tabs_removes_only_the_added_tab(self):
 		with tempfile.TemporaryDirectory() as folder:
-			output = Path(folder)
-			path = output / importer.TEXT_ROOT / importer.SHOP_TAB_TABLE
+			native, output = pk2_fixture.native_client(Path(folder) / "native", {}), Path(folder) / "out"
+			path = pk2_fixture.variant_text(output) / importer.SHOP_TAB_TABLE
 			path.parent.mkdir(parents=True)
 			path.write_bytes(utf16([["1", "11", "1982", "MALL_AVATAR_HAT"], ["1", "11", "2379", importer.ATTACH_TAB]]))
-			importer.strip_tabs(output, {importer.ATTACH_TAB})
+			with game_tree.variant_tree(native, output) as variant:
+				importer.strip_tabs(variant, {importer.ATTACH_TAB})
 			text = path.read_bytes().decode("utf-16")
 			self.assertIn("MALL_AVATAR_HAT", text)
 			self.assertNotIn(importer.ATTACH_TAB, text)
@@ -378,8 +454,8 @@ class MallTests(unittest.TestCase):
 	# test_list_all_switch_is_read
 	# ================
 	def test_list_all_switch_is_read(self):
-		self.assertTrue(importer.enabled({}, importer.LIST_ALL_FLAG))
-		self.assertFalse(importer.enabled({importer.LIST_ALL_FLAG: "off"}, importer.LIST_ALL_FLAG))
+		self.assertTrue(importer.list_all_enabled({}))
+		self.assertFalse(importer.list_all_enabled({importer.LIST_ALL_FLAG: "off"}))
 
 	# ================
 	# test_package_identity_clash_is_refused
@@ -394,14 +470,39 @@ class MallTests(unittest.TestCase):
 	# ================
 	def test_strip_removes_only_the_listed_packages(self):
 		with tempfile.TemporaryDirectory() as folder:
-			output = Path(folder)
-			path = output / importer.TEXT_ROOT / "refshopgoods.txt"
+			native, output = pk2_fixture.native_client(Path(folder) / "native", {}), Path(folder) / "out"
+			path = pk2_fixture.variant_text(output) / "refshopgoods.txt"
 			path.parent.mkdir(parents=True)
 			path.write_bytes(utf16([["1", "11", "MALL_AVATAR_HAT", "PACKAGE_KEEP", "0"], ["1", "11", "MALL_AVATAR_HAT", "PACKAGE_DROP", "1"]]))
-			importer.strip_mall(output, {"PACKAGE_DROP"})
+			with game_tree.variant_tree(native, output) as variant:
+				importer.strip_mall(variant, {"PACKAGE_DROP"})
 			text = path.read_bytes().decode("utf-16")
 			self.assertIn("PACKAGE_KEEP", text)
 			self.assertNotIn("PACKAGE_DROP", text)
+
+	# ================
+	# test_strip_text_rows_keeps_multi_line_messages_whole
+	#
+	# A native message keeps bare LFs and blank lines inside one record.
+	# Dropping a previous run's tab label leaves its bytes as they were;
+	# split into lines and joined with CRLF, it came back as stale rows
+	# the asset build refused (#4362).
+	# ================
+	def test_strip_text_rows_keeps_multi_line_messages_whole(self):
+		with tempfile.TemporaryDirectory() as folder:
+			native, output = pk2_fixture.native_client(Path(folder) / "native", {}), Path(folder) / "out"
+			path = pk2_fixture.variant_text(output) / "textuisystem.txt"
+			path.parent.mkdir(parents=True)
+			message = "1\tUIIT_MSG_LONG\tfirst\nsecond\n\nafter a blank\t\t\t\t\t\tEnglish\r\n"
+			label = "1\tUIIT_STT_LABEL\tLabel\t\t\tLabel\r\n"
+			kept = "﻿" + message + "1\tUIIT_TAIL\ttail\r\n"
+			path.write_bytes((kept + label).encode("utf-16-le"))
+			with game_tree.variant_tree(native, output) as variant:
+				variant_tables.strip_records(variant, importer.UI_TABLE, {"UIIT_STT_LABEL"})
+				self.assertEqual(path.read_bytes(), kept.encode("utf-16-le"))
+				# Nothing of the run's left to drop: the table is not rewritten.
+				variant_tables.strip_records(variant, importer.UI_TABLE, {"UIIT_STT_LABEL"})
+			self.assertEqual(path.read_bytes(), kept.encode("utf-16-le"))
 
 
 class BuildTests(unittest.TestCase):
@@ -410,14 +511,13 @@ class BuildTests(unittest.TestCase):
 	# ================
 	def stage(self, root, mall=False):
 		native, output, later = root / "native", root / "variant", root / "later"
-		base = native / importer.TEXT_ROOT
-		base.mkdir(parents=True)
-		(output / importer.TEXT_ROOT).mkdir(parents=True)
+		base = {}
+		(pk2_fixture.variant_text(output)).mkdir(parents=True)
 		later.mkdir()
-		manifest = utf16([["itemdata_5000.txt"]])
-		(base / "itemdata.txt").write_bytes(manifest)
-		(base / "itemdata_5000.txt").write_bytes(utf16([native_row(10)]))
-		(base / "textdataname.txt").write_bytes(utf16([]))
+		manifest = later_fixtures.index("itemdata_5000.txt")
+		base["itemdata.txt"] = manifest
+		base["itemdata_5000.txt"] = utf16([native_row(10)])
+		base["textdataname.txt"] = utf16([])
 		texts = [["1", row[5], "ko", "", "tw", "cn", "de", "ja", "Turkey", "vi"] for row in later_rows()]
 		files = {
 			"itemdata.txt": manifest, "itemdata_5000.txt": utf16(later_rows()),
@@ -426,18 +526,19 @@ class BuildTests(unittest.TestCase):
 		}
 		if mall:
 			for name, _ in importer.MALL_TABLES:
-				(base / name).write_bytes(utf16([]))
+				base[name] = utf16([])
 				files[name] = utf16([])
 		(later / "Media.pk2").write_bytes(archive_bytes(files))
 		(later / "Data.pk2").write_bytes(archive_bytes({}))
 		(later / "Particles.pk2").write_bytes(archive_bytes({}))
+		pk2_fixture.native_client(native, pk2_fixture.text_files(base))
 		return native, output, later
 
 	# ================
 	# manifest_names
 	# ================
 	def manifest_names(self, output):
-		raw = (output / importer.TEXT_ROOT / "itemdata.txt").read_bytes().decode("utf-16")
+		raw = pk2_fixture.read_variant(output.parent / "native", output, pk2_fixture.text_path("itemdata.txt")).decode("utf-16")
 		return [line for line in raw.splitlines() if line.strip()]
 
 	# ================
@@ -461,14 +562,14 @@ class BuildTests(unittest.TestCase):
 				first = importer.add_avatars(later, native, output)
 				self.assertTrue(first["enabled"])
 				self.assertEqual(first["added"], 4)
-				self.assertEqual(self.manifest_names(output), ["itemdata_5000.txt", importer.OUTPUT_SHARD])
+				self.assertEqual(self.manifest_names(output), [later_fixtures.archive_case("itemdata_5000.txt"), importer.OUTPUT_SHARD])
 				second = importer.add_avatars(later, native, output)
 				self.assertEqual(first["idMap"], second["idMap"])
-				self.assertEqual(self.manifest_names(output), ["itemdata_5000.txt", importer.OUTPUT_SHARD])
+				self.assertEqual(self.manifest_names(output), [later_fixtures.archive_case("itemdata_5000.txt"), importer.OUTPUT_SHARD])
 				with patch.dict(os.environ, {importer.FLAG: "off"}):
 					self.assertFalse(importer.add_avatars(later, native, output)["enabled"])
-				self.assertEqual(self.manifest_names(output), ["itemdata_5000.txt"])
-				self.assertFalse((output / importer.TEXT_ROOT / importer.OUTPUT_SHARD).exists())
+				self.assertEqual(self.manifest_names(output), [later_fixtures.archive_case("itemdata_5000.txt")])
+				self.assertFalse((pk2_fixture.variant_text(output) / importer.OUTPUT_SHARD).exists())
 				self.assertFalse((output / importer.REPORT_NAME).exists())
 				self.assertTrue(importer.add_avatars(later, native, output)["enabled"])
 
@@ -487,11 +588,10 @@ class BuildTests(unittest.TestCase):
 			["1", str(5000 + index), row[5], "ko"] + ["0"] * 5 + ["Devil"] + ["0"] * 3 + ["Devil"] * 4
 			for index, row in enumerate(rows)
 		]
-		manifest = utf16([["itemdata_100001.txt"]])
+		manifest = later_fixtures.index("itemdata_100001.txt")
 		files = {
 			"itemdata.txt": manifest, "itemdata_100001.txt": utf16(rows),
-			"textdata_equip&skill.txt": utf16([["textdata_equip&skill_1.txt"]]),
-			"textdata_equip&skill_1.txt": utf16(texts),
+			**later_fixtures.sharded("textdata_equip&skill.txt", {"textdata_equip&skill_1.txt": texts}),
 			"textdata_object.txt": utf16([]),
 		}
 		if mall:
@@ -523,9 +623,9 @@ class BuildTests(unittest.TestCase):
 			self.assertFalse(targets[0] & targets[1])
 			self.assertEqual(
 				self.manifest_names(output),
-				["itemdata_5000.txt", importer.OUTPUT_SHARD, importer.V1696_SOURCE["shard"]],
+				[later_fixtures.archive_case("itemdata_5000.txt"), importer.OUTPUT_SHARD, importer.V1696_SOURCE["shard"]],
 			)
-			names = (output / importer.TEXT_ROOT / "textdataname.txt").read_bytes().decode("utf-16")
+			names = pk2_fixture.read_variant(native, output, pk2_fixture.text_path("textdataname.txt")).decode("utf-16")
 			self.assertIn("Devil", names)
 
 	# ================
@@ -544,13 +644,13 @@ class BuildTests(unittest.TestCase):
 			with closure, check:
 				first = importer.add_avatars(later, native, output)
 				second = importer.add_avatars(v1696, native, output, importer.V1696_SOURCE)
-				goods = (output / importer.TEXT_ROOT / "refshopgoods.txt").read_bytes()
+				goods = pk2_fixture.read_variant(native, output, pk2_fixture.text_path("refshopgoods.txt"))
 				again_first = importer.add_avatars(later, native, output)
 				again_second = importer.add_avatars(v1696, native, output, importer.V1696_SOURCE)
 			self.assertEqual(first["idMap"], again_first["idMap"])
 			self.assertEqual(second["idMap"], again_second["idMap"])
-			self.assertEqual(goods, (output / importer.TEXT_ROOT / "refshopgoods.txt").read_bytes())
-			packages = importer.tables.table_rows((output / importer.TEXT_ROOT / "refpackageitem.txt").read_bytes())
+			self.assertEqual(goods, pk2_fixture.read_variant(native, output, pk2_fixture.text_path("refshopgoods.txt")))
+			packages = importer.tables.table_rows(pk2_fixture.read_variant(native, output, pk2_fixture.text_path("refpackageitem.txt")))
 			identities = [row[2] for row in packages]
 			self.assertEqual(len(identities), len(set(identities)))
 
@@ -563,7 +663,7 @@ class BuildTests(unittest.TestCase):
 			summary = importer.add_avatars(Path(folder) / "nowhere", native, output)
 			self.assertFalse(summary["enabled"])
 			self.assertIn("skipped", summary)
-			self.assertFalse((output / importer.TEXT_ROOT / importer.OUTPUT_SHARD).exists())
+			self.assertFalse((pk2_fixture.variant_text(output) / importer.OUTPUT_SHARD).exists())
 
 	# ================
 	# test_locally_changed_shard_is_not_replaced
@@ -574,7 +674,7 @@ class BuildTests(unittest.TestCase):
 			closure, check = self.patched()
 			with closure, check:
 				importer.add_avatars(later, native, output)
-				shard = output / importer.TEXT_ROOT / importer.OUTPUT_SHARD
+				shard = pk2_fixture.variant_text(output) / importer.OUTPUT_SHARD
 				shard.write_bytes(shard.read_bytes() + b"x\x00")
 				with self.assertRaises(ValueError):
 					importer.add_avatars(later, native, output)
@@ -603,7 +703,7 @@ def zip_bytes(codes=ZIP_CODES):
 	}
 	with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as handle:
 		path = Path(handle.name)
-	avatar_archive.write_archive(path, entries)
+	pin_file.write_archive(path, entries)
 	raw = path.read_bytes()
 	path.unlink()
 	return raw
@@ -618,20 +718,19 @@ class ArchiveTests(unittest.TestCase):
 	# ================
 	def stage(self, root):
 		native, output = root / "native", root / "variant"
-		base = native / importer.TEXT_ROOT
-		base.mkdir(parents=True)
-		(output / importer.TEXT_ROOT).mkdir(parents=True)
-		(base / "itemdata.txt").write_bytes(utf16([["itemdata_5000.txt"]]))
-		(base / "itemdata_5000.txt").write_bytes(utf16([native_row(10)]))
-		(base / "textdataname.txt").write_bytes(utf16([]))
+		base = {}
+		(pk2_fixture.variant_text(output)).mkdir(parents=True)
+		base.update(later_fixtures.sharded("itemdata.txt", {"itemdata_5000.txt": [native_row(10)]}))
+		base["textdataname.txt"] = utf16([])
 		for name, _ in importer.MALL_TABLES:
-			(base / name).write_bytes(utf16([]))
+			base[name] = utf16([])
 		tabs = [
 			["1", "11", "1982", "MALL_AVATAR_HAT", "MALL_AVATAR_GROUP1", "UIIT_STT_SILKMALL_HAT"],
 			["1", "11", "2378", "MALL_AVATAR_DRESS", "MALL_AVATAR_GROUP1", "UIIT_STT_SILKMALL_DRESS"],
 		]
-		(base / importer.SHOP_TAB_TABLE).write_bytes(utf16(tabs))
-		(base / "textuisystem.txt").write_bytes(utf16([["1", "UIIT_STT_SILKMALL", "ko", "", "", "cn", "tw", "ja", "Item Mall", "vi"]]))
+		base[importer.SHOP_TAB_TABLE] = utf16(tabs)
+		base["textuisystem.txt"] = utf16([["1", "UIIT_STT_SILKMALL", "ko", "", "", "cn", "tw", "ja", "Item Mall", "vi"]])
+		pk2_fixture.native_client(native, pk2_fixture.text_files(base))
 		return native, output
 
 	# ================
@@ -663,7 +762,7 @@ class ArchiveTests(unittest.TestCase):
 	# table
 	# ================
 	def table(self, output, name):
-		return importer.tables.table_rows((output / importer.TEXT_ROOT / name).read_bytes())
+		return importer.tables.table_rows(pk2_fixture.read_variant(output.parent / "native", output, pk2_fixture.text_path(name)))
 
 	# ================
 	# test_candidate_takes_any_prefix_only_for_boards
@@ -750,7 +849,7 @@ class ArchiveTests(unittest.TestCase):
 			self.assertEqual(self.table(output, "refshopgoods.txt"), [])
 			self.assertFalse(any(row[3].startswith("MALL_AVATAR_BOARD") for row in self.table(output, importer.SHOP_TAB_TABLE)))
 			self.assertFalse(any(len(row) > 1 and row[1].startswith("UIIT_STT_SILKMALL_AVATAR_BOARD") for row in self.table(output, "textuisystem.txt")))
-			self.assertFalse((output / importer.TEXT_ROOT / source["shard"]).exists())
+			self.assertFalse((pk2_fixture.variant_text(output) / source["shard"]).exists())
 			self.assertFalse((output / source["report"]).exists())
 
 	# ================
@@ -760,11 +859,11 @@ class ArchiveTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as folder:
 			native, output = self.stage(Path(folder))
 			_, source = self.archive(Path(folder))
-			before = {path.name: path.read_bytes() for path in (output / importer.TEXT_ROOT).iterdir()}
+			before = {path.name: path.read_bytes() for path in (pk2_fixture.variant_text(output)).iterdir()}
 			for root in (None, Path(folder) / "nowhere.zip"):
 				summary = importer.add_source(root, native, output, source)
 				self.assertFalse(summary["enabled"])
-			after = {path.name: path.read_bytes() for path in (output / importer.TEXT_ROOT).iterdir()}
+			after = {path.name: path.read_bytes() for path in (pk2_fixture.variant_text(output)).iterdir()}
 			self.assertEqual(before, after)
 			self.assertFalse((output / source["report"]).exists())
 
@@ -777,6 +876,7 @@ class ArchiveTests(unittest.TestCase):
 			path, source = self.archive(Path(folder), sha256="0" * 64)
 			with self.assertRaises(SystemExit):
 				importer.add_source(path, native, output, source)
+
 
 
 if __name__ == "__main__":

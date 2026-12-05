@@ -9,7 +9,9 @@ manifest and the name table byte for byte. A missing or miscast row,
 or a jewel that would reinforce a v1.150 item class, refuses.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+import later_fixtures
 import json
 import os
 import tempfile
@@ -17,11 +19,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import cap110_item_import as shared  # noqa: E402
-import cap110_items as items  # noqa: E402
-import mall_avatar_import as avatars  # noqa: E402
-import nasrun_import as nasrun  # noqa: E402
-import sro_pk2  # noqa: E402
+from cap110 import cap110_item_import as shared
+from cap110 import cap110_items as items
+from avatars import mall_avatar_import as avatars
+from content import nasrun_import as nasrun
+from core import sro_pk2
 
 # The jewel's class parameter in the VSRO client: class 14 in the top byte.
 SPIRIT_CLASS_PARAM = str(nasrun.SPIRIT_CLASS << 24)
@@ -32,8 +34,8 @@ NATIVE_ID = 5000
 # ================
 # utf16
 # ================
-def utf16(rows, newline="\r\n"):
-	return b"\xff\xfe" + "".join("\t".join(row) + newline for row in rows).encode("utf-16-le")
+def utf16(rows):
+	return b"\xff\xfe" + "".join("\t".join(row) + "\r\n" for row in rows).encode("utf-16-le")
 
 
 # ================
@@ -97,14 +99,15 @@ class NasrunImportTest(unittest.TestCase):
 	# A scratch world: a fake VSRO Media.pk2 whose itemdata carries the
 	# fifteen rows plus an event copy (a decoy), the matching name texts,
 	# and an output tree with one native item and a name table whose
-	# rows mix CRLF and LF endings as the shipped one does.
+	# last record holds an LF inside a cell, as 2470 of the shipped
+	# table's do: records end at CRLF (#4608).
 	# ================
 	def fixture(self, base, drop=None, mutate=None):
 		vsro, native, output = base / "vsro", base / "native", base / "output"
-		text_root = output / nasrun.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		vsro.mkdir()
-		native.mkdir()
+		pk2_fixture.native_client(native, {})
 		rows, texts = [], []
 		for offset, (code, kind) in enumerate(nasrun.ROWS):
 			if code == drop:
@@ -116,17 +119,15 @@ class NasrunImportTest(unittest.TestCase):
 			texts += [text_row(row[items.NAME_KEY]), text_row(row[items.DESCRIPTION_KEY])]
 		decoy = item_row("ITEM_EVENT_AVATAR_M_NASRUN", 24413, nasrun.WEARABLE_TYPE)
 		media = {
-			"itemdata.txt": utf16([["itemdata_25000.txt"]]),
-			"itemdata_25000.txt": utf16(rows + [decoy]),
+			**later_fixtures.sharded("itemdata.txt", {"itemdata_25000.txt": rows + [decoy]}),
 			"textdata_object.txt": utf16(texts),
 		}
 		self.media = archive_bytes(media)
 		native_row = ["0"] * items.ITEM_COLUMNS
 		native_row[0], native_row[1], native_row[2] = "1", str(NATIVE_ID), "ITEM_NATIVE_THING"
-		(text_root / "itemdata.txt").write_bytes(utf16([["itemdata_5000.txt"]]))
-		(text_root / "itemdata_5000.txt").write_bytes(utf16([native_row]))
-		names = utf16([["1", "SN_NATIVE_A", "", "", "", "", "", "", "Native A"]]) + utf16(
-			[["1", "SN_NATIVE_B", "", "", "", "", "", "", "Native B"]], newline="\n")[2:]
+		later_fixtures.write_sharded(text_root, "itemdata.txt", {"itemdata_5000.txt": [native_row]})
+		names = utf16([["1", "SN_NATIVE_A", "", "", "", "", "", "", "Native A"],
+			["1", "SN_NATIVE_B", "", "", "", "", "", "", "Native\nB"]])
 		(text_root / nasrun.NAME_TABLE).write_bytes(names)
 		return vsro, native, output, text_root
 
@@ -145,7 +146,7 @@ class NasrunImportTest(unittest.TestCase):
 		def open_archives(stack, root, source):
 			return {"Media": (data, index)}, {"Media": "fixture"}
 
-		def copy_asset_closure(rows, native_root, output_root, archives, worn=True):
+		def copy_asset_closure(rows, variant, archives, worn=True):
 			self.assertFalse(worn)
 			self.copied = [row[items.CODENAME] for row in rows]
 			return []
@@ -179,12 +180,17 @@ class NasrunImportTest(unittest.TestCase):
 			names = (text_root / nasrun.NAME_TABLE).read_bytes().decode("utf-16")
 			self.assertIn("SN_ITEM_MALL_NASRUN_EXTENSION\t", names)
 			self.assertEqual(len(summary["texts"]), 2 * len(nasrun.ROWS))
-			# The Spirits and the gear are staged bound; the jewel keeps its cells.
+			# The Spirits and the gear are staged bound, then the Spirits and
+			# the jewel open CanTrade alone; the jewel keeps its other cells.
 			cells = (nasrun.CAN_TRADE, nasrun.CAN_SELL, nasrun.CAN_BORROW, nasrun.CAN_DROP)
 			for line in shard.splitlines():
 				row = line.split("\t")
-				bound = row[items.TYPE_FIRST:items.TYPE_FOURTH + 1] in nasrun.BOUND_TYPES
-				self.assertEqual([row[c] for c in cells], ["0" if bound else "1"] * 4, row[items.CODENAME])
+				kind = row[items.TYPE_FIRST:items.TYPE_FOURTH + 1]
+				bound = kind in nasrun.BOUND_TYPES
+				expected = ["0" if bound else "1"] * 4
+				if kind == nasrun.WEARABLE_TYPE or row[items.CODENAME] == nasrun.JEWEL_CODE:
+					expected[0] = "1"
+				self.assertEqual([row[c] for c in cells], expected, row[items.CODENAME])
 			marker = json.loads((output / nasrun.MARKER).read_text(encoding="utf-8"))
 			self.assertEqual(marker["items"], summary["items"])
 			# A rebuild keeps the published identities and adds no text twice.
@@ -297,9 +303,9 @@ class NasrunSkillImportTest(unittest.TestCase):
 	# ================
 	def fixture(self, base, drop=None, mutate=None):
 		vsro, native, output = base / "vsro", base / "native", base / "output"
-		text_root = output / nasrun.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
-		(native / nasrun.TEXT_ROOT).mkdir(parents=True)
+		native_files = {}
 		vsro.mkdir()
 		rows, texts = [], set()
 		for offset, code in enumerate(nasrun.SKILL_CODES):
@@ -312,15 +318,17 @@ class NasrunSkillImportTest(unittest.TestCase):
 			texts |= {row[nasrun.SKILL_NAME_KEY], row[nasrun.SKILL_DESCRIPTION_KEY]}
 		decoy = skill_row("SKILL_EVENT_NASRUN_ECCENTRICDEMON_01", 31141)
 		self.media = archive_bytes({
-			"skilldata.txt": utf16([["skilldata_35000.txt"]]),
-			"skilldata_35000.txt": utf16([decoy] + rows),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_35000.txt": [decoy] + rows}),
 			"textdata_equip&skill.txt": utf16([text_row(key) for key in sorted(texts)]),
 		})
 		native_skill = ["0"] * nasrun.SKILL_COLUMNS
 		native_skill[0], native_skill[1], native_skill[3] = "1", str(self.NATIVE_SKILL), "SKILL_NATIVE_THING"
-		(native / nasrun.TEXT_ROOT / "skilldata_5000.txt").write_bytes(utf16([native_skill]))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"], ["skilldata_110000.txt"]]))
+		native_files["skilldata_5000.txt"] = (utf16([native_skill]))
+		(text_root / "skilldata.txt").write_bytes(later_fixtures.index("skilldata_5000.txt", "skilldata_110000.txt"))
+		# The earlier layer's shard the index lists.
+		(text_root / "skilldata_110000.txt").write_bytes(utf16([]))
 		(text_root / nasrun.NAME_TABLE).write_bytes(utf16([["1", "SN_NATIVE_A", "", "", "", "", "", "", "Native A"]]))
+		pk2_fixture.native_client(native, pk2_fixture.text_files(native_files))
 		return vsro, native, output, text_root
 
 	# ================
@@ -334,7 +342,7 @@ class NasrunSkillImportTest(unittest.TestCase):
 		def open_archives(stack, root, source):
 			return {"Media": (data, index)}, {"Media": "fixture"}
 
-		def copy_resource_closure(pending, native_root, output_root, archives):
+		def copy_resource_closure(pending, variant, archives):
 			self.icons = set(pending)
 			return []
 
@@ -364,11 +372,15 @@ class NasrunSkillImportTest(unittest.TestCase):
 			self.assertEqual(staged["SKILL_MALL_NASRUN_ECCENTRICDEMON_01"][nasrun.SKILL_BASIC_LEVEL], "1")
 			self.assertNotIn("	" + str(self.LATER_SKILL) + "	", shard)
 			manifest = [line for line in (text_root / "skilldata.txt").read_bytes().decode("utf-16").splitlines() if line]
-			self.assertEqual(manifest, ["skilldata_5000.txt", "skilldata_110000.txt", nasrun.SKILL_SHARD])
+			self.assertEqual(manifest, [later_fixtures.archive_case("skilldata_5000.txt"), later_fixtures.archive_case("skilldata_110000.txt"), nasrun.SKILL_SHARD])
 			names = (text_root / nasrun.NAME_TABLE).read_bytes().decode("utf-16")
 			self.assertIn("SN_SKILL_MALL_NASRUN_MOBDEFENCEIGNORE	", names)
-			self.assertEqual(len(self.icons), len(nasrun.SKILL_CODES))
-			self.assertTrue(all(archive == "Media" and path.startswith("icon/skill/etc/") for archive, path in self.icons))
+			# The skills' icons, and the worn Spirit's active edge (#4384).
+			edge = ("Media", nasrun.SPIRIT_EDGE_SHEET)
+			self.assertIn(edge, self.icons)
+			skill_icons = self.icons - {edge}
+			self.assertEqual(len(skill_icons), len(nasrun.SKILL_CODES))
+			self.assertTrue(all(archive == "Media" and path.startswith("icon/skill/etc/") for archive, path in skill_icons))
 			again = self.run_import(vsro, native, output)
 			self.assertEqual(again["skills"], summary["skills"])
 			self.assertEqual((text_root / nasrun.NAME_TABLE).read_bytes().decode("utf-16"), names)
@@ -405,3 +417,99 @@ class NasrunSkillImportTest(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+# ================
+# SkillEffectMergeTest
+#
+# The lent skills' effect rows join the tree's skilleffect.txt in their own
+# sections, the transformation keeps its own animation group,
+# and a rerun swaps the previous pass's rows for the new ones (#4407).
+# ================
+class SkillEffectMergeTest(unittest.TestCase):
+	# ================
+	# stage
+	#
+	# A skilleffectset row in the native layout: its stage object in the
+	# directory (17) and name (18) cells.
+	# ================
+	@staticmethod
+	def stage(first, key, step, directory, name):
+		cells = [first, key, step] + ["xxx"] * 25
+		cells[17], cells[18] = directory, name
+		return "\t".join(cells) + "\r\n"
+
+	TREE = (
+		"#section\tskillaniset2\r\n"
+		"1\tnative\tSKILL_NATIVE\t0\tFALSE\t0\tDEFAULT\tnone\r\n"
+		"#section\tskilleffectset\r\n"
+		+ stage.__func__("-", "SKILL_NATIVE", "SHOT", "system\\", "native.efp")
+	)
+	LATER = (
+		"#section\tskillaniset2\r\n"
+		"1\tlent\tSKILL_LENT\t0\tFALSE\t0\tAVATAR_NASRUN1\tANI_READY01\r\n"
+		"1\tother\tSKILL_OTHER\t0\tFALSE\t0\tDEFAULT\tnone\r\n"
+		"#section\tskilleffectset\r\n"
+		+ stage.__func__("lent", "SKILL_LENT", "READY", "system\\", "avatar_nasrun01_skill01_ready01.efp")
+		+ stage.__func__("-", "AVATAR_LENT", "ACT_L", "system\\", "avatar_nasrun01_skill01_body01.efp")
+		+ stage.__func__("-", "SKILL_OTHER", "SHOT", "system\\", "other.efp")
+	)
+
+	# ================
+	# test_rows_join_their_sections
+	# ================
+	def test_rows_join_their_sections(self):
+		keys = {"SKILL_LENT", "AVATAR_LENT"}
+		merged, efps = nasrun.merge_skill_effects(self.TREE, self.LATER, keys, set())
+		lines = merged.split("\r\n")
+		aniset, effectset = lines.index("#section\tskillaniset2"), lines.index("#section\tskilleffectset")
+		self.assertIn("1\tlent\tSKILL_LENT\t0\tFALSE\t0\tAVATAR_NASRUN1\tANI_READY01", lines[aniset:effectset])
+		self.assertIn(self.stage("-", "AVATAR_LENT", "ACT_L", "system\\", "avatar_nasrun01_skill01_body01.efp").rstrip("\r\n"),
+			lines[effectset:])
+		self.assertNotIn("SKILL_OTHER", merged)
+		# The files are the stage cells' directory + name, wherever the row keeps them.
+		self.assertEqual(efps, [("Particles", "system/avatar_nasrun01_skill01_body01.efp"),
+			("Particles", "system/avatar_nasrun01_skill01_ready01.efp")])
+		# A rerun takes the previous rows out before adding them again.
+		again, _ = nasrun.merge_skill_effects(merged, self.LATER, keys, keys)
+		self.assertEqual(again, merged)
+		# Off: the previous rows leave, the native ones stay.
+		off, _ = nasrun.merge_skill_effects(merged, "", set(), keys)
+		self.assertEqual(off, self.TREE)
+
+
+class ItemEffectTest(unittest.TestCase):
+	"""The Spirits' presentation rows of the later itemeffect.txt."""
+
+	CODES = {"ITEM_MALL_AVATAR_M_NASRUN"}
+	TABLE = "\n".join([
+		"//item presentation\t\t\t",
+		"#section\titemcodename\t\t",
+		"//SkillEffect Codename\tSkillEffect Codename\tstate\t",
+		"ITEM_MALL_AVATAR_M_NASRUN\tITEMSKILL_MALL_AVATAR_NASRUN_AWAKE\t2\t",
+		"ITEM_EVENT_AVATAR_M_NASRUN\tITEMSKILL_EVENT_AVATAR_NASRUN_EQUIP\t\t",
+		"ITEM_MALL_AVATAR_M_NASRUN\tITEMSKILL_MALL_AVATAR_NASRUN_EQUIP\t\t",
+		"ITEM_MALL_AVATAR_M_NASRUN\tITEMSKILL_MALL_AVATAR_NASRUN_TIMEOUT\t3\t",
+		"ITEM_MALL_AVATAR_M_NASRUN\tITEMSKILL_MALL_AVATAR_NASRUN_UNEQUIP\t1\t",
+		"#section\titemtypeid\t\t\t\t\t",
+		"//  TID 1\tTID 2\tTID 3\tTID 4\tSkillEffect Codename\tstate",
+	])
+
+	def test_each_spirit_names_its_four_transitions(self):
+		self.assertEqual(nasrun.item_effects(self.TABLE, self.CODES), {
+			"ITEM_MALL_AVATAR_M_NASRUN": {
+				"equip": "ITEMSKILL_MALL_AVATAR_NASRUN_EQUIP",
+				"unequip": "ITEMSKILL_MALL_AVATAR_NASRUN_UNEQUIP",
+				"awake": "ITEMSKILL_MALL_AVATAR_NASRUN_AWAKE",
+				"expire": "ITEMSKILL_MALL_AVATAR_NASRUN_TIMEOUT",
+			},
+		})
+
+	def test_a_partial_repeated_or_unknown_row_refuses(self):
+		partial = self.TABLE.replace("ITEM_MALL_AVATAR_M_NASRUN\tITEMSKILL_MALL_AVATAR_NASRUN_TIMEOUT\t3\t\n", "")
+		with self.assertRaises(ValueError):
+			nasrun.item_effects(partial, self.CODES)
+		with self.assertRaises(ValueError):
+			nasrun.item_effects(self.TABLE.replace("NASRUN_AWAKE\t2", "NASRUN_AWAKE\t9"), self.CODES)
+		with self.assertRaises(ValueError):
+			nasrun.item_effects(self.TABLE.replace("NASRUN_AWAKE\t2", "NASRUN_AWAKE\t1"), self.CODES)

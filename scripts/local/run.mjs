@@ -35,11 +35,17 @@ starts fresh.
 
 Three stops name their own fix instead of dying inside a child (#3081):
 the runner upgrades a local authority left behind by a schema bump
-(copy under .state/backups first, the offline upgrader second, never
+(the offline upgrader keeps its own copy and the run names it, never
 for a schema its own validator refuses); the doctor compares the
 assets the client requires at startup against the published pack
 manifest, not just the directory's existence; and a stdin close before
-ready says it was stdin, not a process that "never became ready".
+ready says it was stdin, not a process that "never became ready". A
+fourth: the world records the game-data bundle it was written with
+(the server stamps its store at boot), and the runner resolves the
+GameWorld's data root from that record - a recorded bundle that is
+gone is refused by name before any child starts, instead of the
+GameWorld dying on a stored row the loaded bundle does not serve
+(#5771).
 
 ===========================================================================
 */
@@ -53,7 +59,13 @@ import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { authorityDirFor, backupStamp, unpublishedStartupAssets, upgradeLocalAuthority } from "./preboot.mjs";
+import {
+	authorityDirFor,
+	backupStamp,
+	recordedGameDataRoot,
+	unpublishedStartupAssets,
+	upgradeLocalAuthority
+} from "./preboot.mjs";
 import { countWorldCharacters, describeWorld, resolveLocalWorldRoot } from "./worldRoot.mjs";
 import { resolveServerGameDataRoot } from "../build/world/paths.mjs";
 import { resolveGeneratedRoot, resolveMainCheckout } from "../lib/generatedRoot.mjs";
@@ -78,7 +90,12 @@ const localEnvPath = path.join( configDir, "local.env" );
 const devAccountPath = path.join( configDir, "dev-account.env" );
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
 
-const vitePort = 5180;
+// The browser client's port when local.env names none (LOCAL_CLIENT_PORT).
+// The Agent's own default origins name this port, so a run on it sets
+// no origin list.
+const DEFAULT_CLIENT_PORT = 5180;
+const MIN_CLIENT_PORT = 1024;
+const MAX_CLIENT_PORT = 65535;
 const readyTimeoutMs = 300_000;
 const readyPollMs = 400;
 const stopTimeoutMs = 30_000;
@@ -152,6 +169,47 @@ localSetting
 */
 function localSetting( settings, key, fallback ) {
 	return settings.local.get( key ) ?? fallback;
+}
+
+/*
+================
+clientPort
+
+The port Vite serves the client on: LOCAL_CLIENT_PORT in local.env,
+else 5180. One run at a time still: the Agent and GameWorld ports and
+the shared world are the same whatever the client port.
+================
+*/
+function clientPort( settings ) {
+	const text = localSetting( settings, "LOCAL_CLIENT_PORT", String( DEFAULT_CLIENT_PORT ) );
+	const port = Number( text );
+	if ( !Number.isInteger( port ) || port < MIN_CLIENT_PORT || port > MAX_CLIENT_PORT ) {
+		throw new Error( `LOCAL_CLIENT_PORT=${text} is not a port from ${MIN_CLIENT_PORT} to ${MAX_CLIENT_PORT}` );
+	}
+	return port;
+}
+
+/*
+================
+agentOriginsEnvironment
+
+The Agent's browser origins for this run, as the environment it gets.
+The client calls the Agent through Vite's /api proxy, which keeps the
+page's Origin, so a client on another port needs that port admitted.
+On the default port the Agent keeps its own defaults (nothing is set);
+on another port it admits that port's two loopback origins. A list the
+settings file or the environment already names always wins.
+================
+*/
+function agentOriginsEnvironment( settings, port ) {
+	const named = settingOrEnvironment( settings, "SRO_AGENT_ALLOWED_ORIGINS", "" );
+	if ( named !== "" ) {
+		return { SRO_AGENT_ALLOWED_ORIGINS: named };
+	}
+	if ( port === DEFAULT_CLIENT_PORT ) {
+		return {};
+	}
+	return { SRO_AGENT_ALLOWED_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}` };
 }
 
 /*
@@ -236,12 +294,24 @@ async function doctor( settings, verbose ) {
 
 	// The resolvers own both trees (AGENTS.md "Worktrees"), overrides included:
 	// the Go server reads SRO_SERVER_GAME_DATA_ROOT, so the doctor must too.
+	// The world's own record steers first (preboot.mjs): the default tree
+	// standing built is no answer when it is not the bundle the world was
+	// written with, so a recorded bundle that is gone is refused by name
+	// here instead of dying inside the GameWorld (#5771).
 	const mainCheckout = resolveMainCheckout( repoRoot );
-	const serverData = resolveServerGameDataRoot( process.env, mainCheckout );
+	const shardID = localSetting( settings, "LOCAL_SHARD_ID", "global-official" );
+	let serverData = null;
+	let serverDataRefusal = null;
+	try {
+		serverData = (await recordedGameDataRoot( settings, shardID )) ??
+			resolveServerGameDataRoot( process.env, mainCheckout );
+	} catch ( error ) {
+		serverDataRefusal = error.message;
+	}
 	check(
-		existsSync( serverData ) && statSync( serverData ).isDirectory(),
-		"server game data is built",
-		"run `pnpm assets build full` then `pnpm task build server-game-data`"
+		serverData !== null && existsSync( serverData ) && statSync( serverData ).isDirectory(),
+		"server game data matches the local world",
+		serverDataRefusal ?? "run `pnpm assets build full` then `pnpm task build server-game-data:local`"
 	);
 	// The client loads published assets only (the pack index), so a loose
 	// tree with a stale manifest is not built enough: compare the startup
@@ -257,7 +327,7 @@ async function doctor( settings, verbose ) {
 			[ "Agent", portOf( agentAddr ) ],
 			[ "GameWorld transport", portOf( shard.transportUrl ) ],
 			[ "GameWorld control", portOf( shard.controlUrl ) ],
-			[ "Vite", vitePort ]
+			[ "Vite", clientPort( settings ) ]
 		];
 		for ( const [label, port] of ports ) {
 			check(
@@ -327,7 +397,7 @@ provisions a fresh one.
 async function resetWorld( settings ) {
 	const shard = readCatalog( settings );
 	const agentAddr = localSetting( settings, "LOCAL_AGENT_ADDR", "127.0.0.1:8787" );
-	for ( const port of [ portOf( agentAddr ), portOf( shard.transportUrl ), vitePort ] ) {
+	for ( const port of [ portOf( agentAddr ), portOf( shard.transportUrl ), clientPort( settings ) ] ) {
 		if ( !await portFree( port ) ) {
 			console.error( `pnpm local --reset: port ${port} is in use; stop the running game first.` );
 			process.exit( 1 );
@@ -385,8 +455,8 @@ async function run( settings ) {
 	mkdirSync( binDir, { recursive: true } );
 	buildBinaries();
 	// Before provisioning and before any child opens the store: an
-	// authority left behind by a schema bump is upgraded in place (its
-	// copy stays under the world's backups), never discovered by the
+	// authority left behind by a schema bump is upgraded in place (the
+	// upgrader keeps its own copy and names it), never discovered by the
 	// GameWorld's exact-version refusal.
 	const authorityDir = authorityDirFor( settings, shard.id );
 	const worldLine = describeWorld( worldRoot, checkoutStateDir, await countWorldCharacters( authorityDir ) );
@@ -394,16 +464,27 @@ async function run( settings ) {
 	try {
 		upgradeLocalAuthority( {
 			dir: authorityDir,
-			tool: path.join( binDir, `sro-authority-upgrade${exeSuffix}` ),
-			backupsDir
+			tool: path.join( binDir, `sro-authority-upgrade${exeSuffix}` )
 		} );
 	} catch ( error ) {
 		console.error( `pnpm local: ${error.message}` );
 		process.exit( 1 );
 	}
 	provision();
+	// The world's own record of the bundle it was written with steers
+	// the GameWorld's data root (preboot.mjs). The doctor already
+	// refused a recorded bundle that is gone, so a refusal here is a
+	// race with another run changing the world in between.
+	let gameDataRoot = null;
+	try {
+		gameDataRoot = await recordedGameDataRoot( settings, shard.id );
+	} catch ( error ) {
+		console.error( `pnpm local: ${error.message}` );
+		process.exit( 1 );
+	}
 	const identity = await prepareIdentity( shard );
 	const agentAddr = localSetting( settings, "LOCAL_AGENT_ADDR", "127.0.0.1:8787" );
+	const vitePort = clientPort( settings );
 
 	const agent = startChild( "agent", path.join( binDir, `sro-agent${exeSuffix}` ), [], {
 		cwd: serverRoot,
@@ -417,7 +498,8 @@ async function run( settings ) {
 			SRO_AGENT_API_ADDR: agentAddr,
 			SRO_NOMAD_IDENTITY_ISSUER: identity.issuer,
 			SRO_NOMAD_JWKS_URL: `${identity.issuer}/jwks.json`,
-			SRO_NOMAD_NAMESPACE: "local"
+			SRO_NOMAD_NAMESPACE: "local",
+			...agentOriginsEnvironment( settings, vitePort )
 		},
 		settings
 	} );
@@ -435,6 +517,10 @@ async function run( settings ) {
 			// The GameWorld would otherwise resolve both under its working
 			// directory, which is this checkout, not the world.
 			SRO_AUTHORITY_STATE_DIR: authorityDir,
+			// The world's recorded bundle, resolved above; unset keeps
+			// the GameWorld's own default (an operator's named root
+			// reaches it through the settings merge, as before).
+			...(gameDataRoot ? { SRO_SERVER_GAME_DATA_ROOT: gameDataRoot } : {}),
 			TRANSPORT_CERT_DIR: settingOrEnvironment(
 				settings,
 				"TRANSPORT_CERT_DIR",
@@ -443,7 +529,7 @@ async function run( settings ) {
 		},
 		settings
 	} );
-	const vite = startVite();
+	const vite = startVite( vitePort );
 
 	const children = [ agent, gameworld, vite ];
 	const state = { stopping: false, consoleStop: false, stopReason: null, failed: null };
@@ -649,10 +735,10 @@ Node with apps/client-next as root (its vite.config owns the port and
 the /api proxy; the flags mirror its dev script). Going through the
 pnpm shim instead would make the child a launcher that can exit ahead
 of the server on Windows and orphan the port holder, so the runner
-starts the process that actually holds port 5180.
+starts the process that actually holds the client port.
 ================
 */
-function startVite() {
+function startVite( vitePort ) {
 	const require = createRequire( path.join( repoRoot, "package.json" ) );
 	const viteBin = path.join( path.dirname( require.resolve( "vite/package.json" ) ), "bin", "vite.js" );
 	const child = spawn(
@@ -893,10 +979,11 @@ function hostPortOf( url ) {
 	return `${parsed.hostname}:${parsed.port}`;
 }
 
-// The stop announcement is importable so its test runs without a
-// stack (the pre-boot checks are preboot.mjs); the runner itself
+// The stop announcement and the client port rules are importable so
+// their tests run without a stack (the pre-boot checks are
+// preboot.mjs); the runner itself
 // starts only when this file is the program.
-export { stopAnnouncement };
+export { agentOriginsEnvironment, clientPort, stopAnnouncement };
 
 if ( process.argv[1] && path.resolve( process.argv[1] ) === fileURLToPath( import.meta.url ) ) {
 	main().catch( error => {

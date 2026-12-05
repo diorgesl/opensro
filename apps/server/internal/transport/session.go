@@ -63,6 +63,10 @@ type Session struct {
 
 	hub *Hub
 
+	// activity counts the current census span's traffic
+	// (session_activity.go); untouched while no census is installed.
+	activity spanActivity
+
 	// account is the admitted account, stored once by admitAccountSession
 	// before the session dispatches; nil for sessions attached without a
 	// HELLO admission (in-process tests).
@@ -97,6 +101,12 @@ type Session struct {
 	pendingReceipts []pendingReceipt
 	pendingFrames   int
 	pendingBytes    int
+	// onceQueued holds the OnceKeys this scene has queued. The client
+	// keeps what they carry until its next bootstrap, and every bootstrap
+	// opens a new scene revision, so the set is cleared with each one
+	// (resetOnceLocked) and released with the session. A resume replays
+	// the ordered stream from the client's position, so it keeps the set.
+	onceQueued      map[uint64]struct{}
 	observedObjects map[uint32]struct{}
 	// publishedSorted is observedObjects in ascending order, rebuilt into a
 	// fresh array on the first PublishedObjects read after any change marks
@@ -124,6 +134,11 @@ type Session struct {
 	writeHold      bool
 	writeHoldAhead int
 	writeHeld      atomic.Bool
+	// writeHoldSince is when the current hold began, and pongDue when
+	// the oldest PING still owed its PONG was read: the two stamps the
+	// transport's wait histograms are measured from (session_write.go).
+	writeHoldSince time.Time
+	pongDue        time.Time
 
 	// The lossy lane: loss-tolerant frames coalesced per (opcode, key) so a
 	// WebSocket client under backlog gets the LATEST position instead of a
@@ -636,6 +651,7 @@ func (s *Session) detachGen(gen int, cause error) {
 		s.expireTimer = time.AfterFunc(grace, func() { s.expireIfDetached() })
 	}
 	s.recordHistoryLocked("detached", cause)
+	s.hub.metrics.closeCauses.note("detached", cause)
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	s.hub.metrics.detaches.Add(1)
@@ -692,6 +708,7 @@ func (s *Session) closeNow(cause error) (bool, error) {
 		cause = *s.closeReason
 	}
 	s.recordHistoryLocked("ended", cause)
+	s.hub.metrics.closeCauses.note("ended", cause)
 	conn := s.conn
 	s.conn = nil
 	s.attached = false
@@ -716,6 +733,7 @@ func (s *Session) closeNow(cause error) (bool, error) {
 	s.lossy = nil
 	s.lossyKeys = nil
 	s.lossyBytes = 0
+	s.onceQueued = nil
 	s.releaseWriteHoldLocked()
 	s.cond.Broadcast()
 	s.mu.Unlock()
@@ -798,6 +816,9 @@ func (s *Session) readLoop(conn Conn, gen int, ctx context.Context) {
 		}
 		s.hub.metrics.framesIn.Add(1)
 		s.hub.metrics.bytesIn.Add(uint64(f.EncodedLen()))
+		if s.hub.Census != nil {
+			s.activity.noteFrame()
+		}
 		s.mu.Lock()
 		current := !s.closed && gen == s.gen
 		if current {
@@ -817,7 +838,9 @@ func (s *Session) readLoop(conn Conn, gen int, ctx context.Context) {
 				if !s.admitFrame(f.Opcode, f.EncodedLen()) {
 					continue
 				}
+				s.notePingRead()
 				_ = s.Send(OpPong, f.Payload)
+				s.answerNow()
 			case OpPong:
 				if len(f.Payload) > MaxPingPayloadBytes {
 					s.hub.closeSession(s, errors.New("transport: PONG payload exceeds limit"))
@@ -884,5 +907,7 @@ func (s *Session) dispatchGeneration(gen int, f Frame) {
 	s.mu.Unlock()
 	if current {
 		s.hub.dispatch(s, f)
+		// The handler has queued its answer, if it has one.
+		s.answerNow()
 	}
 }

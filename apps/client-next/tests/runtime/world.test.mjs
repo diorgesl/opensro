@@ -100,7 +100,7 @@ const fixture = JSON.parse(
 	)
 );
 const bootstrap = {
-	protocolVersion: 2,
+	protocolVersion: 3,
 	nativeResult: 1,
 	refObjSnapshot: fixture.refObjSnapshot,
 	localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 25256, x: 1, y: 2, z: 3, angle: 0 } }
@@ -1748,6 +1748,41 @@ test("retail ordered equipment replacement and clear-by-slot accept zero and abs
 	assert.equal( owner.count(), 0 );
 });
 
+test("a Spirit's equip and unequip visuals play its transitions, and its spawn plays none", () => {
+	const row = peerFixture.scenarios[1], owner = createEntities();
+	// The Devil's Spirit's type word: TID 3/1/14/1.
+	const SPIRIT = 24405, SPIRIT_TYPE = 3 << 2 | 1 << 5 | 14 << 7 | 1 << 11;
+	owner.bootstrap( {
+		...bootstrap,
+		refObjSnapshot: [ { refObjId: row.modelRefObjId, kind: "player" } ],
+		refItemSnapshot: [ ...row.equipment, { refObjId: SPIRIT, typeFlags: SPIRIT_TYPE } ]
+	} );
+	flush( owner );
+	owner.receive( { opcode: 0x30d7, payload: Uint8Array.from( Buffer.from( row.payloadHex, "hex" ) ) } );
+	const spawned = flush( owner );
+	assert.equal( spawned.events.some( e => e.kind === "spirit-effect" ), false );
+	const visual = ( opcode, slot = 0 ) => {
+		const p = new Uint8Array( opcode === 0x3314 ? 10 : 9 ), v = new DataView( p.buffer );
+		v.setUint32( 0, row.gid, true );
+		p[4] = slot;
+		v.setUint32( 5, SPIRIT, true );
+		owner.receive( { opcode, payload: p } );
+		return flush( owner ).events.filter( e => e.kind === "spirit-effect" );
+	};
+	const expected = transition => [ {
+		kind: "spirit-effect",
+		gid: row.gid,
+		item: SPIRIT,
+		typeFlags: SPIRIT_TYPE,
+		transition
+	} ];
+	assert.deepEqual( visual( 0x3314 ), expected( "equip" ) );
+	assert.deepEqual( visual( 0x377c, 4 ), expected( "unequip" ) );
+	// A quick re-equip is its own transition again, never merged or dropped.
+	assert.deepEqual( visual( 0x3314 ), expected( "equip" ) );
+	owner.dispose();
+});
+
 test("jewelry equip notifications leave the visual model unchanged without refusing valid packets", () => {
 	const row = peerFixture.scenarios[1], owner = createEntities();
 	const jewelry = [ 5, 12 ].flatMap( group =>
@@ -2190,11 +2225,90 @@ test("transport loss retains the admitted inventory and entities until explicit 
 	presentation.dispose();
 });
 
+/*
+================
+chatLineBody
+
+A named 0x3667 body: [u8 channel][u16 sender][sender][u16 chars][utf16 text].
+================
+*/
+function chatLineBody( channel, name, text ) {
+	const sender = Buffer.from( name, "utf8" ), message = Buffer.from( text, "utf16le" );
+	const body = Buffer.alloc( 5 + sender.length + message.length );
+	body[0] = channel;
+	body.writeUInt16LE( sender.length, 1 );
+	sender.copy( body, 3 );
+	body.writeUInt16LE( text.length, 3 + sender.length );
+	message.copy( body, 5 + sender.length );
+	return body;
+}
+
+test("a forgetting disconnect keeps the chat for the same character's next entry (#4513)", async t => {
+	const sockets = socketHarness( t ),
+		world = createWorldSession( async () => "ticket", undefined, ignoreIncident ),
+		presentation = createPresentation();
+	const accept = () => {
+		let batch;
+		while ( (batch = world.take()) ) {
+			presentation.apply( batch );
+			world.ack( batch.sequence );
+		}
+	};
+	/*
+================
+begin
+
+One fresh entry of a named character on the shared shard.
+================
+	*/
+	const begin = async ( name, at ) => {
+		world.enter( name, "shard", "http://localhost:9000" );
+		await settle();
+		world.step( at );
+		const socket = sockets.at( -1 );
+		socket.onopen();
+		socket.receive( 2, welcome() );
+		world.step( at + 1 );
+		await settle();
+		world.step( at + 2 );
+		socket.receive( 7, entered( { ...bootstrap, character: { name } } ) );
+		for ( const row of rows ) socket.receive( row.opcode, row.payload );
+		world.step( at + 3 );
+		accept();
+		return socket;
+	};
+	const texts = () => presentation.gameplay()?.chat?.lines.map( line => line.text ) ?? [];
+	let socket = await begin( "fixture", 1 );
+	socket.receive( 0x3667, chatLineBody( 6, "Peer", "selling blades" ) );
+	socket.receive( 0x3667, chatLineBody( 2, "Friend", "are you there?" ) );
+	world.step( 5 );
+	accept();
+	assert.deepEqual( texts(), [ "selling blades", "are you there?" ] );
+	// A sign-in after a lost session (session reset) forgets the world
+	// before the same character enters again; the world retires whole,
+	// but the conversation is the next entry's to judge (#3435).
+	world.disconnect( true );
+	world.step( 6 );
+	accept();
+	assert.equal( presentation.count(), 0, "the forget still retires the world" );
+	socket = await begin( "fixture", 10 );
+	assert.deepEqual(
+		texts(),
+		[ "selling blades", "are you there?" ],
+		"the same character keeps its lines across the forget"
+	);
+	world.disconnect( true );
+	await begin( "Other", 20 );
+	assert.deepEqual( texts(), [], "another character starts from nothing" );
+	world.dispose();
+	presentation.dispose();
+});
+
 test("reference admission holds native packets until verified data, and cancellation retires the fetch", async t => {
 	const sockets = socketHarness( t );
 	let release, signal;
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [],
@@ -2278,7 +2392,7 @@ begin
 test("published static item and monster rows join the login's own rows before the world is admitted", async t => {
 	const sockets = socketHarness( t ), presentation = createPresentation();
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [ { refObjId: 1, typeFlags: 0x6c, icon: "item/etc/hp_potion_01.ddj" } ],
@@ -2354,10 +2468,132 @@ test("published static item and monster rows join the login's own rows before th
 	presentation.dispose();
 });
 
+test("a digest-held re-entry keeps the published skills and item kinds", async t => {
+	const sockets = socketHarness( t ), presentation = createPresentation();
+	const data = JSON.stringify( {
+			referencesVersion: 4,
+			skillLifecycleVersion: 1,
+			refSkillSnapshot: [ {
+				id: 7,
+				group: 1,
+				level: 1,
+				token: true,
+				status: true,
+				effectRider: true,
+				effectDurationMs: 5000
+			} ],
+			refItemSnapshot: [ { refObjId: 1, typeFlags: 0x6c, icon: "item/etc/hp_potion_01.ddj" } ],
+			refObjSnapshot: []
+		} ),
+		bytes = new TextEncoder().encode( data ),
+		digest = Buffer.from( await crypto.subtle.digest( "SHA-256", bytes ) ).toString( "hex" );
+	let fetches = 0;
+	t.mock.method( globalThis, "fetch", async () => {
+		fetches++;
+		return new Response( data );
+	} );
+	const http = createSessionHttp();
+	let referenceCompletion = Promise.resolve();
+	const world = createWorldSession( async () => "ticket", ( ...args ) => {
+		const request = http.references( ...args );
+		referenceCompletion = request.then( () => {}, () => {} );
+		return request;
+	}, ignoreIncident );
+	// A buffed character holding a published item: both need the
+	// published tables on every entry answer.
+	const entry = {
+		...bootstrap,
+		sessionConstants: "c0ffee",
+		inventorySlotCount: 45,
+		equipmentSlotCount: 13,
+		equipItems: [ { slot: 13, refObjId: 1, body: [ 1, 0, 0, 0, 3, 0 ] } ],
+		localPlayerEntry: {
+			...bootstrap.localPlayerEntry,
+			spawnSkills: [ { id: 7, token: 99, remaining: 4000, status: 1 } ]
+		}
+	};
+	/*
+================
+answer
+================
+	*/
+	function answer( value ) {
+		const blob = Buffer.from(
+				JSON.stringify( {
+					v: 2,
+					bootstrap: value,
+					references: { path: `/transport/references/${digest}.json`, sha256: digest, bytes: bytes.length }
+				} )
+			),
+			p = Buffer.alloc( 9 + blob.length );
+		p[0] = 1;
+		p.writeUInt32LE( blob.length, 5 );
+		blob.copy( p, 9 );
+		return p;
+	}
+	/*
+================
+admit
+================
+	*/
+	async function admit( socket, value, from ) {
+		socket.receive( 7, answer( value ) );
+		for ( const row of rows ) socket.receive( row.opcode, row.payload );
+		await referenceCompletion;
+		const deadline = Date.now() + WORLD_ADMISSION_BUDGET_MS;
+		for (
+			let tick = from;
+			world.status().phase !== "world" && !world.status().error && Date.now() < deadline;
+			tick = Math.min( tick + 1, from + 50 )
+		) {
+			await settle();
+			world.step( tick );
+			let batch;
+			while ( (batch = world.take()) ) {
+				presentation.apply( batch );
+				world.ack( batch.sequence );
+			}
+		}
+	}
+	world.enter( "fixture", "shard", "http://localhost:9000" );
+	await settle();
+	world.step( 1 );
+	const first = sockets.at( -1 );
+	first.onopen();
+	first.receive( 2, welcome() );
+	world.step( 2 );
+	await settle();
+	world.step( 3 );
+	await admit( first, entry, 4 );
+	assert.equal( world.status().phase, "world" );
+	assert.equal( fetches, 1 );
+	world.ready();
+	world.disconnect();
+	world.reconnect();
+	await settle();
+	world.step( 100 );
+	const second = sockets.at( -1 );
+	assert.notEqual( second, first );
+	second.onopen();
+	second.receive( 2, welcome( true ) );
+	world.step( 101 );
+	await settle();
+	world.step( 102 );
+	// The re-entry stated the digest, so the server nulls the constant
+	// snapshot; the answer still names the buff and the item.
+	await admit( second, { ...entry, refObjSnapshot: null }, 103 );
+	assert.equal( world.status().error ?? null, null );
+	assert.equal( world.status().phase, "world" );
+	assert.equal( fetches, 1, "a held answer loads no references" );
+	assert.deepEqual( presentation.gameplay()?.inventory.map( item => item.refObjId ), [ 1 ] );
+	world.dispose();
+	presentation.dispose();
+});
+
 test("an edge-routed transport base carries its route to the socket and the reference fetch", async t => {
 	const sockets = socketHarness( t ), requested = [];
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [],
@@ -2412,7 +2648,7 @@ test("an advertised transport base that already names the socket is used as-is",
 test("an advertised socket-form base fetches references beside the socket, not under it", async t => {
 	const sockets = socketHarness( t ), requested = [];
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [],
@@ -2920,7 +3156,7 @@ than thirty seconds end to end; only thirty seconds without a chunk fail.
 test("reference byte progress extends the thirty-second window past a slow body", async t => {
 	const sockets = socketHarness( t );
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [],
@@ -3002,7 +3238,7 @@ test("reference byte progress extends the thirty-second window past a slow body"
 test("a stalled reference body times out after thirty seconds of silence", async t => {
 	const sockets = socketHarness( t );
 	const data = JSON.stringify( {
-			referencesVersion: 3,
+			referencesVersion: 4,
 			skillLifecycleVersion: 1,
 			refSkillSnapshot: [],
 			refItemSnapshot: [],

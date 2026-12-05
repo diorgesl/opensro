@@ -72,7 +72,7 @@ func (w *betaWiringWallet) MallBalance(*domain.Character) (domain.MallBalance, e
 CreditBetaSilk
 ================
 */
-func (w *betaWiringWallet) CreditBetaSilk(_ string, amount, cap uint32) (domain.MallBalance, bool, error) {
+func (w *betaWiringWallet) CreditBetaSilk(_ string, amount, cap uint32, _ int64) (domain.MallBalance, bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.silk >= cap {
@@ -85,16 +85,34 @@ func (w *betaWiringWallet) CreditBetaSilk(_ string, amount, cap uint32) (domain.
 
 /*
 ================
+BetaSilkProgress
+================
+*/
+func (w *betaWiringWallet) BetaSilkProgress(string) (int64, error) {
+	return 0, nil
+}
+
+/*
+================
+SaveBetaSilkProgress
+================
+*/
+func (w *betaWiringWallet) SaveBetaSilkProgress(string, int64) error {
+	return nil
+}
+
+/*
+================
 PurchaseMall
 ================
 */
-func (w *betaWiringWallet) PurchaseMall(c *domain.Character, cost domain.MallBalance, grant func([]domain.InventoryRow) ([]domain.InventoryRow, error)) (domain.MallBalance, error) {
+func (w *betaWiringWallet) PurchaseMall(c *domain.Character, cost domain.MallBalance, grant func(rows []domain.InventoryRow, earnedOnly bool) ([]domain.InventoryRow, error)) (domain.MallBalance, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if cost.Silk > w.silk {
 		return domain.MallBalance{}, domain.MallInsufficientCurrency{}
 	}
-	rows, err := grant(c.MissionInventory)
+	rows, err := grant(c.MissionInventory, false)
 	if err != nil {
 		return domain.MallBalance{}, err
 	}
@@ -285,7 +303,7 @@ func TestBetaSilkWiringPublicationBarrier(t *testing.T) {
 				var balance domain.MallBalance
 				var err error
 				if purchase {
-					balance, err = game.betaSilk.PurchaseMall(character, domain.MallBalance{Silk: 30}, func(rows []domain.InventoryRow) ([]domain.InventoryRow, error) { return rows, nil })
+					balance, err = game.betaSilk.PurchaseMall(character, domain.MallBalance{Silk: 30}, func(rows []domain.InventoryRow, _ bool) ([]domain.InventoryRow, error) { return rows, nil })
 				} else {
 					balance, err = game.betaSilk.MallBalance(character)
 				}

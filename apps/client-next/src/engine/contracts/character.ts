@@ -42,6 +42,44 @@ export interface CharacterChannel {
 }
 /*
 ================
+CharacterGpuLayer
+
+One live layer of a GPU-sampled pose: its clip, local time, weight and
+whether it is an event layer (event layers commit before timed ones).
+================
+*/
+export interface CharacterGpuLayer {
+	readonly clip: CharacterClip;
+	readonly time: number;
+	readonly weight: number;
+	readonly event: boolean;
+}
+
+/*
+================
+CharacterGpuSample
+
+One pose as the GPU skeleton pass samples it (CharacterPose.gpuSample): its
+live layers, event layers first, each lane in the CPU mixer's order. Per
+node and path the pass mixes the layers of one lane that animate it by
+weight, then commits each lane into the headroom the earlier left, from
+the rest pose: the CPU mixer's result (animation-pose.ts sampleLayers).
+================
+*/
+export interface CharacterGpuSample {
+	readonly layers: readonly CharacterGpuLayer[];
+	// Body volume index (0 to 4, 2 the default) and sex: the radial scale of
+	// each bone's global matrix (body-shape.ts bodyBoneScale).
+	readonly volume: number;
+	readonly female: boolean;
+	// The node a bone rotator turns (-1 for none) and its quaternion, applied
+	// after the sampled local rotation.
+	readonly rotatedNode: number;
+	readonly rotation: ArrayLike<number>;
+}
+
+/*
+================
 CharacterClip
 
 A named set of channels sharing the authored clip duration.
@@ -171,11 +209,13 @@ export interface CharacterPointLight {
 	readonly ambient: readonly [number, number, number];
 	readonly diffuse: readonly [number, number, number];
 	/** The falloff's linear term: the diffuse contribution is divided by
-	 * (attenuationConstant + attenuation * distance). Effect lights leave
-	 * the constant at 0, the authored 1 / (k * d) glow; dungeon block
-	 * lights carry their authored constant term (DunBlockLightEntry). */
+	 * (attenuationConstant + attenuation * distance + attenuationQuadratic *
+	 * distance^2). Effect lights leave the constant and the quadratic term
+	 * at 0, the authored 1 / (k * d) glow; dungeon block lights carry their
+	 * authored constant and quadratic terms (DunBlockLightEntry). */
 	readonly attenuation: number;
 	readonly attenuationConstant?: number;
+	readonly attenuationQuadratic?: number;
 	readonly range: number;
 }
 /*
@@ -281,6 +321,26 @@ export interface CharacterActor {
 }
 /*
 ================
+ActorClock, ActorClocks
+
+The clocks of a published actor: what changes on a frame its other fields
+hold. A producer that republishes the same frozen actor hands its clocks in
+an ActorClocks entry beside it, keyed by that actor object; an actor with
+no entry carries its own (foundation/animation/actor-clock.ts actorClock).
+
+An entry's base is the producer's promise that the actor equals that
+earlier frozen actor in every field but its clocks and its pose: a steady
+walker is published as its kept actor moved, and the renderer copies only
+the clocks and the pose. A copy that changes any other field never keeps
+the base (actor-clock.ts ownClock).
+================
+*/
+export type ActorClock = Pick<CharacterActor, "time" | "layers" | "modelAnimation"> & {
+	readonly base?: CharacterActor;
+};
+export type ActorClocks = ReadonlyMap<CharacterActor, ActorClock>;
+/*
+================
 CharacterAttachment
 
 Equipment assembly references and the slots or branches they replace.
@@ -295,4 +355,8 @@ export interface CharacterAttachment {
 	readonly model: string;
 	readonly parts: readonly string[];
 	readonly covers: readonly number[];
+	// The body primitives (by material name) that draw this attachment's
+	// first image instead of their own: the fortress banner's crest
+	// (fortress-flags.ts, client 4B89F0 -> A962A0 texture override).
+	readonly skins?: readonly string[];
 }

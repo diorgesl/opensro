@@ -24,6 +24,8 @@ foundation/gameplay/arena-chest.ts.
 // 0x3xxx: one-way notices (mostly server pushes; 0x3012 rides client to server)
 export const GAME_READY_OPCODE = 0x3012;
 export const EVENT_NOTICE_OPCODE = 0x3058;
+export const GOD_TRIGGER_NOTICE_OPCODE = 0x300c;
+export const EVENT_ZONE_STATE_OPCODE = 0x351e;
 export const FLAG_WAR_EVENT_OPCODE = 0x30a9;
 export const POINTS_UPDATE_OPCODE = 0x30b3;
 export const GACHA_WIN_ANNOUNCE_OPCODE = 0x30c0;
@@ -65,6 +67,7 @@ export const COS_INFO_UPDATE_OPCODE = 0x3508;
 export const JOB_DRESS_CANCEL_OPCODE = 0x3514;
 export const PICKUP_ANIM_OPCODE = 0x35c7;
 export const PARTY_INFO_OPCODE = 0x35d6;
+export const PEER_GUILD_APPEARANCE_OPCODE = 0x365f;
 export const CHAT_BROADCAST_OPCODE = 0x3667;
 export const RESET_REGION_OPCODE = 0x366a;
 export const COS_STATE_REFRESH_OPCODE = 0x3691;
@@ -77,6 +80,8 @@ export const RESET_CLIENT_ACK_OPCODE = 0x36dd;
 export const GM_RESTRICTION_NOTICE_OPCODE = 0x36ea;
 export const MOVEMENT_SPEED_OPCODE = 0x376f;
 export const UNEQUIP_VISUAL_OPCODE = 0x377c;
+export const PEER_FORTRESS_ROLE_OPCODE = 0x37d4;
+export const PEER_GUILD_CLEARED_OPCODE = 0x37e6;
 export const FORTRESS_WAR_STATE_OPCODE = 0x3887;
 export const TC_STATUS_OPCODE = 0x3ac5;
 export const GUILD_UPDATE_PUSH_OPCODE = 0x3b29;
@@ -116,17 +121,26 @@ export const COS_RIDE_REQUEST_OPCODE = 0x74b5;
 export const TC_KICK_REQUEST_OPCODE = 0x74d4;
 export const QUICK_SLOT_BINDING_OPCODE = 0x7541;
 export const COS_CANCEL_REQUEST_OPCODE = 0x756c;
+// The stable keeper buys the active transport back (6FF980 / 7782E0).
+export const COS_SELL_REQUEST_OPCODE = 0x71dc;
 export const ITEM_USE_REQUEST_OPCODE = 0x75bd;
 export const COS_TERMINATE_REQUEST_OPCODE = 0x7618;
 export const WHISPER_BLOCK_REQUEST_OPCODE = 0x766f;
 export const VISUAL_FLAGS_REQUEST_OPCODE = 0x7683;
 export const COS_COMMAND_REQUEST_OPCODE = 0x769e;
+export const TC_INVITE_REQUEST_OPCODE = 0x76b1;
 export const GUILD_WAR_DECLARE_OPCODE = 0x771b;
 export const FLAG_WAR_REGISTER_REQUEST_OPCODE = 0x7753;
 export const QUEST_GATHER_CANCEL_OPCODE = 0x775d;
 export const TC_LEAVE_REQUEST_OPCODE = 0x7785;
 export const TC_DISBAND_REQUEST_OPCODE = 0x77c5;
 export const BUYBACK_REQUEST_OPCODE = 0x77e7;
+// Port-only, not native (SRO_V1696_SOCIAL): the v1.696 party match member
+// card (v1.696 0x706F / 0xB06F on the port's free numbers, party-matching.ts).
+// Only a shard with the switch answers; the reply rides the current protocol
+// unbumped, and a tab that predates it never asks.
+export const PARTY_MATCH_MEMBERS_REQUEST_OPCODE = 0x7fd7;
+export const PARTY_MATCH_MEMBERS_REPLY_OPCODE = 0x3fd7;
 
 // 0xBxxx: server answers to those requests
 export const TC_BUFF_LIST_OPCODE = 0xb00c;
@@ -134,6 +148,7 @@ export const STALL_CREATE_RESULT_OPCODE = 0xb049;
 export const GACHA_RESULT_OPCODE = 0xb053;
 export const COS_BEHAVIOR_RESULT_OPCODE = 0xb05b;
 export const ITEM_MOVE_RESPONSE_OPCODE = 0xb06d;
+export const MENTOR_MODIFY_ACK_OPCODE = 0xb13e;
 export const MASTERY_LEVEL_UP_RESPONSE_OPCODE = 0xb165;
 export const COMPOUND_RESULT_OPCODE = 0xb16f;
 export const STALL_EDIT_RESULT_OPCODE = 0xb1a8;
@@ -150,6 +165,10 @@ export const SKILL_LEARN_RESPONSE_OPCODE = 0xb2cb;
 export const ACTION_STATE_OPCODE = 0xb2cd;
 export const OBJECT_STEER_OPCODE = 0xb2cf;
 export const TC_HONOR_RANK_ANSWER_OPCODE = 0xb2d0;
+// Port-only, not native (SRO_ACTIVITY_HONOR): sent before each 0xB2D0 while the
+// Activity Honor runs, so the ranking heads its count column as honor
+// points. A tab that predates it drops the frame and keeps the native head.
+export const TC_HONOR_POINTS_COLUMN_OPCODE = 0x3fd5;
 export const RETURN_CANCEL_RESULT_OPCODE = 0xb2dd;
 export const TC_OPEN_ANSWER_OPCODE = 0xb2ec;
 export const OBJECT_SOURCE_CORRECTION_OPCODE = 0xb2f5;
@@ -166,7 +185,9 @@ export const COS_RIDE_STATE_OPCODE = 0xb4b5;
 export const PARTY_DELETE_ACK_OPCODE = 0xb535;
 export const DISSOLVE_RESULT_OPCODE = 0xb549;
 export const ALLOC_INT_RESPONSE_OPCODE = 0xb552;
+export const MENTOR_REGISTER_ACK_OPCODE = 0xb55d;
 export const COS_CANCEL_RESPONSE_OPCODE = 0xb56c;
+export const COS_SELL_RESPONSE_OPCODE = 0xb1dc;
 export const MENTOR_JOIN_ACK_OPCODE = 0xb592;
 export const GM_COMMAND_ACK_OPCODE = 0xb5b6;
 export const ITEM_USE_RESPONSE_OPCODE = 0xb5bd;
@@ -182,6 +203,7 @@ export const STALL_LEAVE_RESULT_OPCODE = 0xb6e7;
 export const STALL_NETWORK_RESULT_OPCODE = 0xb6f9;
 export const PARTY_REGISTER_ACK_OPCODE = 0xb6ff;
 export const MENTOR_LISTING_PAGE_OPCODE = 0xb701;
+export const MENTOR_DELETE_ACK_OPCODE = 0xb70b;
 export const MOVEMENT_ACK_OPCODE = 0xb738;
 export const QUEST_GATHER_CANCEL_REPLY_OPCODE = 0xb75d;
 export const TC_DISBAND_ANSWER_OPCODE = 0xb7c5;

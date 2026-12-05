@@ -168,6 +168,53 @@ func TestAttackPetSummonPublishesEffectiveMax(t *testing.T) {
 
 /*
 ================
+TestFellowSummonPublishesNoTrainingState
+
+A Fellow kind (COS_PET2_*) has no design tree (companion.PetKind is
+""), so its summon must not publish a training state: the state is the
+client's Skills-tab entitlement, and a point it cannot spend over an
+empty grid is the #5175 symptom.
+================
+*/
+func TestFellowSummonPublishesNoTrainingState(t *testing.T) {
+	c := testCharacter()
+	level := int64(5)
+	c.Level = &level
+	source := testCosSource(testItems())
+	scroll := &enterworld.ItemRef{
+		Codename: "SUMMON_FELLOW_BEAR", RefObjID: 900, TypeIDs: [4]int64{3, 2, 1, 1}, Country: 3,
+		AssociatedCharacterCodename: "COS_PET2_PRO_BEAR_A_001",
+		NativeFields:                enterworld.NewNativeFields(map[string]float64{"canUse": 1, "itemParam1_29c": 60}),
+	}
+	source.staticItemSource[scroll.Codename] = scroll
+	source.characters["COS_PET2_PRO_BEAR_A_001"] = &enterworld.CharacterRef{
+		Codename: "COS_PET2_PRO_BEAR_A_001", RefObjID: 950, TidWord: petWolfTid,
+		Level: 1, MaxHP: 1000, MaxMP: 50, WalkSpeed: 20, RunSpeed: 60, Scale: 100,
+	}
+	c.MissionInventory = []enterworld.InventoryRow{{
+		Slot: 23, RefObjID: scroll.RefObjID, Codename: scroll.Codename,
+		TypeFlags: scroll.TypeFlags(), StackCount: 1,
+	}}
+	rt, _ := newTestRuntime(c, source)
+	rt.AttackPetExpansion = true
+	result := rt.HandleItemUse(testDivision, c, wire.NewWriter(3).U8(23).U16(scroll.TypeFlags()).Payload())
+	if len(result.Frames) == 0 || result.Frames[0].Payload[0] != 1 {
+		t.Fatalf("fellow summon refused: %+v", result)
+	}
+	pet := c.MissionInventory[0].Summon
+	if pet == nil || !pet.Summoned {
+		t.Fatalf("summoned fellow %+v", pet)
+	}
+	if _, found := petStatePush(result.Frames); found {
+		t.Fatalf("fellow summon published a training state (points with no rows): %+v", result.Frames)
+	}
+	if frames := rt.petTrainingStateFrames(pet, rt.Now().UnixMilli()); len(frames) != 0 {
+		t.Fatalf("builder emitted %d frame(s) for a design-less kind", len(frames))
+	}
+}
+
+/*
+================
 TestRestoredAttackPetPublishesEffectiveMax
 
 Binding a session for a restored, summoned attack pet queues the
@@ -407,5 +454,34 @@ func TestWearPetGearSwapClampsHP(t *testing.T) {
 	}
 	if !clamped {
 		t.Fatal("swap published no HP refresh at the clamped value")
+	}
+}
+
+/*
+================
+TestFullD10GearKeepsTheLastHPPoint
+
+A full degree-10 set authors 1000/3 % per piece, so the pieces sum to
+999.999...% rather than 1000%. The geared max is rounded, so the wolf's
+bare 1000 HP becomes exactly 11000; truncation lost the last point.
+================
+*/
+func TestFullD10GearKeepsTheLastHPPoint(t *testing.T) {
+	rt, _, pet := petMaxRuntime(t, true)
+	// Degree 10 is worn from its own minimum pet level.
+	pet.Level = companion.D.Gear[9].MinPetLevel
+	pet.Training.Gear = [3]domain.PetGear{}
+	for i, gear := range companion.D.Gear[9].Items {
+		pet.Training.Gear[i] = domain.PetGear{RefObjID: gear.ID}
+	}
+	if sum := companion.ModifiersFor(pet).GearStats.MaxHPPercent; sum >= 1000 || sum < 999.99 {
+		t.Fatalf("full D10 maximum-HP bonus = %v, want just under 1000%% (the authored thirds)", sum)
+	}
+	ref, ok := rt.cosReference(pet)
+	if !ok {
+		t.Fatal("wolf reference did not resolve")
+	}
+	if ref.MaxHP != 11000 {
+		t.Fatalf("full D10 geared max = %d, want 11000", ref.MaxHP)
 	}
 }

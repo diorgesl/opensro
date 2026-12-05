@@ -286,11 +286,13 @@ func (rt *Runtime) NormalizeEntryRecords(c *enterworld.Character) error {
 		}
 		// Native gather and change-item counts are never stored: the server's
 		// gather and change-item missions count the held items each time they
-		// judge or publish.
+		// judge or publish. The Collection Book theme count is derived the
+		// same way, so a theme finished before the quest was taken (or before
+		// the character logged out) stands complete here (claim 3.4).
 		// A saved count that lags the saved bag (a restart between the two
 		// writes, a catalog change) is re-derived here, as an inventory
 		// change would; once the drop cap is held nothing else would.
-		if collectsItems(def) && !(def.TimeLimitMinutes > 0 && c.ActiveQuests[i].RemainingMinutes == 0) {
+		if refreshesOnItemChange(def) && !(def.TimeLimitSeconds > 0 && timedSecondsLeft(c.ActiveQuests[i]) == 0) {
 			c.ActiveQuests[i], _ = refreshMissions(c, def, c.ActiveQuests[i], "", 0)
 		}
 	}
@@ -345,6 +347,19 @@ func collectsItems(def *Definition) bool {
 
 /*
 ================
+refreshesOnItemChange
+
+Whether an item transaction can move this quest's objective: a collect or
+delivery (the held items) or a Collection Book theme (the talismans
+registered, which a talisman use changes and no bag change does).
+================
+*/
+func refreshesOnItemChange(def *Definition) bool {
+	return def.Objective == ObjectiveCollectionTheme || collectsItems(def)
+}
+
+/*
+================
 collectionConsumption
 
 What the turn-in takes: each collect mission's count, or the delivery
@@ -367,6 +382,63 @@ func collectionConsumption(def *Definition) []inventory.ItemAmount {
 		}
 	}
 	return out
+}
+
+/*
+================
+completionConsumption
+
+What one completion takes of the paid items. The pay removes a
+counting gathering's item stack after stack until none is held, and
+a delivery's handed-back items likewise, so a surplus over the
+goal's count leaves with the quest instead of counting toward a
+repeatable quest's next run. A collect mission with no drop rule
+hands in a received item at its authored count only - the Roc
+prize quests take 7, 10 and 15 tokens apiece of the many held, and
+the surplus funds the next run. The resuscitation exchange also
+keeps its multiplied count: it pays per complete group, so a
+partial group - and any group past its potion cap - stays held.
+Parallel missions gathering one item merge into its one held total.
+================
+*/
+func completionConsumption(c *enterworld.Character, def *Definition, count uint32) []inventory.ItemAmount {
+	consume := collectionConsumption(def)
+	for index := range consume {
+		consume[index].Count *= count
+	}
+	if def.Codename == resuscitationQuest {
+		return consume
+	}
+	takesAll := make(map[string]bool, len(consume))
+	if def.Objective == ObjectiveDelivery {
+		for _, item := range consume {
+			takesAll[item.Codename] = true
+		}
+	}
+	for i := 0; i < missionCount(def); i++ {
+		m := missionDefinition(def, i)
+		if m.Objective == ObjectiveCollect && !missionOptional(def, i) && m.MonsterDrop != nil {
+			takesAll[m.CollectItemCodename] = true
+		}
+	}
+	merged := make([]inventory.ItemAmount, 0, len(consume))
+	slots := make(map[string]int, len(consume))
+	for _, item := range consume {
+		if takesAll[item.Codename] {
+			item.Count = max(item.Count, captureItemCount(c, item.Codename))
+		}
+		if at, ok := slots[item.Codename]; ok {
+			if takesAll[item.Codename] {
+				merged[at].Count = max(merged[at].Count, item.Count)
+				continue
+			}
+			merged[at].Count += item.Count
+			continue
+		}
+		slots[item.Codename] = len(merged)
+		merged = append(merged, item)
+	}
+	return merged
 }
 
 /*
@@ -426,6 +498,9 @@ func refreshMissions(c *enterworld.Character, def *Definition, record enterworld
 		progress := recordProgress(old)
 		if m.Objective == ObjectiveCollect {
 			progress = heldCollectCount(c, m)
+		}
+		if m.Objective == ObjectiveCollectionTheme {
+			progress = collectionThemeRegistered(c, m)
 		}
 		if m.Objective == ObjectiveKill && killed != "" && killTargetMatches(m, killed, rarity) && progress < m.KillCount {
 			progress++

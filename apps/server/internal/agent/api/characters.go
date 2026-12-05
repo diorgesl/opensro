@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"opensro.online/server/internal/data/store"
@@ -151,9 +152,19 @@ func (api *API) handleCharacterList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
-	writeCharacterRosterResponse(w, map[string]interface{}{
+	// The shard's port-only suit-look rules ride the roster so the
+	// character-select dock applies them exactly as the world does
+	// (#4128); absent is native, as the world entry publishes them.
+	body := map[string]interface{}{
 		"action": 2, "nativeResult": 1, "characters": rows,
-	})
+	}
+	if api.jobSuitHidesArmor {
+		body["jobSuitHidesArmor"] = true
+	}
+	if api.moonlitThiefSuit {
+		body["moonlitThiefSuit"] = true
+	}
+	writeCharacterRosterResponse(w, body)
 }
 
 /*
@@ -584,7 +595,7 @@ func (api *API) handleEnterWorldToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "code": "BAD_REQUEST"})
 		return
 	}
-	if !admitTicket(w, api.enterWorldTickets, requestAccountID(r)) {
+	if !api.admitTicket(w, TicketEnterWorld, requestAccountID(r)) {
 		return
 	}
 	// Lazy reap first, like every character read on this surface: a
@@ -621,6 +632,7 @@ func (api *API) handleEnterWorldToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.recordIssuedTicket(requestAccountID(r), token, expiresAt)
+	api.noteTicket(requestAccountID(r), TicketEnterWorld, true)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":            true,
 		"token":         token,
@@ -685,6 +697,14 @@ func (api *API) createdCharacterJSON(c *domain.Character) map[string]interface{}
 	if c.SkillPoints != nil {
 		out["skillPoints"] = *c.SkillPoints
 	}
+	// The later client's lobby panel shows the unspent stat points (ST) and
+	// the town the character stands in; v1.150 leaves both unread.
+	if c.StatPoints != nil {
+		out["statPoints"] = *c.StatPoints
+	}
+	if c.World != nil && c.World.Spawn != nil && c.World.Spawn.RegionID != nil {
+		out["regionId"] = *c.World.Spawn.RegionID
+	}
 	if c.CurrentHP != nil {
 		out["currentHp"] = *c.CurrentHP
 	}
@@ -699,6 +719,12 @@ func (api *API) createdCharacterJSON(c *domain.Character) map[string]interface{}
 	out["maxMp"] = charactervitals.DerivedMaxMP(c)
 	if c.DeleteReservedAt != "" {
 		out["deleteReservedAt"] = c.DeleteReservedAt
+		// The instant the reaper archives the character, from the store's
+		// one window (native seven days, or SRO_QUICK_CHARACTER_DELETE's
+		// one day), so the select screen's countdown never assumes it.
+		if reserved, err := time.Parse(time.RFC3339, c.DeleteReservedAt); err == nil {
+			out["deleteMaturesAt"] = reserved.Add(api.store.DeletionWindow()).UTC().Format(time.RFC3339)
+		}
 	}
 	if c.World != nil {
 		out["world"] = characterWorldJSON(c.World)

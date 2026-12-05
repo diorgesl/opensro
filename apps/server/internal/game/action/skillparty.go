@@ -137,14 +137,13 @@ the area. Members are chosen by the update, never here. The caster's new
 stats ride its own burst only; observers see the cast and the instance.
 ==================
 */
-func (rt *Runtime) acceptPartyBuff(division string, c, snapshot *enterworld.Character, cast wire.SkillAction, skill enterworld.SkillRow) OpResult {
-	now := rt.Now().UnixMilli()
+func (rt *Runtime) acceptPartyBuff(division string, c, snapshot *enterworld.Character, cast wire.SkillAction, skill enterworld.SkillRow, now int64) OpResult {
 
 	payload := skill.BuffModifiers.Present() || skill.Aura.Eshp
 	if !skill.Aura.Present || !payload || cast.HasGroundTarget {
 		return OpResult{DiagnosticRefusal: "party-buff-admission-refused"}
 	}
-	if !enterworld.CharacterAlive(snapshot) || !enterworld.SkillLearned(snapshot, skill.ID) {
+	if !enterworld.CharacterAlive(snapshot) || !enterworld.SkillUsable(snapshot, skill) {
 		return OpResult{DiagnosticRefusal: "party-buff-admission-refused"}
 	}
 	if rt.hasOpenSkillCast(division, snapshot.Name) {
@@ -169,7 +168,7 @@ func (rt *Runtime) acceptPartyBuff(division string, c, snapshot *enterworld.Char
 	var frames []wire.Frame
 	var refusal uint16
 	committed := rt.deps.Update(c, "party-buff", func() bool {
-		if !enterworld.CharacterAlive(c) || !enterworld.SkillLearned(c, skill.ID) {
+		if !enterworld.CharacterAlive(c) || !enterworld.SkillUsable(c, skill) {
 			return false
 		}
 		cost, code := rt.offensivePhaseCost(division, c, skill, now, nil)
@@ -890,7 +889,7 @@ simFrames
 func simFrames(in []wire.Frame) []simulation.Frame {
 	out := make([]simulation.Frame, len(in))
 	for i, frame := range in {
-		out[i] = simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, Scope: frame.Scope}
+		out[i] = simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, OnceKey: frame.OnceKey, Scope: frame.Scope}
 	}
 	return out
 }

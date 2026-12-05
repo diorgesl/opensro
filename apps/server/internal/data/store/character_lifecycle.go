@@ -205,6 +205,10 @@ func (s *Store) CreateCharacter(divisionID, accountID string, c *domain.Characte
 	if id < 1 {
 		id = s.maxCharIDLocked(divisionID) + 1
 	}
+	// Transient server actors reserve identities without advancing durable character counters.
+	for row := s.characterLookup(divisionID).ids[id]; row != nil && row.RuntimeOnly; row = s.characterLookup(divisionID).ids[id] {
+		id++
+	}
 	if id < 1 || id > domain.MaxCharacterID {
 		return fmt.Errorf("character id space exhausted for division %s (next %d, maximum %d)", divisionID, id, domain.MaxCharacterID)
 	}
@@ -232,12 +236,12 @@ func (s *Store) CreateCharacter(divisionID, accountID string, c *domain.Characte
 	s.characters[divisionID] = append(s.characters[divisionID], c)
 	s.rebuildCharacterLookupLocked(divisionID)
 	s.charDivision[c] = divisionID
-	// A new character's gold is minted by its creation: the ledger starts
-	// it at nothing, so the creation commit records the starting gold.
-	s.seedLedgerAtLocked(c, 0)
-	s.markCharacterLocked(c)
+	// A new character's gold and items are granted by its creation: its
+	// door starts from nothing, so the creation records what it starts
+	// with (ledger_door.go).
+	s.beginNewCharacterLocked(c)
 	s.changes.nextCharID[divisionID] = true
-	s.commitLocked("create-character " + c.Name)
+	s.finishDoorLocked("create-character "+c.Name, false, []*domain.Character{c})
 	return nil
 }
 
@@ -307,10 +311,10 @@ func (s *Store) ReserveCharacterDeletion(c *domain.Character, reservedAt string)
 	if c.DeletePending {
 		return true
 	}
+	s.beginDoorLocked(c)
 	c.DeletePending = true
 	c.DeleteReservedAt = reservedAt
-	s.markCharacterLocked(c)
-	s.commitLocked("delete-reserve " + c.Name)
+	s.finishDoorLocked("delete-reserve "+c.Name, false, []*domain.Character{c})
 	return true
 }
 
@@ -431,8 +435,3 @@ func (s *Store) MetaView() MetaView {
 	}
 	return MetaView{GidCounter: gid, NextCharID: next}
 }
-
-// DeleteReservationWindow is how long a deletion reservation waits
-// before the reaper archives the character - the same 7 days the
-// character-select screen's countdown renders
-// (CHARACTER_DELETE_RESERVATION_DAYS in CPSCharacterSelect.tsx).

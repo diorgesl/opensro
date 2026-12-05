@@ -137,6 +137,9 @@ type Monster struct {
 	Model   string `json:"model,omitempty"`
 	// Portrait is filled by the Node stage's portrait pass.
 	Portrait string `json:"portrait,omitempty" doc:"The monster's portrait, portraits/<id>.webp beside this file: a transparent still of its model from the game's own renderer (the viewer). Absent when the build drew none."`
+	// FormerIDs is filled by the Node stage from the published-id pin
+	// (scripts/build/catalogue/formerIds.mjs, #3994).
+	FormerIDs []uint32 `json:"formerIds,omitempty" doc:"The ids this monster had in earlier releases, ascending. A monster moves only off a released id a player-held item also shipped on (#3994); a link to an old id names this monster. Absent when it never moved."`
 	// Regions are the world regions with a nest of this monster.
 	Regions  []uint16         `json:"regions"`
 	Variants []MonsterVariant `json:"variants"`
@@ -214,7 +217,7 @@ func BuildMonsters(source MonsterSource) ([]Monster, error) {
 		if m.Name == "" {
 			m.Name = ref.Codename
 		}
-		drops, err := assignedDrops(ref.Codename, source.ItemID)
+		drops, err := assignedDrops(ref.BaseCodename(), source.ItemID)
 		if err != nil {
 			return nil, err
 		}
@@ -274,9 +277,15 @@ func producibleMonsters(source MonsterSource) (map[uint32]string, error) {
 		}
 		admit(id, SourceQuest)
 	}
+	// v1.188 claim 1.3: the kill hook, not a nest, produces pillars.
+	for id, ref := range template.Refs {
+		if monster.IsTemplePillar(ref.Codename) {
+			admit(id, "temple-pillar-trigger")
+		}
+	}
 	var summoners []uint32
 	for id := range produced {
-		if monster.UniqueSummonPolicy(template.Refs[id].Codename) != monster.NoSummonPolicy {
+		if monster.UniqueSummonPolicy(template.Refs[id].BaseCodename()) != monster.NoSummonPolicy || monster.IsTemplePillar(template.Refs[id].BaseCodename()) {
 			summoners = append(summoners, id)
 		}
 	}
@@ -348,7 +357,7 @@ func monsterVariants(ref monster.MonsterRef, promotes bool) []MonsterVariant {
 	}
 	out := make([]MonsterVariant, 0, len(grades))
 	for _, grade := range grades {
-		capacity, passes, attempts := loot.MonsterDropBudget(grade, ref.Codename)
+		capacity, passes, attempts := loot.MonsterDropBudget(grade, ref.BaseCodename())
 		goldMin, goldMax, _ := action.MonsterGoldHeapRange(ref.Level, grade)
 		variant := MonsterVariant{Grade: gradeName(grade), Party: grade>>4 == 1, Capacity: capacity, Passes: passes,
 			Attempts: attempts, GoldMin: goldMin, GoldMax: goldMax}
@@ -404,7 +413,7 @@ func uniqueBonus(ref monster.MonsterRef) *UniqueBonus {
 	// a party nibble on the authored byte changes none of its counts;
 	// the published counts read the same nibble.
 	grade := ref.MonsterType & 0x0f
-	c := action.UniqueDropCounts(grade, ref.Codename)
+	c := action.UniqueDropCounts(grade, ref.BaseCodename())
 	bonus := &UniqueBonus{Table: equipmentTableKey(ref.Level, ref.Country),
 		EquipmentMin: c[0].Min + c[1].Min, EquipmentMax: c[0].Max + c[1].Max,
 		RecipesMin: c[2].Min, RecipesMax: c[2].Max, ScrollsMin: c[3].Min, ScrollsMax: c[3].Max}

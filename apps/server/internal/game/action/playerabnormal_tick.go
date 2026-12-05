@@ -112,10 +112,7 @@ func splitRideStates(in []simulation.Frame) ([]simulation.Frame, []rideStateRout
 	shared := make([]simulation.Frame, 0, len(in))
 	var rides []rideStateRoute
 	for _, f := range in {
-		rider, ok := uint32(0), false
-		if f.Opcode == wire.OpCosRideState {
-			rider, ok = wire.CosRideStateRider(f.Payload)
-		}
+		rider, ok := wire.FrameRideRider(f.Opcode, f.Payload)
 		if !ok {
 			shared = append(shared, f)
 			continue
@@ -140,7 +137,7 @@ func playerAbnormalDivisionFrames(division string, actorID int64, frames playerA
 	convert := func(in []wire.Frame) []simulation.Frame {
 		fs := make([]simulation.Frame, 0, len(in))
 		for _, f := range in {
-			fs = append(fs, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, Scope: f.Scope})
+			fs = append(fs, simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, OnceKey: f.OnceKey, Scope: f.Scope})
 		}
 		return fs
 	}

@@ -9,7 +9,6 @@ modules the client ships, not a per-test bundle.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
 import { goldDropModels } from "../helpers/gold-drop-models.mjs";
 import { entity, fixture, model } from "../helpers/presentation-fixture.mjs";
@@ -19,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { publicRoot } from "../../../../scripts/build/world/paths.mjs";
+import { readPublishedAssetBytes, readPublishedAssetBytesSync } from "../../../../scripts/lib/publishedAsset.mjs";
 /*
 ================
 load
@@ -28,9 +28,11 @@ async function load( entry ) {
 	return import( sourceFileUrl( entry ).href );
 }
 const { createCharacterPresentation } = await load( "src/engine/runtime/characters/characters.ts" );
-const { createCharacters } = await load( "src/engine/runtime/renderer/characters/characters.ts" );
+const { createCharacters, BATCH_IDLE_PREPARES } = await load( "src/engine/runtime/renderer/characters/characters.ts" );
 const { createModelMaterialClocks } = await load( "src/engine/foundation/animation/model-material-clock.ts" );
 const { createPresentationRandom } = await load( "src/engine/runtime/random/random.ts" );
+// The mall balloons' codename family (avatar-socket.ts BALLOON_CODENAME_PREFIX).
+const BALLOON_CODE_PREFIX = "ITEM_MALL_BALLOON_";
 let publishedRosterValue, publishedItemsValue;
 /*
 ================
@@ -833,6 +835,15 @@ test("cast WAIT holds the drawn pose when the stop and the cast arrive in one bu
 		}
 	}
 	assert.ok( chainedGroundSeen, "the chained cast's ground effect is presented at the held pose" );
+	// BR-261127-0952-B0CA: a correction that MOVES the actor during a cast
+	// (a unique casting back to back while the server repositions it) ends
+	// the hold. Absorbing it left the Tiger Girl at her old drawn spot until
+	// the hold ended and she jumped metres in one frame.
+	let moved = frame( 140, 1.6, 2, false, 5, 24000 );
+	for ( let step = 1; step <= 60 && Math.abs( moved.x - 140 ) > 0.5; step++ ) {
+		moved = frame( 140, 1.6 + step * 0.05, 2, false, 5, 24000 );
+	}
+	assert.ok( Math.abs( moved.x - 140 ) <= 0.5, `a moving correction mid-cast is followed (${moved.x})` );
 	f.dispose();
 });
 
@@ -1462,6 +1473,8 @@ test("failed model loading permits movement, despawn and a paced successful retr
 	f.failures.add( "http://localhost/assets/1.glb" );
 	f.step( [], 4 );
 	assert.deepEqual( f.actors, [] );
+	// The emptied batches idle, then go (this fixture's renderer clock stands still).
+	for ( let i = 0; i < BATCH_IDLE_PREPARES; i++ ) f.step( [], 4 );
 	assert.ok( f.released > 0 );
 	f.dispose();
 });
@@ -1736,18 +1749,18 @@ test("rejected manifest publishes no rows and repaired retry commits completely"
 		}
 	};
 	const c = createCharacters(),
-		p = createCharacterPresentation(
+		p = createCharacterPresentation( {
 			assets,
-			{
+			renderer: {
 				setCharacterModel: c.model,
 				setCharacterAssembly: c.assembly,
 				setCharacterActors: c.actors,
 				retainCharacterModels: c.retain
 			},
-			"http://localhost",
-			event => played.push( event ),
-			createPresentationRandom( 1 )
-		);
+			origin: "http://localhost",
+			play: event => played.push( event ),
+			random: createPresentationRandom( 1 )
+		} );
 	p.step( [ entity( 1 ), entity( 2 ) ], null, 0 );
 	p.step( [ entity( 1 ), entity( 2 ) ], null, 0.1 );
 	assert.match( p.error(), /animation duration/ );
@@ -2016,7 +2029,7 @@ test("published gecko starts at the walk-on pose, never at the stand pose, acros
 		{ createCharacterPose } = await load( "src/engine/foundation/animation/animation-pose.ts" ),
 		{ oneShotLayers } = await load( "src/engine/foundation/animation/one-shot-layers.ts" );
 	const decoder = createModelDecoder(),
-		bytes = await readFile( CLIENT_PUBLIC_ROOT + "/assets/character-select/interface_lizard.glb" ),
+		bytes = await readPublishedAssetBytes( "/assets/character-select/interface_lizard.glb" ),
 		m = decoder.character( decoder.decode( bytes ) ),
 		pose = createCharacterPose( m ),
 		reference = createCharacterPose( m ),
@@ -2045,7 +2058,7 @@ test("customization prepares both genders and swaps every figure without a new r
 	const { initialCreation, creationLoadout, creationRange } = await load(
 		"src/engine/foundation/ui/character-create.ts"
 	);
-	const roster = readFileSync( CLIENT_PUBLIC_ROOT + "/assets/char/roster.json" ),
+	const roster = readPublishedAssetBytesSync( "/assets/char/roster.json" ),
 		pending = new Map(),
 		requests = [];
 	let serial = 0, allow = false, actors = [];
@@ -2114,13 +2127,13 @@ test("customization prepares both genders and swaps every figure without a new r
 			actors = value;
 		}
 	};
-	const owner = createCharacterPresentation(
+	const owner = createCharacterPresentation( {
 			assets,
 			renderer,
-			"http://localhost",
-			event => played.push( event ),
-			createPresentationRandom( 1 )
-		),
+			origin: "http://localhost",
+			play: event => played.push( event ),
+			random: createPresentationRandom( 1 )
+		} ),
 		selection = initialCreation( 0, 0 );
 	const step = () => owner.step( [], null, 1, undefined, 0, undefined, { selection, yaw: 0, protectorFloor: 0 } );
 	step();
@@ -2260,6 +2273,30 @@ test("wire despawn retires identity immediately but preserves the final rendered
 	assert.ok( Math.abs( f.actors[0].opacity - .5 ) < 1e-7 );
 	f.step( [], 2.81 );
 	assert.equal( f.actors.length, 0 );
+	f.dispose();
+});
+test("a vanishing monster (MOB_AUTOMOB) leaves no fading copy when it despawns", () => {
+	// CIGIDObject_Despawn 0x852848 fades an exact CICMonster with +0x774
+	// set over 0 s; every other despawn keeps the 1.5 s copy (above).
+	const f = fixture();
+	f.warm();
+	const vanisher = entity( 1, { kind: "monster", vanishes: true } );
+	f.presentation.receiveLifecycle( [ { kind: "spawn", entity: vanisher } ] );
+	f.step( [ vanisher ], 1 );
+	f.step( [ vanisher ], 4 );
+	assert.equal( f.actors.length, 1 );
+	f.presentation.receiveLifecycle( [ { kind: "despawn", gid: 1 } ] );
+	f.step( [], 4.1 );
+	assert.equal( f.actors.length, 0, "the body is gone on the next frame" );
+	// A plain monster spawned under the same gid fades again.
+	const plain = entity( 1, { kind: "monster" } );
+	f.presentation.receiveLifecycle( [ { kind: "spawn", entity: plain } ] );
+	f.step( [ plain ], 5 );
+	f.step( [ plain ], 8 );
+	f.presentation.receiveLifecycle( [ { kind: "despawn", gid: 1 } ] );
+	f.step( [], 8.1 );
+	assert.equal( f.actors.length, 1 );
+	assert.ok( f.actors[0].gid < 0, "the plain monster keeps its fading copy" );
 	f.dispose();
 });
 
@@ -3321,8 +3358,12 @@ test("auxiliary avatar wings keep independent tracks and retire across cold repl
 				{},
 				{ appearance, blockedPaths }
 			);
+		// The wings only: since #5614 the mall balloons are auxiliary handles
+		// too (a pair per body, scripts/build/char/buildEquipmentVisuals.mjs),
+		// published wherever the avatar import is on.
 		const ids = Object.keys( roster.dress.avatarAuxiliary ).map( Number ).filter( id =>
-			roster.dress.equipment[id].bodies[prefix]
+			roster.dress.equipment[id].bodies[prefix] &&
+			!roster.dress.equipment[id].code.startsWith( BALLOON_CODE_PREFIX )
 		);
 		assert.equal( ids.length, 2 );
 		let now = 0;
@@ -3454,8 +3495,12 @@ test("body avatar override restores normal run and restarts same-name replacemen
 			{},
 			{ appearance }
 		);
+		// The wings only: since #5614 the mall balloons are auxiliary handles
+		// too (a pair per body, scripts/build/char/buildEquipmentVisuals.mjs),
+		// published wherever the avatar import is on.
 		const ids = Object.keys( roster.dress.avatarAuxiliary ).map( Number ).filter( id =>
-			roster.dress.equipment[id].bodies[prefix]
+			roster.dress.equipment[id].bodies[prefix] &&
+			!roster.dress.equipment[id].code.startsWith( BALLOON_CODE_PREFIX )
 		);
 		let now = 0, movementRevision = 0;
 		const step = ( avatars, movementMode = 3, moving = true ) => {
@@ -4326,7 +4371,11 @@ test("a characterInfo ride joins its rider, follows its motions and links by the
 test("a character seen for the first time waits unseen for its worn parts instead of showing its bare body", () => {
 	// The original loads a wearer's parts with the wearer and never shows one
 	// undressed; this port loads them one at a time. A crowd seen at world
-	// entry stood naked for seconds until each part came in.
+	// entry stood naked for seconds until each part came in, and several
+	// clients logging in at once (#4472) stretched the same window until
+	// alt accounts stood bare beside their owner: a part's first answer on
+	// such a login is routinely one transient error, which used to end the
+	// unseen wait on the spot.
 	const roster = publishedRoster();
 	const appearance = {
 		items: publishedItems(),
@@ -4345,8 +4394,12 @@ test("a character seen for the first time waits unseen for its worn parts instea
 	);
 	assert.ok( id, "the roster carries a CH_M chest garment" );
 	const part = "http://localhost" + roster.dress.equipment[id].bodies.CH_M.glb;
-	for ( const failing of [ false, true ] ) {
-		const blockedPaths = new Set( [ part ] );
+	// loads: the part lands late. never: it never lands. transient: each
+	// fetch errors until the test lets it through. gone: the release does
+	// not publish it at all.
+	for ( const branch of [ "loads", "never", "transient", "gone" ] ) {
+		const blockedPaths = new Set( branch === "loads" || branch === "never" ? [ part ] : [] );
+		const absentPaths = new Set( branch === "gone" ? [ part ] : [] );
 		const f = fixture(
 			{},
 			2,
@@ -4362,7 +4415,7 @@ test("a character seen for the first time waits unseen for its worn parts instea
 			undefined,
 			undefined,
 			{},
-			{ appearance, blockedPaths }
+			{ appearance, blockedPaths, absentPaths }
 		);
 		f.warm();
 		// A gid the warm-up never drew: a character seen for the first time.
@@ -4372,17 +4425,36 @@ test("a character seen for the first time waits unseen for its worn parts instea
 		const stepTo = target => {
 			while ( now < target ) f.presentation.step( wearer, null, now = Math.min( target, now + .05 ) );
 		};
+		if ( branch === "transient" ) f.failures.add( part );
 		stepTo( 1 );
-		assert.equal( f.presentation.error(), null );
+		if ( branch === "gone" ) {
+			// A part that can never arrive this page hides nobody.
+			assert.equal( drawn()?.model, "/assets/1.glb", "the body shows at once, not after the wait" );
+			f.dispose();
+			continue;
+		}
+		// The transient branch's error is the fixture's own, recorded while
+		// the part retries; the quiet branches carry none.
+		if ( branch === "transient" ) assert.match( String( f.presentation.error() ), /Unavailable/ );
+		else assert.equal( f.presentation.error(), null );
 		assert.equal( drawn(), undefined, "the wearer stays unseen while its chest garment loads" );
-		if ( failing ) {
-			// A part that never arrives must not hide its wearer for good.
-			stepTo( 6.5 );
-			assert.equal( drawn()?.model, "/assets/1.glb", "after the bounded wait the body shows as before" );
-		} else {
+		if ( branch === "loads" ) {
 			blockedPaths.clear();
 			stepTo( 2 );
 			assert.match( drawn()?.model ?? "", /^assembly:/, "the wearer first appears dressed" );
+		} else if ( branch === "transient" ) {
+			// One transient error used to show the bare body immediately.
+			stepTo( 8 );
+			assert.equal( drawn(), undefined, "a part retrying keeps its wearer unseen, not bare" );
+			f.failures.delete( part );
+			stepTo( 12 );
+			assert.match( drawn()?.model ?? "", /^assembly:/, "the wearer first appears dressed" );
+		} else {
+			// A part that never arrives must not hide its wearer for good.
+			stepTo( 6 );
+			assert.equal( drawn(), undefined, "still unseen past the old five-second bound" );
+			stepTo( 21 );
+			assert.equal( drawn()?.model, "/assets/1.glb", "after the bounded wait the body shows as before" );
 		}
 		f.dispose();
 	}

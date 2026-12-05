@@ -17,6 +17,9 @@ import { defined } from "../helpers/defined.mjs";
 const { createInventory } = await import(
 	"../../src/engine/runtime/simulation/worker/session/world/gameplay/inventory/inventory.ts"
 );
+const { ALCHEMY_PREPARE_MS } = await import(
+	"../../src/engine/runtime/simulation/worker/session/world/gameplay/inventory/alchemy/alchemy.ts"
+);
 const { gachaPrizes } = await import(
 	"../../src/engine/foundation/gameplay/gacha-catalog.ts"
 );
@@ -80,9 +83,10 @@ function equipment( plus = 0 ) {
 	p.writeUInt32LE( 10, 13 );
 	return [ ...p ];
 }
-function setup() {
+function setup( rules = {} ) {
 	const sounds = [], frames = [], owner = createInventory( f => frames.push( f ), h => sounds.push( h ) );
 	owner.bootstrap( {
+		...rules,
 		refItemSnapshot: [ { refObjId: 1, typeFlags: 0x2c }, {
 			refObjId: 2,
 			typeFlags: 0xf6c,
@@ -103,6 +107,7 @@ test("Alchemy serializes wire slots and emits use/result only after an atomic re
 	const { owner, sounds, frames } = setup();
 	owner.process( { kind: "alchemy-open" }, 0 );
 	owner.process( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14 ] }, 0 );
+	owner.step( ALCHEMY_PREPARE_MS );
 	assert.deepEqual( [ ...frames[0].payload ], [ 2, 13, 14 ] );
 	assert.deepEqual( sounds, [] );
 	const p = Buffer.from( [ 1, 1, 13, ...equipment( 1 ) ] ), before = owner.state();
@@ -117,6 +122,50 @@ test("Alchemy serializes wire slots and emits use/result only after an atomic re
 	owner.receive( 0xb373, Uint8Array.of( 1, 0, 13, 1 ) );
 	assert.equal( owner.state().inventory.some( i => i.slot === 13 ), false );
 	assert.deepEqual( sounds.slice( -2 ), [ "SND_ELIXIR_USE", "SND_ELIXIR_FAILURE" ] );
+});
+test("a reinforcement is held while its prepare effect plays, and the window stays busy (62AFA0, 62C350)", () => {
+	const { owner, frames } = setup();
+	owner.process( { kind: "alchemy-open" }, 0 );
+	owner.process( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14 ] }, 1000 );
+	assert.equal( frames.length, 0, "nothing is sent while alcm_effect_prepare plays" );
+	assert.equal( owner.state().alchemy.preparing, 1000 );
+	assert.equal( owner.state().inventoryPending, true, "the press makes the window busy at once" );
+	owner.step( 1000 + ALCHEMY_PREPARE_MS - 1 );
+	assert.equal( frames.length, 0 );
+	owner.step( 1000 + ALCHEMY_PREPARE_MS );
+	assert.deepEqual( frames.map( f => [ f.opcode, ...f.payload ] ), [ [ 0x7373, 2, 13, 14 ] ] );
+	assert.equal( owner.state().alchemy.preparing, undefined );
+	assert.equal( owner.state().inventoryPending, true, "still busy until the answer" );
+	owner.step( 1000 + 2 * ALCHEMY_PREPARE_MS );
+	assert.equal( frames.length, 1, "sent once" );
+	owner.receive( 0xb373, Uint8Array.from( [ 1, 1, 13, ...equipment( 1 ) ] ) );
+	assert.equal( owner.state().inventoryPending, false );
+});
+test("under the server's quick rule a reinforcement is sent on the press, with no prepare effect", () => {
+	const { owner, frames } = setup( { quickFuse: true } );
+	owner.process( { kind: "alchemy-open" }, 0 );
+	owner.process( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14 ] }, 1000 );
+	assert.deepEqual( frames.map( f => [ f.opcode, ...f.payload ] ), [ [ 0x7373, 2, 13, 14 ] ] );
+	assert.equal( owner.state().alchemy.preparing, undefined );
+	assert.equal( owner.state().alchemy.quick, true, "the window tells the UI not to wait out the effects" );
+	assert.equal( owner.state().inventoryPending, true, "busy until the answer" );
+	owner.step( 1000 + ALCHEMY_PREPARE_MS );
+	assert.equal( frames.length, 1, "sent once" );
+	owner.receive( 0xb373, Uint8Array.from( [ 1, 1, 13, ...equipment( 1 ) ] ) );
+	assert.equal( owner.state().inventoryPending, false );
+});
+test("without the quick rule the window does not publish it", () => {
+	const { owner } = setup();
+	assert.equal( owner.state().alchemy.quick, undefined );
+});
+test("closing the window during the prepare effect sends nothing (625550)", () => {
+	const { owner, frames } = setup();
+	owner.process( { kind: "alchemy-open" }, 0 );
+	owner.process( { kind: "alchemy-start", mode: "magic", slots: [ 13, 14 ] }, 0 );
+	owner.process( { kind: "alchemy-close" }, 100 );
+	assert.equal( owner.state().inventoryPending, false );
+	owner.step( ALCHEMY_PREPARE_MS );
+	assert.equal( frames.length, 0 );
 });
 test("a successful attribute stone outcome names the attribute its stone designates (625980)", () => {
 	const { owner } = setup();
@@ -231,9 +280,15 @@ test("advanced pads five native slots; dissolve uses its separate opcode; invali
 	] );
 	a.compound( true, 1 );
 	assert.equal( a.state().pending, false );
-	assert.throws( () => a.start( "dissolve", [ 13, 14 ], items, 2000, 2 ), /quantity/ );
-	assert.throws( () => a.start( "dissolve", [ 13, 14, 15 ], items, 2000, 1 ), /unavailable/ );
-	const dissolve = a.start( "dissolve", [ 13, 14 ], items, 2000, 1 );
+	// The window's count edit never reaches the dissolve frame: the All
+	// button's summed stacks (5000) still send one {n, s0, s1} request.
+	const bulk = a.start( "dissolve", [ 13, 14 ], items, 2000, 5000 );
+	assert.equal( bulk.opcode, 0x7549 );
+	assert.deepEqual( [ ...bulk.payload ], [ 2, 13, 14 ] );
+	assert.equal( a.state().total, 1 );
+	a.compound( false, undefined, 7 );
+	assert.throws( () => a.start( "dissolve", [ 13, 14, 15 ], items, 4000, 1 ), /unavailable/ );
+	const dissolve = a.start( "dissolve", [ 13, 14 ], items, 4000, 1 );
 	assert.equal( dissolve.opcode, 0x7549 );
 	assert.deepEqual( [ ...dissolve.payload ], [ 2, 13, 14 ] );
 	a.compound( false, undefined, 7 );
@@ -536,6 +591,47 @@ test("Magic Pang prize rows rebuild when references or bootstrap update tooltips
 	assert.equal( afterSecondReferences.icon, "icon\\item\\etc\\prize_v2.ddj" );
 	assert.equal( afterSecondReferences.item?.name, "Updated Prize Name" );
 	assert.deepEqual( afterSecondReferences.item?.tooltip, tooltipV2 );
+});
+
+test("a v1.696 prize is labelled by its reference name key, with SN_<codename> only as the fallback", () => {
+	const owner = createInventory( () => {}, () => {} );
+	owner.bootstrap( {
+		refItemSnapshot: [
+			{
+				refObjId: 4140,
+				typeFlags: 0x06ac,
+				name: "SN_ITEM_EVENT_TBLADE_10_RARE",
+				codename: "ITEM_EVENT_TBLADE_10_RARE"
+			},
+			{ refObjId: 4035, typeFlags: 0x06ac, codename: "ITEM_CH_SWORD_08_A_RARE" },
+			{ refObjId: 4071, typeFlags: 0x06ac }
+		],
+		gachaPool: {
+			npc: 9251,
+			visibleSet: 1,
+			levelCap: 90,
+			entries: [
+				{ entry: 1, refObjId: 4140, quantity: 1, minLevelCap: 1, plus: 0, options: [] },
+				{ entry: 2, refObjId: 4035, quantity: 1, minLevelCap: 1, plus: 0, options: [] },
+				{ entry: 3, refObjId: 4071, quantity: 1, minLevelCap: 1, plus: 0, options: [] }
+			],
+			tree: [ {
+				tid: [ 3, 1, 6, 2 ],
+				group: 100,
+				groupLabel: "UIIT_CTL_WK_CH_WEAPON",
+				sub: 101,
+				subLabel: "UIIT_CTL_WK_CH_WEAPON_SWORD",
+				degrees: 15
+			} ]
+		}
+	} );
+	open( owner );
+	assert.deepEqual( owner.state().gacha.prizes.map( prize => prize.nameSymbol ), [
+		// The imported prize's authored key is not SN_<codename>.
+		"SN_ITEM_EVENT_TBLADE_10_RARE",
+		"SN_ITEM_CH_SWORD_08_A_RARE",
+		""
+	] );
 });
 
 test("Magic Pang prize catalogue serves degree-9 Seal of Star under Pool V2 and falls back to retail v1.150 when off", () => {

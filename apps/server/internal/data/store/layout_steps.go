@@ -83,6 +83,12 @@ var layoutSteps = []layoutStep{
 	{12, true, "empty silk-history table", []string{"silk_history"}, silkHistorySchema},
 	{13, true, "empty trade-history table", []string{"trade_history"}, tradeHistorySchema},
 	{14, true, "empty AI caravan memory and route-heat tables", []string{"caravan_agent_memories", "caravan_route_heat"}, caravanAgentSchema},
+	{15, true, "empty earned-silk wallet and silk-history split tables", []string{"mall_earned_silk", "silk_history_earned"}, mallEarnedSilkSchema + silkHistoryEarnedSchema},
+	{16, true, "empty beta silk hour-progress table", []string{"beta_silk_progress"}, betaSilkProgressSchema},
+	{17, true, "empty AI caravan escort-day ledger table", []string{"caravan_escort_days"}, caravanEscortDaySchema},
+	{18, true, "empty Activity Honor balance, ledger, evaluation, evaluation-audit, week-archive and state tables", []string{"honor_balances", "honor_ledger", "honor_evaluations", "honor_evaluation_runs", "honor_week_archive", "honor_state"}, activityHonorSchema},
+	{19, true, "empty fortress siege-object table", []string{"fortress_siege_objects"}, fortressSiegeObjectSchema},
+	{20, true, "empty guild GP history table", []string{"guild_gp_history"}, guildGPHistorySchema},
 }
 
 /*

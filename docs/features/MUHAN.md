@@ -10,14 +10,14 @@ never change.
 | --- | --- | --- |
 | `SRO_MUHAN` | Build and server | The eight Muhan wave arenas (worlds 103-106, 108-111), their two regions' terrain and navmesh, 36 monster kinds, and the wave director that runs their twenty waves |
 
-The build reads the later client from `SRO_V1696_ROOT` (checked against `scripts/v1696_archive_pins.json`) and the
+The build reads the later client from `SRO_V1696_ROOT` (checked against `scripts/data/v1696_archive_pins.json`) and the
 wave export from the folder `SRO_MUHAN_DATABASE` names (`muhan-population.json`, extracted from the ISRO-R shard
 backup by `research/investigations/later-sources-3247/extract_muhan_population.py`). The export records the backup's
 sha256; an export made from another backup is refused before anything is staged.
 
 ## What is imported
 
-`scripts/build_alexandria_variant.py` runs `scripts/muhan_import.py` after the Jupiter pass. Behind the switch:
+`scripts/variant/build_alexandria_variant.py` runs `scripts/content/muhan_import.py` after the Jupiter pass. Behind the switch:
 the two wave regions' (27091, 27092) terrain remapped onto the merged tile catalog, their object catalog, navmesh
 and minimap tiles, every Data file the native tree lacks, and the monster import:
 
@@ -91,8 +91,11 @@ These are inferences and port choices, not native evidence:
   Talk casts the BUFF01 as the mask capsule casts its skill. The form fills the transform block with the
   form's skin and speeds for the buff's 900 s, and the mask's guards come with it (a form above the caster,
   riding, sitting or a posture change refuse; berserk refuses as natively), as do every end path a mask has.
-  The change NPC stays its arena's nest entity: the eight arenas share region 27091, so a static roster NPC
-  would stand in all of them.
+- **The arena NPCs are world NPCs.** The manager and the two change NPCs of each arena are NPC-class rows
+  (TID 1/2/2) with no hit points, so they are NPCs, never monster-population nests. The eight arenas share
+  region 27091, so a static roster NPC would stand in all of them: each stands only in its own arena world's
+  layers (`simulation/muhan_npcs.go`, published and resolved by `action/worldnpc.go`), and select and Talk
+  answer it as any roster NPC.
 
 ## Still left
 

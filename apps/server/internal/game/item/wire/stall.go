@@ -134,6 +134,12 @@ const (
 	// notice category names 0x30, so the refusal prints nothing, as
 	// it does natively. The 0x18 market-full row the port sent for a
 	// while (#2414) is a row the native server never sends here.
+	// #4490 U18-08: a stall open-for-business value of 2 or more is
+	// refused with the native 0x31 (no row of the client's stall
+	// category names it, so it prints nothing) - not the generic
+	// invalid-operation byte, which would print a wrong line. The
+	// real client composes only 0 and 1 here.
+	StallErrBadOpenValue uint8 = 0x31
 	StallErrStallFull    uint8 = 0x30
 	StallErrRideState    uint8 = 0x34
 	StallErrMurderer     uint8 = 0x39
@@ -143,6 +149,17 @@ const (
 	StallErrNetworkStale uint8 = 0x4F
 	StallErrNetworkGold  uint8 = 0x52
 	StallErrNetworkBag   uint8 = 0x53
+	// #4490 U18-08: the add-offer refusals the native stall module
+	// answers in its word form: the bag item is already offered in
+	// this stall (0x3C13), carries no trade permission (0x3C2D),
+	// belongs to a summoned pet (0x3C3A), sits inside its rental
+	// period (0x3C55), or maps to no stall-network group (0x3C3C).
+	// stall_test.go pins each byte.
+	StallErrAlreadyOffered uint8 = 0x13
+	StallErrNotTradeable   uint8 = 0x2D
+	StallErrSummonedPet    uint8 = 0x3A
+	StallErrNoNetworkGroup uint8 = 0x3C
+	StallErrPeriodRunning  uint8 = 0x55
 )
 
 /*

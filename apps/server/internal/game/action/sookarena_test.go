@@ -109,10 +109,11 @@ func TestSookAdmissionIsolationAndVictory(t *testing.T) {
 	ra.program.Kills = 31
 	ra.program.PausedAt = clock.Now().UnixMilli()
 	ra.program.Completed = 5
+	a.SookChest.Stage = 5
 	ra.program.DecisionUntil = clock.Now().UnixMilli() + sookarena.DecisionMs
 	clock.now = time.UnixMilli(ra.program.DecisionUntil)
 	rt.advanceSookArena(clock.Now().UnixMilli())
-	if domain.CharacterWorldInstance(a) != domain.DefaultWorldInstance || a.SookArenaActive || goldOf(a) != before+60000 {
+	if domain.CharacterWorldInstance(a) != domain.DefaultWorldInstance || a.SookArenaActive || goldOf(a) != before+150_000_000 {
 		t.Fatal("victory did not commit and return")
 	}
 	if _, live := rt.Monsters.PopulationLease(testDivision, ra.lease.ID); live {
@@ -125,7 +126,7 @@ func TestSookAdmissionIsolationAndVictory(t *testing.T) {
 		t.Fatal("first player's finish released the second player's arena")
 	}
 	rt.advanceSookArena(clock.Now().UnixMilli())
-	if goldOf(a) != before+60000 {
+	if goldOf(a) != before+150_000_000 {
 		t.Fatal("duplicate payout")
 	}
 }
@@ -133,6 +134,10 @@ func TestSookAdmissionIsolationAndVictory(t *testing.T) {
 /*
 ================
 TestSookColosseumGateDoesNotBlockAdmission
+
+The venue lies in the battle-zone worlds, where the field roster does
+not stand (#5392): a roster object in its region, gate or NPC, never
+blocks admission.
 ================
 */
 func TestSookColosseumGateDoesNotBlockAdmission(t *testing.T) {
@@ -145,11 +150,8 @@ func TestSookColosseumGateDoesNotBlockAdmission(t *testing.T) {
 		}
 		rt.NpcRoster = append(rt.NpcRoster, npc)
 		rt.enterSookArena(testDivision, c)
-		if (rt.sookRun(testDivision, c) != nil) != gate {
-			t.Fatalf("gate=%v: wrong admission result", gate)
-		}
-		if !gate && (sookEntries(rt, c) != 0 || c.SookArenaActive) {
-			t.Fatal("rejected occupied arena spent an entry")
+		if rt.sookRun(testDivision, c) == nil {
+			t.Fatalf("gate=%v: a field roster object in the venue region refused admission", gate)
 		}
 	}
 }
@@ -628,7 +630,7 @@ func TestSookFlagOffKeepsNativePaths(t *testing.T) {
 	c := instanceWorldTestCharacter(11, "Native")
 	rt, _ := newInstanceWorldRuntime(t, c)
 	rt.ConfigureSookArena("off")
-	if rt.sookArena != nil || len(rt.sookTalkOptions(sookarena.NPC)) != 0 || rt.sookRun(testDivision, c) != nil {
+	if rt.sookArena != nil || len(rt.sookTalkOptions(sookarena.NPC, true)) != 0 || rt.sookRun(testDivision, c) != nil {
 		t.Fatal("flag-off changed native routing")
 	}
 	formula := combat.Result{Damage: 123}

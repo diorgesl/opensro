@@ -41,7 +41,11 @@ import {
 import { createCharacterHierarchy } from "@/engine/foundation/animation/character-hierarchy";
 import { attachedOpacity } from "@/engine/foundation/animation/character-fade";
 import { characterBindBounds, characterPickVolume } from "@/engine/foundation/animation/character-pick-volume";
-import { selectPickCandidate, type PickCandidate } from "@/engine/foundation/animation/character-pick";
+import {
+	dropOccludedCandidates,
+	selectPickCandidate,
+	type PickCandidate
+} from "@/engine/foundation/animation/character-pick";
 import { pickVolume, pickVolumeDepth } from "@/engine/foundation/rendering/pick-volume";
 import {
 	createRibbonChain,
@@ -70,7 +74,7 @@ import {
 	CHARACTER_ASSEMBLIES,
 	CHARACTER_MODELS,
 	characterBytes,
-	CHARACTER_ACTORS,
+	RENDERED_ACTORS,
 	CHARACTER_RENDER_BYTES,
 	CHARACTER_RESIDENT_BYTES,
 	characterClothJoints,
@@ -78,7 +82,7 @@ import {
 	characterRowGlow,
 	createCharacterPlanCaches
 } from "@/engine/foundation/animation/character-budget";
-import { ROW_STATE_FLOATS } from "@/engine/foundation/rendering/geometry-instances";
+import { INSTANCE_ROW_BYTES, ROW_STATE_FLOATS } from "@/engine/foundation/rendering/geometry-instances";
 import { multiply } from "@/engine/foundation/math/pose-math";
 import { createCharacterPose } from "./animation/animation";
 import {
@@ -88,11 +92,30 @@ import {
 	prepareViewFrustum,
 	visibleFrustumSphere
 } from "@/engine/foundation/rendering/world-math";
-import type { CharacterActor, CharacterModel } from "@/engine/contracts/character";
+import type { ActorClocks, CharacterActor, CharacterModel, CharacterNode } from "@/engine/contracts/character";
 import type { DungeonBlockLight } from "@/engine/contracts/scene";
 import { dungeonPointLight } from "@/engine/foundation/rendering/dungeon-lights";
-import type { GeometryCommands, GeometryDraw, ImageCommands, ImageDraw } from "../internal/gpu-contract";
+import type { GeometryCommands, GeometryDraw, ImageCommands, ImageDraw, InstanceRows } from "../internal/gpu-contract";
 import { hypot3 } from "@/engine/foundation/math/hypot";
+import { isEffectProgramModel } from "@/engine/foundation/assets/effect-programs";
+
+/*
+================
+cpuPoseReason
+
+The first primitive that keeps a model off the GPU palette path
+(characterSharedPalette), named for the diagnostics.
+================
+*/
+function cpuPoseReason( model: CharacterModel ): string {
+	for ( const primitive of model.primitives ) {
+		if ( primitive.emission ) return "emitter";
+		if ( primitive.ribbon ) return "ribbon";
+		if ( primitive.billboard ) return "billboard";
+		if ( !primitive.geometry.joints || !primitive.geometry.weights ) return "unskinned primitive";
+	}
+	return "unknown";
+}
 
 /*
 ================
@@ -152,7 +175,7 @@ export function fillRowOpacities(
 	rows: readonly CharacterActor[],
 	opacity: ( actor: CharacterActor ) => number
 ): Float32Array {
-	if ( rows.length > CHARACTER_ACTORS ) throw Error( "Character row scratch exceeds actor limit" );
+	if ( rows.length > RENDERED_ACTORS ) throw Error( "Character row scratch exceeds actor limit" );
 	if ( !streams.rowScratch || streams.rowScratch.length < rows.length ) {
 		streams.rowScratch = new Float32Array( rows.length );
 	}
@@ -179,7 +202,7 @@ export function fillRowPointLights(
 	origin: number,
 	blocks?: readonly (readonly DungeonBlockLight[])[]
 ): Float32Array {
-	if ( rows.length > CHARACTER_ACTORS ) throw Error( "Character row scratch exceeds actor limit" );
+	if ( rows.length > RENDERED_ACTORS ) throw Error( "Character row scratch exceeds actor limit" );
 	const needed = rows.length * POINT_LIGHT_FLOATS;
 	if ( !streams.lightScratch || streams.lightScratch.length < needed ) {
 		streams.lightScratch = new Float32Array( needed );
@@ -218,6 +241,7 @@ export function fillRowPointLights(
 		lights[at + 8] = light.diffuse[0]!;
 		lights[at + 9] = light.diffuse[1]!;
 		lights[at + 10] = light.diffuse[2]!;
+		lights[at + 11] = light.attenuationQuadratic ?? 0;
 	}
 	return lights.subarray( 0, needed );
 }
@@ -237,8 +261,8 @@ array is reused by the next call.
 ================
 */
 export function createPoseOrder() {
-	let optional = new Uint8Array( CHARACTER_ACTORS );
-	let sampled = new Float64Array( CHARACTER_ACTORS );
+	let optional = new Uint8Array( RENDERED_ACTORS );
+	let sampled = new Float64Array( RENDERED_ACTORS );
 	const needed: CharacterActor[] = [];
 	const indices: number[] = [];
 	const ordered: CharacterActor[] = [];
@@ -275,7 +299,10 @@ export function createPoseOrder() {
 ================
 RibbonBuffers
 
-One ribbon primitive's vertex streams, sized for its batch's capacity.
+One ribbon primitive's vertex streams, sized for its batch's capacity, and
+the layout of the indices its draw holds: the points of each strip, in
+order (strips[0..stripCount)). Strips are packed end to end, so the indices
+are a function of that list alone; stripCount -1 is a draw never indexed.
 ================
 */
 interface RibbonBuffers {
@@ -285,15 +312,84 @@ interface RibbonBuffers {
 	readonly colors: Float32Array;
 	readonly uvs: Float32Array;
 	readonly indices: Uint32Array;
+	readonly strips: Int32Array;
+	stripCount: number;
 }
 const MAX_ATTACHMENT_DEPTH = 8;
+// A batch keeps its storage for rows down to 1 / BATCH_HELD_BANDS of its
+// capacity, and without rows for BATCH_IDLE_SECONDS of the frame clock and
+// at most BATCH_IDLE_PREPARES prepares (a clock that stands still, as a
+// paused preview's, still lets it go); heldCapacity, idleBatch. The plan
+// charges both to the render budget.
+const BATCH_HELD_BANDS = 2;
+export const BATCH_IDLE_SECONDS = 2, BATCH_IDLE_PREPARES = 1024;
 // An equipment socket's name (equipment-sockets.ts) and an effect actor's
 // model, which names its program in the effect bundle.
 const EQUIPMENT_SOCKET_PREFIX = "equipment:";
-const EFFECT_PROGRAMS = "/effects/programs.json#";
 // Missing-clip reports one renderer holds between takes: each pose evaluator
 // already reports a name once, so this only bounds an undrained owner.
 const MAX_POSE_DEGRADATIONS = 32;
+// Pose ages are reported in milliseconds of the presentation clock.
+const MS_PER_SECOND = 1000;
+// graphHolderTransform's result, consumed by advanceGraphEmitter before the
+// next emitter asks for it.
+const graphHolder = new Float32Array( 16 );
+// The identity palette root exportGlb (avatarToGlb) gives a resource whose
+// vertices have no influence.
+const UNBOUND_JOINT = "NativeUnbound";
+
+/*
+================
+bodyAncestor
+
+The body's index of a resource node's nearest ancestor the body also has
+(by name; -1 at the root), passing only identity nodes on the way:
+exportGlb's NativeModelSpace group holds NativeUnbound beside Bip01, under
+the loader's __gltf_left_handed__ root. Undefined when an ancestor the
+body lacks would move the joint.
+================
+*/
+function bodyAncestor(
+	resource: readonly CharacterNode[],
+	parent: number,
+	body: ReadonlyMap<string, number>
+): number | undefined {
+	for ( let depth = 0; parent >= 0 && depth < resource.length; depth++ ) {
+		const node = resource[parent]!, index = body.get( node.name );
+		if ( index !== undefined ) return index;
+		const identity = !node.matrix && node.translation.every( v => v === 0 ) &&
+			node.rotation[0] === 0 && node.rotation[1] === 0 && node.rotation[2] === 0 && node.rotation[3] === 1 &&
+			node.scale.every( v => v === 1 );
+		if ( !identity ) return undefined;
+		parent = node.parent;
+	}
+	return parent < 0 ? -1 : undefined;
+}
+
+/*
+================
+graphHolderTransform
+
+The holder frame a program's particle graph simulates in: the holder's
+transform under the program's header scale (an .efp v12+ header float, the
+compiled model's "effect-scale" root node, program.ts). The compiled nodes
+already sit under that root, so their positions scale with it; the graph
+read only its palette, which sized the elements but left their positions,
+sphere and cone radii and velocities at full size (v1.696 Steam Punk's
+avatar_m_steampunk.efp, scale 0.175, burst ~6x too wide). INFERENCE: the
+header scale applies to the whole program, as it does to its nodes. Every
+v1.150 program is v11 (scale 1), so native content is unchanged.
+================
+*/
+function graphHolderTransform( model: CharacterModel, transform: Float32Array ): Float32Array {
+	const scale = model.nodes[0]!.scale;
+	if ( scale[0] === 1 && scale[1] === 1 && scale[2] === 1 ) return transform;
+	graphHolder.set( transform );
+	for ( let c = 0; c < 3; c++ ) {
+		for ( let n = 0; n < 3; n++ ) graphHolder[c * 4 + n] = transform[c * 4 + n]! * scale[c]!;
+	}
+	return graphHolder;
+}
 
 /*
 ================
@@ -308,6 +404,8 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 	// that fit the existing draw budget. Actor snapshots bound both arrays.
 	const rowStreams: RowStreams = {};
 	const poseDegradations: import("@/engine/contracts/network").Degradation[] = [];
+	// Each model and reason a GPU refusal was reported for (reportGpuRefusal).
+	const reportedRefusals = new Set<string>();
 	/*
  ================
  clothRandom
@@ -435,7 +533,6 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 			clip?: string;
 		}
 	>();
-	let poseFrame = 0;
 	let frameWork: import("@/engine/contracts/runtime").FrameWork | undefined;
 	let poseSeconds = 0;
 	// Graphic option 0x16 as negated by /char (graphic-options.ts),
@@ -467,6 +564,9 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 		gids: readonly number[];
 		draws: GeometryDraw[];
 		instances: Float32Array;
+		// instances' first rows * 16 words, the view the draws take: rebuilt
+		// only when the row count changes (drawnInstances).
+		drawn: Float32Array;
 		times: Float64Array;
 		palettes: Float32Array[];
 		streams?: ReturnType<typeof createPaletteStreams>;
@@ -483,12 +583,24 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 		// palette when the cloth starts again (keptClothPalette).
 		clothInputs?: Map<number, CharacterPoseInputs>;
 		poseKey?: string;
+		// The frame clock when the plan last left the batch without rows (NaN:
+		// it has rows; idleBatch).
+		idleSince: number;
+		idlePrepares: number;
+		// Its model and the bytes its capacity costs (the plan charges an
+		// idle batch these).
+		model: string;
+		bytes: number;
 	}>();
 	// ownedModels counts the owned entries of models (decoded sources); the
 	// rest are borrowed or assembled views, so their count is the difference.
 	// deferredActors: visible actors the render budget kept from drawing;
 	// deferredBodies: those of them without emission.
 	let residentBytes = 0, ownedModels = 0, renderBytes = 0, deferredActors = 0, deferredBodies = 0;
+	// The frame plan's retained storage, charged to renderBytes: the larger
+	// capacity a batch with rows keeps (key -> capacity), and the batches
+	// without rows kept for their key's next rows.
+	const holds = new Map<string, number>(), idles = new Set<string>();
 	let retained: Set<string> | null = null;
 	// Residency depends on model membership, not interpolated poses or clocks.
 	// Snapshot the model ids: actor snapshots are mutated by the next publication.
@@ -510,6 +622,9 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 	let framePoses:
 		| Map<string, Map<number, { actor: CharacterActor; pose: ReturnType<typeof createCharacterPose>; }[]>>
 		| null = null;
+	// The pose each actor of the frame being prepared already resolved to.
+	// A body is asked once to draw and once more by every effect it holds.
+	let framePosed: Map<CharacterActor, ReturnType<typeof createCharacterPose>> | null = null;
 	let poseRequests = 0,
 		poseEvaluations = 0,
 		poseSharingHits = 0,
@@ -521,6 +636,11 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 	// stats add the live ones, so cpuEvaluations only grows: a measurement
 	// window may subtract two readings even when peers leave or change model.
 	let retiredCpuEvaluations = 0;
+	// The pose work since the renderer began, never reset, so a measurement
+	// window subtracts two readings (stats().poseWork): poses the crowd
+	// gate held, optional poses the frame budget deferred, evaluations an
+	// input forced past both gates, and the milliseconds those took.
+	const poseWork = { held: 0, deferred: 0, mandatory: 0, mandatoryMs: 0 };
 	// The culling sphere of the actor being tested, [x, y, z, radius]; reused.
 	const sphere = new Float64Array( 4 );
 	// The last main (non-preview) frame's culling inputs and
@@ -728,11 +848,30 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 	================
 	poseFor
 
-	Reuse one actor pose evaluation across geometry, attachment and socket consumers.
+	Reuse one actor pose evaluation across geometry, attachment and socket
+	consumers. Within a prepared frame an actor is resolved once
+	(resolvePose): a holder was resolved again for every effect on it, its
+	sharing lookup, level-of-detail gate and input comparison each time.
 	================
 	*/
 	function poseFor( actor: CharacterActor ) {
 		poseRequests++;
+		const posed = framePosed?.get( actor );
+		if ( posed ) return posed;
+		const pose = resolvePose( actor );
+		if ( pose ) framePosed?.set( actor, pose );
+		return pose;
+	}
+	/*
+	================
+	resolvePose
+
+	The actor's pose for its inputs: a pose another actor of the frame
+	evaluated from the same inputs, or its own, sampled when its level of
+	detail and the frame's work budget allow.
+	================
+	*/
+	function resolvePose( actor: CharacterActor ) {
 		const resource = models.get( actor.model ), model = resource?.model;
 		if ( !model ) return null;
 		const share = framePoses && !resource!.plan.emission &&
@@ -782,19 +921,23 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 			actor.animationLod?.optional === false || actor.layers?.some( layer => layer.lane === "event" ) ||
 			!!actor.boneRotation;
 		const lodAllowed = !actor.animationLod ||
-			state.lod.sample( actor.animationLod.fraction, actor.animationLod.crowded, poseFrame );
+			state.lod.sample( actor.animationLod.fraction, actor.animationLod.crowded, poseSeconds );
 		const interval = frameWork?.level() === 2 ? .1 : frameWork?.level() === 1 ? .05 : 0;
 		if (
 			optional && !mustSample && state.sampled !== undefined &&
 			(frameWork?.remaining() === 0 || poseSeconds >= state.sampled && poseSeconds - state.sampled < interval)
 		) {
 			probe?.characterCount( "cosmetic-pose-deferred" );
+			poseWork.deferred++;
 			return state.pose;
 		}
 		// A cold evaluator contains only rest transforms. Resource replacement,
 		// action entry and protected actors must initialize before any LOD gate.
-		if ( !mustSample && !lodAllowed ) return state.pose;
-		const started = optional && frameWork ? performance.now() : 0;
+		if ( !mustSample && !lodAllowed ) {
+			poseWork.held++;
+			return state.pose;
+		}
+		const started = mustSample || optional && frameWork ? performance.now() : 0;
 		state.pose.bodyVolume( actor.bodyVolume?.index, actor.bodyVolume?.female );
 		state.pose.setBoneRotation( actor.boneRotation?.bone ?? "", actor.boneRotation?.rotation ?? null );
 		if (
@@ -803,7 +946,9 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 				actor.time,
 				actor.loop,
 				actor.layers,
-				deferPoses && resource!.plan.sharedPalette
+				// An emitter's skeleton waits for a consumer: graph-drawn
+				// particles and ribbons never read it (PoseDeferral).
+				resource!.plan.emission ? "consumer" : deferPoses && resource!.plan.sharedPalette
 			)
 		) poseEvaluations++;
 		// A clip the model lacks played the rest pose (animation-pose.ts):
@@ -818,7 +963,12 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 		}
 		state.sampled = poseSeconds;
 		state.clip = actor.clip;
-		if ( optional && frameWork ) frameWork.spend( performance.now() - started );
+		const spent = started ? performance.now() - started : 0;
+		if ( optional && frameWork ) frameWork.spend( spent );
+		if ( mustSample ) {
+			poseWork.mandatory++;
+			poseWork.mandatoryMs += spent;
+		}
 		if ( share ) {
 			let samples = framePoses!.get( actor.model );
 			if ( !samples ) {
@@ -830,6 +980,26 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 			else samples.set( actor.time, [ { actor, pose: state.pose } ] );
 		}
 		return state.pose;
+	}
+	/*
+	================
+	poseAges
+
+	How old the owned poses' last samples are at the last prepared frame,
+	in milliseconds: the largest and the mean. A pose the gates held keeps
+	its age; an evaluated one is 0.
+	================
+	*/
+	function poseAges(): { max: number; mean: number; } {
+		let max = 0, sum = 0, count = 0;
+		for ( const state of ownedPoses.values() ) {
+			if ( state.sampled === undefined ) continue;
+			const age = Math.max( 0, poseSeconds - state.sampled ) * MS_PER_SECOND;
+			max = Math.max( max, age );
+			sum += age;
+			count++;
+		}
+		return { max, mean: count ? sum / count : 0 };
 	}
 	/*
 	================
@@ -1192,6 +1362,10 @@ export function createCharacters( random?: import("@/engine/contracts/presentati
 		readonly batch: CharacterBatch;
 		readonly capacity: number;
 		instancesChanged: boolean;
+		// The rows whose instance matrices writeBatchRows changed, one
+		// coalesced range [dirtyFirst, dirtyEnd); empty when first >= end.
+		dirtyFirst: number;
+		dirtyEnd: number;
 		// Borrow the renderer's scratch for this synchronous group only.
 		// Undefined when the group never fades / carries no lights.
 		streamsPrepared: boolean;
@@ -1456,7 +1630,13 @@ the next full prepare pass, so this may run between frames.
 			history.cycle !== (frame.cycles.get( actor.gid ) ?? 0)
 		) {
 			const graph = model.particleGraph ?
-				createParticleGraph( model.particleGraph, particleRandom.index, plan.particleGraph ) :
+				createParticleGraph(
+					model.particleGraph,
+					particleRandom.index,
+					plan.particleGraph,
+					// The program header scale (graphHolderTransform) as its length unit.
+					model.nodes[0]!.scale[0]!
+				) :
 				undefined;
 			history = {
 				model: actor.model,
@@ -1658,12 +1838,25 @@ the next full prepare pass, so this may run between frames.
 		if ( !transform ) return;
 		const shift = regionOffsetXZ( origin, history.origin );
 		if ( history.graph && model.particleGraph ) {
-			advanceGraphEmitter( actor, model, history, transform, shift );
+			advanceGraphEmitter( actor, model, history, graphHolderTransform( model, transform ), shift );
 		} else {
 			advanceBirthEmitter( actor, model, history, transform, shift );
 		}
 		history.origin = origin;
 		history.time = actor.time;
+	}
+	/*
+	================
+	simulateEmitters
+
+	Advance the plan's admitted emitters, in admission order: the plan
+	decides who draws, this is the particle simulation. Nothing the plan
+	reads depends on it (planDeferred places light effects on its own
+	transforms), so the order of the random table's draws is unchanged.
+	================
+	*/
+	function simulateEmitters( frame: PrepareFrame, simulated: readonly CharacterActor[] ) {
+		for ( const actor of simulated ) advanceEmitter( frame, actor, models.get( actor.model )! );
 	}
 	/*
 	================
@@ -1775,7 +1968,7 @@ the next full prepare pass, so this may run between frames.
 	function batchKey( frame: PrepareFrame, actor: CharacterActor, plan: ModelResource["plan"] ) {
 		const opacity = frame.opacity;
 		const ownBatch = () =>
-			plan.drawClocked || plan.blended || opacity( actor ) < 1 || actor.model.includes( EFFECT_PROGRAMS );
+			plan.drawClocked || plan.blended || opacity( actor ) < 1 || isEffectProgramModel( actor.model );
 		const variant = (plan.cloth ?
 			"\0cloth:" + actor.gid :
 			"") +
@@ -1827,6 +2020,8 @@ the next full prepare pass, so this may run between frames.
 	The bytes of the shared meshes in meshes that the frame plan has not
 	charged yet (charged, by positions array); with mark, they become
 	charged. The device keeps one GPU copy of each, whatever batches draw it.
+	A plan lists each of its meshes once (character-render-plan.ts), so only
+	another batch can have charged one.
 	================
 	*/
 	function meshCharge(
@@ -1835,15 +2030,12 @@ the next full prepare pass, so this may run between frames.
 		mark: boolean
 	): number {
 		let bytes = 0;
-		const counted: (readonly unknown[])[] = [];
 		for ( const mesh of meshes ) {
 			const list = charged.get( mesh.positions );
-			if (
-				list?.some( arrays => sameMesh( arrays, mesh.arrays ) ) ||
-				counted.some( arrays => sameMesh( arrays, mesh.arrays ) )
-			) continue;
+			let known = false;
+			for ( let i = 0; list && i < list.length && !known; i++ ) known = sameMesh( list[i]!, mesh.arrays );
+			if ( known ) continue;
 			bytes += mesh.bytes;
-			counted.push( mesh.arrays );
 			if ( !mark ) continue;
 			if ( list ) list.push( mesh.arrays );
 			else charged.set( mesh.positions, [ mesh.arrays ] );
@@ -1900,9 +2092,14 @@ the next full prepare pass, so this may run between frames.
 		const needed = new Set<number>(), particleNeeded = new Set<number>(), emitters = new Set<number>();
 		const refused = new Set<number>(), keys = new Map<CharacterActor, string>(), rows = new Map<string, number>();
 		const charged = new Map<Float32Array, (readonly unknown[])[]>();
+		// The admitted emitters in admission order: simulateEmitters advances
+		// them after the plan, in this order (it is the random table's).
+		const simulated: CharacterActor[] = [];
 		renderBytes = materialClocks.bytes() + retainedBytes( frame );
 		deferredActors = deferredBodies = 0;
 		// A refused actor leaves capacity for cheaper actors that follow it.
+		// Admission charges planned storage only: what batches keep beyond it
+		// (retainBatches) takes what is left after every actor.
 		const admit = ( actor: CharacterActor, cost: { key: string | undefined; bytes: number; } ) => {
 			if ( !Number.isSafeInteger( cost.bytes ) || cost.bytes < 0 ) return false;
 			if ( renderBytes + cost.bytes > CHARACTER_RENDER_BYTES ) return false;
@@ -1935,7 +2132,7 @@ the next full prepare pass, so this may run between frames.
 			}
 			emitters.add( actor.gid );
 			for ( const value of chain ) particleNeeded.add( value.gid );
-			advanceEmitter( frame, actor, resource );
+			simulated.push( actor );
 		};
 		for ( const actor of frame.frameActors ) {
 			if ( emitterCandidate( frame, actor ) ) admitEmitter( actor );
@@ -1967,7 +2164,114 @@ the next full prepare pass, so this may run between frames.
 			if ( group ) group.push( actor );
 			else grouped.set( key, [ actor ] );
 		}
-		return { grouped, needed, visible, particleNeeded };
+		retainBatches( frame, grouped, charged );
+		return { grouped, needed, visible, particleNeeded, simulated };
+	}
+	/*
+	================
+	retainBatches
+
+	Spend what the admitted actors left of the render budget on storage the
+	batches already hold: first a batch's larger capacity (heldCapacity),
+	then the batches without rows (idleBatch), each while it fits. Runs
+	after admission, so keeping storage never refuses an actor.
+	================
+	*/
+	function retainBatches(
+		frame: PrepareFrame,
+		grouped: ReadonlyMap<string, CharacterActor[]>,
+		charged: Map<Float32Array, (readonly unknown[])[]>
+	) {
+		holds.clear();
+		idles.clear();
+		for ( const [key, rows] of grouped ) {
+			const plan = models.get( rows[0]!.model )!.plan, hold = heldCapacity( frame, key, plan, rows.length );
+			if ( !hold ) continue;
+			const bytes = plan.batchBytes( hold ) - plan.batchBytes( rows.length );
+			if ( renderBytes + bytes > CHARACTER_RENDER_BYTES ) continue;
+			renderBytes += bytes;
+			holds.set( key, hold );
+		}
+		for ( const [key, batch] of batches ) {
+			if ( grouped.has( key ) || !idleEligible( frame, batch ) ) continue;
+			const plan = models.get( batch.model )?.plan;
+			if ( !plan ) continue;
+			const bytes = batch.bytes + meshCharge( charged, plan.meshes, false );
+			if ( renderBytes + bytes > CHARACTER_RENDER_BYTES ) continue;
+			meshCharge( charged, plan.meshes, true );
+			renderBytes += bytes;
+			idles.add( key );
+		}
+	}
+	/*
+	================
+	keptBatch
+
+	Whether batch can carry rows as it is. A batch keeps its storage and
+	draws while its rows still fit: the same capacity, or one power-of-two
+	band larger (a crowd's effects start and end every second; shrinking
+	re-uploaded every draw of the batch). Exact-capacity batches (ribbons)
+	and a frame under budget pressure keep the planned capacity only.
+	================
+	*/
+	function keptBatch( frame: PrepareFrame, id: string, batch: CharacterBatch, rows: readonly CharacterActor[] ) {
+		if ( !batch.signature.startsWith( String( frame.preview ) + ":" ) ) return false;
+		const capacity = models.get( rows[0]!.model )!.plan.capacity( rows.length );
+		return batch.capacity === capacity || holds.get( id ) === batch.capacity;
+	}
+	/*
+	================
+	heldCapacity
+
+	The larger capacity key's batch may keep for count rows (0: none): one
+	band above the planned capacity, never an exact-capacity batch, and
+	never a one-row glow batch, whose glow is the material uniform (a
+	larger batch would draw it through the row states).
+	================
+	*/
+	function heldCapacity( frame: PrepareFrame, key: string, plan: ModelResource["plan"], count: number ) {
+		const batch = batches.get( key );
+		if ( !batch || plan.exactCapacity || !batch.signature.startsWith( String( frame.preview ) + ":" ) ) return 0;
+		const capacity = plan.capacity( count );
+		if ( batch.capacity <= capacity || batch.capacity > capacity * BATCH_HELD_BANDS ) return 0;
+		return capacity === 1 && plan.rowGlow ? 0 : batch.capacity;
+	}
+	/*
+	================
+	idleEligible
+
+	Whether a batch without rows may stay: the same preview, and at most
+	BATCH_IDLE_SECONDS of the frame clock since it lost its rows (a clock
+	that went back starts over).
+	================
+	*/
+	function idleEligible( frame: PrepareFrame, batch: CharacterBatch ) {
+		if ( !batch.signature.startsWith( String( frame.preview ) + ":" ) ) return false;
+		if ( !Number.isFinite( batch.idleSince ) || frame.seconds < batch.idleSince ) return true;
+		return frame.seconds - batch.idleSince <= BATCH_IDLE_SECONDS && batch.idlePrepares < BATCH_IDLE_PREPARES;
+	}
+	/*
+	================
+	idleBatch
+
+	Whether a batch the plan left without rows stays for its key's next
+	rows (the next cast of the same effect) instead of releasing its draws:
+	the plan charged it (idles). An idle batch names no actor, so picking
+	and shadows skip it, and it draws nothing (prepare submits planned
+	groups only).
+	================
+	*/
+	function idleBatch( frame: PrepareFrame, id: string, batch: CharacterBatch ) {
+		if ( !idles.has( id ) ) return false;
+		if ( !Number.isFinite( batch.idleSince ) || frame.seconds < batch.idleSince ) {
+			batch.idleSince = frame.seconds;
+			batch.idlePrepares = 0;
+			batch.signature = String( frame.preview ) + ":";
+			batch.gids = [];
+			batch.poseKey = undefined;
+		}
+		batch.idlePrepares++;
+		return true;
 	}
 	/*
 	================
@@ -1984,15 +2288,12 @@ the next full prepare pass, so this may run between frames.
 	) {
 		for ( const [id, batch] of batches ) {
 			const rows = grouped.get( id );
-			const capacity = rows ? models.get( rows[0]!.model )!.plan.capacity( rows.length ) : 0;
-			if (
-				!rows || batch.capacity !== capacity || !batch.signature.startsWith( String( frame.preview ) + ":" )
-			) {
-				for ( const draw of batch.draws ) {
-					frame.geometry.release( draw );
-				}
-				batches.delete( id );
+			if ( rows ? keptBatch( frame, id, batch, rows ) : idleBatch( frame, id, batch ) ) continue;
+			for ( const draw of batch.draws ) {
+				frame.geometry.release( draw );
 			}
+			batches.delete( id );
+			probe?.characterCount( "batch-releases" );
 		}
 		for ( const gid of poses.keys() ) {
 			if ( !needed.has( gid ) ) {
@@ -2077,23 +2378,6 @@ the next full prepare pass, so this may run between frames.
 			}
 		}
 		return matrix;
-	}
-	/*
-	================
-	releaseUngrouped
-
-	Release batches the plan left without rows.
-	================
-	*/
-	function releaseUngrouped( frame: PrepareFrame, grouped: ReadonlyMap<string, CharacterActor[]> ) {
-		for ( const [id, batch] of batches ) {
-			if ( !grouped.has( id ) ) {
-				for ( const draw of batch.draws ) {
-					frame.geometry.release( draw );
-				}
-				batches.delete( id );
-			}
-		}
 	}
 	// ============================================================================
 	//
@@ -2238,9 +2522,7 @@ the next full prepare pass, so this may run between frames.
 		const capacity = plan.capacity( rows.length );
 		let batch = batches.get( id );
 		const membershipChanged = batch?.signature !== signature;
-		if (
-			!batch || batch.capacity !== capacity || !batch.signature.startsWith( String( frame.preview ) + ":" )
-		) {
+		if ( !batch || !keptBatch( frame, id, batch, rows ) ) {
 			if ( batch ) {
 				for ( const draw of batch.draws ) {
 					frame.geometry.release( draw );
@@ -2249,12 +2531,14 @@ the next full prepare pass, so this may run between frames.
 			const streams = plan.sharedPalette ?
 				createPaletteStreams( model, capacity ) :
 				undefined;
+			const instances = new Float32Array( capacity * 16 );
 			batch = {
 				signature,
 				capacity,
 				gids: rows.map( row => row.gid ),
 				draws: [],
-				instances: new Float32Array( capacity * 16 ),
+				instances,
+				drawn: instances.subarray( 0, 0 ),
 				times: new Float64Array( capacity ).fill( NaN ),
 				streams,
 				palettes: streams ?
@@ -2273,16 +2557,35 @@ the next full prepare pass, so this may run between frames.
 						new Float32Array( capacity * 8 ) :
 						undefined
 				),
-				ribbons: []
+				ribbons: [],
+				idleSince: NaN,
+				idlePrepares: 0,
+				model: rows[0]!.model,
+				bytes: plan.batchBytes( capacity )
 			};
 			batches.set( id, batch );
+			probe?.characterCount( "batch-creations" );
 		}
+		// A kept batch starts its cloth afresh where a batch used to be made
+		// anew: back from idle, or at a row count whose planned capacity
+		// differs. Its solvers' state (clothStreams, cloth, clothInputs) is
+		// the last wearer's, which a new wearer must not inherit.
+		const revived = Number.isFinite( batch.idleSince ) ||
+			plan.capacity( Math.max( batch.gids.length, 1 ) ) !== capacity;
+		if ( revived ) {
+			batch.clothStreams = undefined;
+			batch.cloth = undefined;
+			batch.clothInputs = undefined;
+		}
+		batch.idleSince = NaN;
+		const countChanged = batch.gids.length !== rows.length;
 		if ( membershipChanged ) {
 			batch.signature = signature;
 			batch.gids = rows.map( row => row.gid );
 			batch.poseKey = undefined;
 		}
-		return { batch, capacity, membershipChanged };
+		// A kept batch may hold a band more than the rows plan (keptBatch).
+		return { batch, capacity: batch.capacity, countChanged };
 	}
 	/*
 	================
@@ -2335,6 +2638,86 @@ the next full prepare pass, so this may run between frames.
 	}
 	/*
 	================
+	markDirty
+
+	Row i's instance matrix changed: widen the group's dirty range.
+	================
+	*/
+	function markDirty( group: GroupFrame, i: number ) {
+		group.instancesChanged = true;
+		if ( i < group.dirtyFirst ) group.dirtyFirst = i;
+		if ( i + 1 > group.dirtyEnd ) group.dirtyEnd = i + 1;
+	}
+	/*
+	================
+	stableSlots
+
+	Order rows by the rows the batch drew last frame: each staying actor
+	keeps its row, arrivals take the rows of departures in gid order, a
+	departure's row left over takes the last row (so one row moves, not
+	every row after it), and other arrivals append. Only the changed rows'
+	instances upload (dirty ranges).
+	================
+	*/
+	function stableSlots( previous: readonly number[], rows: CharacterActor[] ) {
+		const byGid = new Map<number, CharacterActor>();
+		for ( const actor of rows ) byGid.set( actor.gid, actor );
+		const slots: (CharacterActor | null)[] = previous.map( gid => {
+			const actor = byGid.get( gid ) ?? null;
+			if ( actor ) byGid.delete( gid );
+			return actor;
+		} );
+		const arrivals = [ ...byGid.values() ].sort( ( a, b ) => a.gid - b.gid );
+		let next = 0;
+		for ( let i = 0; i < slots.length && next < arrivals.length; i++ ) {
+			if ( !slots[i] ) slots[i] = arrivals[next++]!;
+		}
+		for ( let i = 0; i < slots.length; i++ ) {
+			if ( slots[i] ) continue;
+			while ( slots.length > i && !slots[slots.length - 1] ) slots.pop();
+			if ( slots.length > i ) slots[i] = slots.pop()!;
+		}
+		rows.length = 0;
+		for ( const actor of slots ) rows.push( actor! );
+		for ( ; next < arrivals.length; next++ ) rows.push( arrivals[next]! );
+	}
+	/*
+	================
+	instanceRows
+
+	The rows primitive draws must upload when only matrices changed: the
+	coalesced dirty range, or every row otherwise. Counts the upload.
+	================
+	*/
+	function instanceRows( group: GroupFrame, full: boolean ): InstanceRows | undefined {
+		const rows = full ? undefined : { first: Math.min( group.dirtyFirst, group.rows.length ), end: group.dirtyEnd };
+		const uploaded = rows ? Math.max( 0, rows.end - rows.first ) : group.rows.length;
+		probe?.characterCount( "instance-uploads" );
+		probe?.characterCount( "instance-upload-bytes", uploaded * INSTANCE_ROW_BYTES );
+		return rows;
+	}
+	/*
+	================
+	reportGpuRefusal
+
+	A pose the GPU skeleton pass refused drew in the bind pose: no CPU
+	palette stands in for it. A development build throws, naming the model
+	and the reason, so the case is migrated to the GPU; a release reports it
+	once as degraded and keeps drawing.
+	================
+	*/
+	function reportGpuRefusal( model: string, reason: string ) {
+		const key = model + ": " + reason;
+		if ( reportedRefusals.has( key ) ) return;
+		reportedRefusals.add( key );
+		const message = `GPU skeleton pass refused a pose of ${model}: ${reason}`;
+		if ( import.meta.env?.DEV ) throw Error( message );
+		if ( poseDegradations.length < MAX_POSE_DEGRADATIONS ) {
+			poseDegradations.push( { code: "gpu-pose-refused", message } );
+		}
+	}
+	/*
+	================
 	writeBatchRows
 
 	Publish the rows' poses: shared palette streams, then each row's instance
@@ -2343,7 +2726,7 @@ the next full prepare pass, so this may run between frames.
 	*/
 	function writeBatchRows( frame: PrepareFrame, group: GroupFrame ) {
 		const { rows, model, plan, batch } = group, geometry = frame.geometry, view = frame.view;
-		batch.streams?.update(
+		const refusals = batch.streams?.update(
 			rows.map( actor => {
 				const state = poses.get( actor.gid );
 				if ( !state || state.model !== actor.model ) throw Error( "Missing prepared character pose" );
@@ -2354,6 +2737,7 @@ the next full prepare pass, so this may run between frames.
 			geometry.prepareGpuBones,
 			model
 		);
+		for ( const reason of refusals ?? [] ) reportGpuRefusal( rows[0]!.model, reason );
 		for ( let i = 0; i < rows.length; i++ ) {
 			const actor = rows[i]!;
 			// The needed-pose phase evaluates every admitted actor.
@@ -2364,7 +2748,7 @@ the next full prepare pass, so this may run between frames.
 			const transform = actorTransform( frame, actor );
 			if ( !transform ) {
 				batch.instances.fill( 0, i * 16, i * 16 + 16 );
-				group.instancesChanged = true;
+				markDirty( group, i );
 				continue;
 			}
 			let moved = false;
@@ -2376,7 +2760,7 @@ the next full prepare pass, so this may run between frames.
 			}
 			if ( moved ) {
 				batch.instances.set( transform, i * 16 );
-				group.instancesChanged = true;
+				markDirty( group, i );
 			}
 			for ( let p = 0; p < model.primitives.length; p++ ) {
 				const primitive = model.primitives[p]!, offset = i * primitive.joints.length * 16;
@@ -2480,8 +2864,10 @@ the next full prepare pass, so this may run between frames.
 					Math.floor( age * ribbon.fps )
 				),
 				at = Math.min( material.colors.length / 4 - 1, Math.floor( age * material.fps ) );
+			// A graph element's frame already carries the header scale
+			// (graphHolderTransform); a birth's frame does not.
 			const scale = hypot3( matrices[b * 16]!, matrices[b * 16 + 1]!, matrices[b * 16 + 2]! ) *
-				group.model.nodes[0]!.scale[0]!;
+				(graph ? 1 : group.model.nodes[0]!.scale[0]!);
 			pushRibbonPoint(
 				points,
 				matrices,
@@ -2517,12 +2903,15 @@ the next full prepare pass, so this may run between frames.
 				positions: new Float32Array( capacity * 3 ),
 				colors: new Float32Array( capacity * 4 ),
 				uvs: new Float32Array( capacity * 2 ),
-				indices: new Uint32Array( capacity * 3 )
+				indices: new Uint32Array( capacity * 3 ),
+				// A strip is two vertices a point, and has a point at least.
+				strips: new Int32Array( capacity / 2 ),
+				stripCount: -1
 			};
 			batch.ribbons[p] = ribbon;
 		}
-		const { positions, colors, uvs, indices } = ribbon;
-		let vertex = 0, index = 0;
+		const { positions, colors, uvs, indices, strips } = ribbon;
+		let vertex = 0, index = 0, strip = 0, relaid = false;
 		for ( const actor of rows ) {
 			collectRibbonGroups( frame, group, p, actor );
 			for ( const points of ribbonGroups ) {
@@ -2530,10 +2919,21 @@ the next full prepare pass, so this may run between frames.
 				else ribbonPolyline( points, ribbonDrawn );
 				if ( !ribbonDrawn.count ) continue;
 				ribbonStrip( ribbonDrawn, view!, ribbon, vertex, index, ribbonWork );
+				if ( strips[strip] !== ribbonDrawn.count ) {
+					strips[strip] = ribbonDrawn.count;
+					relaid = true;
+				}
+				strip++;
 				vertex += ribbonDrawn.count * 2;
 				index += (ribbonDrawn.count - 1) * 6;
 			}
 		}
+		// The strips move every frame; their indices change only when an
+		// element is born or expires (a tick), so most frames upload none.
+		// Uploading them every frame was 42 queue writes a frame at 120
+		// effects (#4692).
+		if ( strip !== ribbon.stripCount ) relaid = true;
+		ribbon.stripCount = strip;
 		// The stream is reused: clear what the last frame wrote past this one.
 		// Only vertices either frame wrote can differ from the uploaded stream.
 		const touched = Math.max( vertex, ribbon.used );
@@ -2566,7 +2966,7 @@ the next full prepare pass, so this may run between frames.
 			geometry.updatePositions( draw, positions, colors, uvs, touched ? ribbonRange : [] );
 			if ( preview ) geometry.updateTransform( draw, view! );
 		}
-		geometry.updateIndices( draw, indices.subarray( 0, index ) );
+		if ( relaid ) geometry.updateIndices( draw, indices.subarray( 0, index ) );
 		probe?.characterCount( "ribbon-vertices", vertex );
 		return draw;
 	}
@@ -2828,26 +3228,25 @@ the next full prepare pass, so this may run between frames.
 			(batch.clothStreams ??= new Map()).set( p, cloth );
 		}
 		let draw = batch.draws[p];
-		const placementChanged = !draw || group.instancesChanged || fading || appearance || pointLights ||
-			stream?.mappingChanged;
+		const full = !draw || fading || !!appearance || !!pointLights || !!stream?.mappingChanged;
 		if ( !draw ) draw = uploadPrimitive( frame, group, p, batch.instances, stream?.offsets );
 		// Cloth draws never enter the particle compute writer.
-		if ( placementChanged ) {
+		if ( group.instancesChanged || full ) {
 			draw = geometry.updateInstances(
 				draw,
 				instances,
 				group.opacities,
 				appearance?.subarray( 0, instances.length / 2 ),
 				pointLights,
-				stream?.offsets.subarray( 0, rows.length )
+				stream?.offsets.subarray( 0, rows.length ),
+				instanceRows( group, full )
 			);
 		}
 		batch.draws[p] = draw;
 		const palette = batch.palettes[p]!;
 		if ( cloth ) {
 			if ( stream ) {
-				boneUploadBytes +=
-					geometry.updateBones( draw, stream.data.subarray( 0, stream.length ), stream.revision ) ?? 0;
+				boneUploadBytes += geometry.updateBones( draw, stream.words, stream.revision ) ?? 0;
 			} else {
 				const upload = palette.subarray( 0, rows.length * primitive.joints.length * 16 );
 				boneUploadBytes += upload.byteLength;
@@ -2893,8 +3292,7 @@ the next full prepare pass, so this may run between frames.
 		const geometry = frame.geometry;
 		const { preview, view } = frame, { rows, batch, fading, capacity } = group;
 		const { instances, appearance, pointLights } = streams, primitive = group.model.primitives[p]!;
-		const stream = batch.streams?.streams[p],
-			paletteOffsets = stream?.offsets.subarray( 0, rows.length );
+		const stream = batch.streams?.streams[p];
 		let draw = batch.draws[p];
 		if ( !draw ) {
 			draw = uploadPrimitive( frame, group, p, batch.instances, stream?.offsets );
@@ -2906,21 +3304,22 @@ the next full prepare pass, so this may run between frames.
 					group.opacities,
 					appearance?.subarray( 0, instances.length / 2 ),
 					pointLights,
-					paletteOffsets
+					stream?.offsets.subarray( 0, rows.length ),
+					instanceRows( group, true )
 				);
 				batch.draws[p] = draw;
 			}
 		} else {
-			if (
-				group.instancesChanged || fading || appearance || pointLights || stream?.mappingChanged
-			) {
+			const full = fading || !!appearance || !!pointLights || !!stream?.mappingChanged;
+			if ( group.instancesChanged || full ) {
 				draw = geometry.updateInstances(
 					draw,
 					instances,
 					group.opacities,
 					appearance?.subarray( 0, instances.length / 2 ),
 					pointLights,
-					paletteOffsets
+					stream?.offsets.subarray( 0, rows.length ),
+					instanceRows( group, full )
 				);
 			}
 			batch.draws[p] = draw;
@@ -2932,12 +3331,23 @@ the next full prepare pass, so this may run between frames.
 			if ( preview ) geometry.updateTransform( draw, view! );
 		}
 		if ( stream ) {
-			boneUploadBytes +=
-				geometry.updateBones( draw, stream.data.subarray( 0, stream.length ), stream.revision ) ??
-					0;
+			boneUploadBytes += geometry.updateBones( draw, stream.words, stream.revision ) ??
+				0;
 		}
 		updateModifiers( geometry, group, draw, p, true );
 		return draw;
+	}
+	/*
+	================
+	drawnInstances
+
+	The batch's instance words for rows rows, kept while the count holds:
+	every primitive of every batch took a new view each frame.
+	================
+	*/
+	function drawnInstances( batch: CharacterBatch, rows: number ): Float32Array {
+		if ( batch.drawn.length !== rows * 16 ) batch.drawn = batch.instances.subarray( 0, rows * 16 );
+		return batch.drawn;
 	}
 	/*
 	================
@@ -2965,7 +3375,7 @@ the next full prepare pass, so this may run between frames.
 		}
 		const streams: PrimitiveRows = {
 			appearance: writeAppearance( group, p ),
-			instances: group.batch.instances.subarray( 0, group.rows.length * 16 ),
+			instances: drawnInstances( group.batch, group.rows.length ),
 			pointLights: group.pointLights
 		};
 		if ( primitive.cloth ) return drawCloth( frame, group, p, streams );
@@ -2985,11 +3395,15 @@ the next full prepare pass, so this may run between frames.
 		// Glow wearers drew a batch each, in frame order, before the row
 		// states merged them: their rows keep frame order, so actors stacked
 		// on one spot overlap as before. Every other batch keeps gid order.
+		// A translucent batch (blended, fading or an effect) keeps gid order,
+		// its overlap order. An opaque batch keeps each actor's row (stableSlots).
 		if ( !(resource.plan.equipmentGlow && hasMaterialClocks && materialClocks.get( rows[0]! )) ) {
-			rows.sort( ( a, b ) => a.gid - b.gid );
+			if ( frame.opacity( rows[0]! ) < 1 || resource.effect || resource.plan.blended ) {
+				rows.sort( ( a, b ) => a.gid - b.gid );
+			} else stableSlots( batches.get( id )?.gids ?? [], rows );
 		}
 		residentTextures( resource, frame.images );
-		const { batch, capacity, membershipChanged } = admitBatch( frame, id, rows, resource );
+		const { batch, capacity, countChanged } = admitBatch( frame, id, rows, resource );
 		const fading = frame.opacity( rows[0]! ) < 1;
 		const group: GroupFrame = {
 			id,
@@ -3001,7 +3415,11 @@ the next full prepare pass, so this may run between frames.
 			modifierClocks: hasMaterialClocks ? materialClocks.get( rows[0]! ) : undefined,
 			batch,
 			capacity,
-			instancesChanged: membershipChanged,
+			// A row's new actor changes its matrix (writeBatchRows); a new
+			// count changes the drawn instances.
+			instancesChanged: countChanged,
+			dirtyFirst: rows.length,
+			dirtyEnd: 0,
 			streamsPrepared: false,
 			opacities: undefined,
 			pointLights: undefined
@@ -3215,7 +3633,13 @@ the next full prepare pass, so this may run between frames.
 		Resolve world selection against visible actor volumes in ray order.
 		================
 		*/
-		pick( rays: readonly PickRay[], excluded: number, blindHeld = false, filtered = false ) {
+		pick(
+			rays: readonly PickRay[],
+			excluded: number,
+			blindHeld = false,
+			filtered = false,
+			visible?: ( ray: number, depth: number ) => boolean
+		) {
 			const current = snapshots.index, ride = current.get( excluded )?.mountedOn;
 			// Native 856540 uses the aggregate transformed box, independent of
 			// texture alpha and animated limb triangles. Preserve actor order.
@@ -3254,7 +3678,11 @@ the next full prepare pass, so this may run between frames.
 			// here used to hand such clicks to the farther confirmed body -
 			// the transport - and is removed for the native rule (thread
 			// 1562057167144493107 item 7).
-			const result = selectPickCandidate( candidates );
+			// #4125 (owner ruling 2026-11-23): when the caller supplies the
+			// scenery test, a candidate every hit ray loses to scenery is
+			// dropped first (dropOccludedCandidates); the nearest-box rule
+			// above then runs unchanged over what the player can see.
+			const result = selectPickCandidate( visible ? dropOccludedCandidates( candidates, visible ) : candidates );
 			if ( !result ) return null;
 			// 692680: a mounted winner answers with its rider, as does a linked ride.
 			const rider = actors.find( actor => actor.mountedOn === result!.gid ),
@@ -3304,16 +3732,24 @@ the next full prepare pass, so this may run between frames.
 					parents.add( child.gid );
 				}
 			}
-			// The worn items' effect glows (a rare weapon's itemrare rows, a
-			// garment's ambient set): effect actors on an equipment socket of
-			// the character. The doll runs no occlusion query, so they draw
-			// without the world's deferred-particle gate.
+			// The worn items' effects: a rare weapon's itemrare rows and a
+			// garment's ambient set ride an equipment socket of the character,
+			// and an animated worn handle (an avatar's wings, a garment's own
+			// skeleton) carries its ambient set on its own bones, emitted onto
+			// the handle's actor. Both belong to the composite the native doll
+			// rebuilds (8EAA90), so both follow it; effects the world hung on
+			// the character itself (skill and buff decorations) are no part of
+			// the composite and stay out. The doll runs no occlusion query, so
+			// they draw without the world's deferred-particle gate.
 			for ( const child of candidates ) {
 				if (
 					!child.attachment || !parents.has( child.attachment.gid ) ||
-					!child.attachment.bone?.startsWith( EQUIPMENT_SOCKET_PREFIX ) ||
-					!child.model.includes( EFFECT_PROGRAMS )
+					!isEffectProgramModel( child.model )
 				) {
+					continue;
+				}
+				const onWornHandle = child.attachment.gid !== gid;
+				if ( !onWornHandle && !child.attachment.bone?.startsWith( EQUIPMENT_SOCKET_PREFIX ) ) {
 					continue;
 				}
 				const childResource = models.get( child.model );
@@ -3384,7 +3820,7 @@ the next full prepare pass, so this may run between frames.
 			models.set( id, {
 				model,
 				plan: createCharacterRenderPlan( model, planCaches ),
-				effect: id.includes( EFFECT_PROGRAMS ),
+				effect: isEffectProgramModel( id ),
 				images: [ ...images ],
 				textures: [],
 				owned: false,
@@ -3476,13 +3912,31 @@ the next full prepare pass, so this may run between frames.
 					sharedPaletteSamples = 0,
 					clothSamples = 0,
 					gpuPaletteSamples = 0;
+				// Why a pose stays on the CPU: its model's first primitive the
+				// GPU palette path cannot take (characterSharedPalette).
+				const cpuModels = new Map<string, { actors: number; reason: string; }>();
+				// Why the GPU sampler refused each pose it did not take (gpuRefusal).
+				const cpuSampleReasons: Record<string, number> = {};
 				for ( const state of poses.values() ) {
 					if ( unique.has( state.pose ) ) continue;
 					unique.add( state.pose );
+					const resource = models.get( state.model );
+					if ( resource && !resource.plan.sharedPalette ) {
+						const row = cpuModels.get( state.model );
+						if ( row ) row.actors++;
+						else cpuModels.set( state.model, { actors: 1, reason: cpuPoseReason( resource.model ) } );
+					}
 					const sample = state.pose.gpuSample();
-					if ( !sample ) continue;
+					if ( !sample ) {
+						const reason = state.pose.gpuRefusal() ?? "unknown";
+						cpuSampleReasons[reason] = (cpuSampleReasons[reason] ?? 0) + 1;
+						continue;
+					}
 					gpuSamples++;
-					if ( sample.clip.channels.every( channel => channel.interpolation === "LINEAR" ) ) linearSamples++;
+					const linear = sample.layers.every( layer =>
+						layer.clip.channels.every( channel => channel.interpolation === "LINEAR" )
+					);
+					if ( linear ) linearSamples++;
 					const plan = models.get( state.model )?.plan;
 					if ( plan?.sharedPalette ) sharedPaletteSamples++;
 					if ( plan?.cloth ) clothSamples++;
@@ -3501,11 +3955,16 @@ the next full prepare pass, so this may run between frames.
 					linearSamples,
 					sharedPaletteSamples,
 					clothSamples,
-					gpuPaletteSamples
+					gpuPaletteSamples,
+					cpuSampleReasons,
+					cpuModels: [ ...cpuModels ]
+						.map( ( [model, row] ) => ({ model, ...row }) )
+						.sort( ( a, b ) => b.actors - a.actors )
 				};
 			}
 			let liveOwnedCpuEvaluations = 0;
 			for ( const state of ownedPoses.values() ) liveOwnedCpuEvaluations += state.pose.cpuEvaluations();
+			const ages = poseAges();
 			return {
 				poseEligibility,
 				cullSlack,
@@ -3528,7 +3987,8 @@ the next full prepare pass, so this may run between frames.
 				residencyPasses,
 				gpuAnimation: gpuAnimation?.(),
 				liveOwnedCpuEvaluations,
-				cpuEvaluations: retiredCpuEvaluations + liveOwnedCpuEvaluations
+				cpuEvaluations: retiredCpuEvaluations + liveOwnedCpuEvaluations,
+				poseWork: { ...poseWork, ageMaxMs: ages.max, ageMeanMs: ages.mean }
 			};
 		},
 		/*
@@ -3633,7 +4093,7 @@ the next full prepare pass, so this may run between frames.
 				models.set( id, {
 					model: admitted,
 					plan: createCharacterRenderPlan( admitted, planCaches ),
-					effect: id.includes( EFFECT_PROGRAMS ),
+					effect: isEffectProgramModel( id ),
 					images: [ ...images ],
 					textures: [],
 					owned: true,
@@ -3698,10 +4158,25 @@ the next full prepare pass, so this may run between frames.
 				}
 				const offset = pixels.length;
 				pixels.push( ...resource.images );
+				for ( const [i, primitive] of primitives.entries() ) {
+					if ( part.skins?.includes( primitive.name ) ) primitives[i] = { ...primitive, image: offset };
+				}
 				for ( const primitive of resource.model.primitives ) {
 					if ( part.parts.includes( primitive.name.replace( /^part:/, "" ) ) ) {
 						const joints = primitive.joints.map( joint => {
-							const name = resource.model.nodes[joint]!.name, index = nodes.get( name );
+							const node = resource.model.nodes[joint]!, name = node.name;
+							let index = nodes.get( name );
+							// exportGlb adds this model-space identity joint only to
+							// resources with unbound vertices (the v1.696 female
+							// Plague Doctor); carry it over when the body has none.
+							if ( index === undefined && name === UNBOUND_JOINT ) {
+								const parent = bodyAncestor( resource.model.nodes, node.parent, nodes );
+								if ( parent !== undefined ) {
+									index = assembledNodes.length;
+									assembledNodes = [ ...assembledNodes, { ...node, parent } ];
+									nodes.set( name, index );
+								}
+							}
 							if ( index === undefined ) {
 								throw new Error( `Attachment joint ${name} is absent from body` );
 							}
@@ -3730,7 +4205,7 @@ the next full prepare pass, so this may run between frames.
 			models.set( id, {
 				model: assembled,
 				plan: createCharacterRenderPlan( assembled, planCaches ),
-				effect: id.includes( EFFECT_PROGRAMS ),
+				effect: isEffectProgramModel( id ),
 				images: pixels,
 				textures: [],
 				owned: false,
@@ -3771,12 +4246,16 @@ the next full prepare pass, so this may run between frames.
 		Publish the frame actor lists used by poses, picking and rendering.
 		================
 		*/
-		actors( value: readonly CharacterActor[], portraitActors: readonly CharacterActor[] = [] ) {
+		actors(
+			value: readonly CharacterActor[],
+			portraitActors: readonly CharacterActor[] = [],
+			clocks?: ActorClocks
+		) {
 			const portraitRevision = portraitSnapshots.modelRevision();
-			portraits = portraitSnapshots.update( portraitActors );
+			portraits = portraitSnapshots.update( portraitActors, clocks );
 			if ( portraitSnapshots.modelRevision() !== portraitRevision ) residencyDirty = true;
 			const revision = snapshots.modelRevision();
-			actors = snapshots.update( value );
+			actors = snapshots.update( value, clocks );
 			requestedAssemblies.clear();
 			for ( const gid of particleSnapshots.keys() ) {
 				if ( !snapshots.index.has( gid ) ) particleSnapshots.delete( gid );
@@ -3873,7 +4352,6 @@ the next full prepare pass, so this may run between frames.
 			if ( !charactersShown ) return [];
 			poseSeconds = seconds;
 			probe?.characterBegin();
-			poseFrame++;
 			deferred.begin( seconds, hasDeferred ? actors : [], deferredEnabled, night );
 			deferPoses = !!geometry.prepareGpuBones;
 			gpuAnimation = geometry.gpuAnimationStats;
@@ -3886,6 +4364,7 @@ the next full prepare pass, so this may run between frames.
 				frameGroups =
 					0;
 			framePoses = new Map();
+			framePosed = new Map();
 			const { frameActors, cycles } = sampleFrameActors();
 			if ( residencyDirty ) retireResidency( geometry, images, frameActors );
 			if ( hasMaterialClocks ) {
@@ -3915,12 +4394,15 @@ the next full prepare pass, so this may run between frames.
 				prepareViewFrustum
 			);
 			testHeld( frame, frusta );
-			const { grouped, needed, visible, particleNeeded } = planBatches( frame, selectBodies( frame, frusta ) );
+			const { grouped, needed, visible, particleNeeded, simulated } = planBatches(
+				frame,
+				selectBodies( frame, frusta )
+			);
+			simulateEmitters( frame, simulated );
 			recordVisible( frame, frusta, visible );
 			retireUnplanned( frame, grouped, needed );
 			countPlan( frame, visible, needed, particleNeeded );
 			evaluateNeededPoses( frameActors, needed );
-			releaseUngrouped( frame, grouped );
 			const orderedGroups = [ ...grouped.entries() ];
 			if ( frame.view && !frame.preview && orderedGroups.length > 1 ) {
 				const m = frame.view;
@@ -3959,7 +4441,7 @@ the next full prepare pass, so this may run between frames.
 			probe?.characterMark( "character-upload" );
 			probe?.characterCount( "pose-evaluations", poseEvaluations );
 			frameGroups = grouped.size;
-			framePoses = null;
+			framePoses = framePosed = null;
 			return frame.output;
 		},
 		/*
@@ -3991,7 +4473,7 @@ the next full prepare pass, so this may run between frames.
 			}
 			disposed = true;
 			rowStreams.rowScratch = rowStreams.lightScratch = rowStreams.glowScratch = undefined;
-			framePoses = null;
+			framePoses = framePosed = null;
 			residentBytes = 0;
 			ownedModels = 0;
 			for ( const batch of batches.values() ) {

@@ -10,6 +10,7 @@ its starter items live in foundation/ui/character-create.ts.
 
 ===========================================================================
 */
+import { imageFace } from "@/engine/foundation/assets/native-image-path";
 import { catalogMessage } from "@/engine/foundation/ui/catalog-message";
 import type { TitleLayout, TitleNode, TitleInteraction } from "./internal/title-contract";
 
@@ -25,15 +26,14 @@ import type { ButtonAccess } from "@/engine/foundation/ui/button-state";
 ================
 CreationView
 
-The screen the window is drawn on: its size, whether the creation
-controls take input, and the Experimental "Fit window labels" row.
+The screen the window is drawn on: its size and whether the creation
+controls take input.
 ================
 */
 export interface CreationView {
 	readonly w: number;
 	readonly h: number;
 	readonly interactive: boolean;
-	readonly fitLabels: boolean;
 }
 
 /*
@@ -49,7 +49,7 @@ export function drawCreation(
 	input: TitleInteraction,
 	view: CreationView
 ) {
-	const { w, h, interactive, fitLabels } = view;
+	const { w, h, interactive } = view;
 	const quads: UiQuad[] = [],
 		controls: UiControl[] = [],
 		paths: string[] = [ font.image ],
@@ -120,7 +120,7 @@ export function drawCreation(
 	================
 	*/
 	function button( n: TitleNode, id: string, r: UiRect, disabled = !enabled, alpha = 1, path = n.ddj!.publicPath ) {
-		const focus = path.replace( /\.png$/, "_focus.png" ), press = path.replace( /\.png$/, "_press.png" );
+		const focus = imageFace( path, "_focus" ), press = imageFace( path, "_press" );
 		paths.push( path, focus, press );
 		image( !disabled && input.pressed === id ? press : !disabled && input.hover === id ? focus : path, r, alpha );
 		const inset = n.clientRect ?? { x: 0, y: 0, width: 0, height: 0 },
@@ -132,17 +132,15 @@ export function drawCreation(
 				r[2] - inset.x - inset.width,
 				r[3] - inset.y - inset.height
 			];
-		// Port-only, not native (Experimental "Fit window labels", off is the
-		// original): a caption wider than its plate keeps its leading words,
+		// Port-only, not native (owner 2026-11-21: the default, no row): a caption wider than
+		// its plate keeps its leading words,
 		// as authoredLabeledButton does in game ("Unique check" -> "Unique",
 		// whose 75 pixels fill retail's 75-pixel GDR_BTN_CHECK, bevel and all).
-		const shown = fitLabels ?
-			captionWords(
-				caption,
-				area[2] - 2 * CAPTION_MARGIN,
-				value => titleTextWidth( font, value, { fontIndex: n.fontIndex } )
-			) :
-			caption;
+		const shown = captionWords(
+			caption,
+			area[2] - 2 * CAPTION_MARGIN,
+			value => titleTextWidth( font, value, { fontIndex: n.fontIndex } )
+		);
 		if ( shown ) {
 			text(
 				n,
@@ -162,8 +160,8 @@ export function drawCreation(
 				paths.push( n.ddj.publicPath );
 				if ( n.name.startsWith( "GDR_BTN_" ) && n.name !== "GDR_BTN_THUMB" ) {
 					paths.push(
-						n.ddj.publicPath.replace( /\.png$/, "_focus.png" ),
-						n.ddj.publicPath.replace( /\.png$/, "_press.png" )
+						imageFace( n.ddj.publicPath, "_focus" ),
+						imageFace( n.ddj.publicPath, "_press" )
 					);
 				}
 			}
@@ -181,8 +179,8 @@ export function drawCreation(
 			) {
 				paths.push(
 					variant,
-					variant.replace( /\.png$/, "_focus.png" ),
-					variant.replace( /\.png$/, "_press.png" )
+					imageFace( variant, "_focus" ),
+					imageFace( variant, "_press" )
 				);
 			}
 		}
@@ -215,7 +213,9 @@ export function drawCreation(
 				rect: r,
 				value: selection.name,
 				maxLength: 12,
-				disabled: !enabled
+				disabled: !enabled,
+				// The name is drawn in the authored client inset (area above).
+				textInsets: [ inset.x, inset.y, inset.width, inset.height ]
 			} );
 			text( n, selection.name, area );
 			if ( input.focus === "create:name" && Math.floor( input.now / 500 ) % 2 === 0 ) {
@@ -274,6 +274,10 @@ export function drawCreation(
 				kind: "range",
 				label: catalog["UIO_NEWCHAR_STT_" + key.toUpperCase()] ?? key,
 				rect: [ r[0] + 20, r[1], 100, 24 ],
+				// The groove between the drawn arrows is inert: only the
+				// arrows and the drawn thumb's drag pick the choice. A
+				// browser groove press would jump it (#4121).
+				thumbDragOnly: true,
 				min,
 				max,
 				value: String( selection[key] ),

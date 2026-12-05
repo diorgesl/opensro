@@ -11,6 +11,8 @@ modules the client ships, not a per-test bundle.
 ===========================================================================
 */
 import "../helpers/native-source-loader.mjs";
+import { OBJECT_CULL_COMMANDS } from "../helpers/cull-commands.mjs";
+import { geometryFake } from "../helpers/geometry-commands.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defined } from "../helpers/defined.mjs";
@@ -78,14 +80,12 @@ function bundle() {
 }
 test("stationary retained selection still publishes Cerberus palette entry and exit", () => {
 	const world = createWorldRenderer( undefined, undefined, { range: ( a, b ) => Math.trunc( (a + b) / 2 ) } );
-	const geometry = {
+	const geometry = geometryFake( {
+		...OBJECT_CULL_COMMANDS,
 		upload( g ) {
 			return { g };
-		},
-		release() {},
-		updateIndices() {},
-		updatePositions() {}
-	};
+		}
+	} );
 	const images = {
 		upload() {
 			return {};
@@ -147,7 +147,8 @@ test("dungeon water executes through scene admission and block selection, with p
 	assert.equal( group.material.textureAlpha, false );
 	const world = createWorldRenderer(), uploads = [], releases = [];
 	let arrays = 0;
-	const geometry = {
+	const geometry = geometryFake( {
+		...OBJECT_CULL_COMMANDS,
 		upload( g ) {
 			const draw = { g };
 			uploads.push( draw );
@@ -155,10 +156,8 @@ test("dungeon water executes through scene admission and block selection, with p
 		},
 		release( d ) {
 			releases.push( d );
-		},
-		updateIndices() {},
-		updatePositions() {}
-	};
+		}
+	} );
 	const images = {
 		upload( first, frames ) {
 			assert.equal( frames.length, 30 );

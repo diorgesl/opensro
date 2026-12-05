@@ -125,12 +125,25 @@ type Config struct {
 	// MaintenanceGatePath is the maintenance release gate (agentapi
 	// .EnvMaintenanceGate); empty means no window can be open.
 	MaintenanceGatePath string
+	// ComingSoonShards lists announced-but-unopened (disabled) catalog
+	// shards on the title server list (SRO_COMING_SOON_SHARDS, #3925).
+	// Port-only, not native: off is the native list; see
+	// agentapi.EnvComingSoonShards.
+	ComingSoonShards bool
 	// BugReports is nil when the operator has not configured bug reports.
 	BugReports *bugreport.Service
 	// BcryptCost is the cost of the unknown-account refusal and of the hashes
 	// a login raises to; zero is auth.AccountBcryptCost. A store that reports
 	// its own cost must agree. Tests pass bcrypt.MinCost.
 	BcryptCost int
+	// LoginSourceKey keys the address and network hashes every login
+	// event carries (login_source.go, #4815); nil records no source.
+	// Port-only, not native: set only while SRO_CONNECTION_JOURNAL is on.
+	LoginSourceKey []byte
+	// AddressRefused reports whether a login's client address is on the
+	// VPN and proxy lists (SRO_VPN_BLOCK, internal/platform/vpnblock);
+	// nil refuses none, the native posture. Port-only, not native.
+	AddressRefused func(address string) bool
 }
 
 /*
@@ -154,6 +167,8 @@ type Server struct {
 	bcryptCost              int
 	passwordSlots           chan struct{}
 	loginAttempts           *loginLimiter
+	loginSourceKey          []byte
+	addressRefused          func(address string) bool
 	// incidentReports paces /client/incident per account; degradedReports
 	// paces its non-fatal "degraded" reports apart, so they never use up the
 	// allowance a session-ending failure needs.
@@ -175,7 +190,9 @@ type Server struct {
 	// maintenanceMessage and maintenanceGatePath mirror Config.
 	maintenanceMessage  bool
 	maintenanceGatePath string
-	bugReports          *bugreport.Service
+	// comingSoonShards mirrors Config.
+	comingSoonShards bool
+	bugReports       *bugreport.Service
 	// startedAt is when this Agent was built, for /title/build's uptime.
 	startedAt        time.Time
 	revokedMu        sync.Mutex
@@ -262,6 +279,8 @@ func New(config Config) (*Server, error) {
 		bcryptCost:              bcryptCost,
 		passwordSlots:           make(chan struct{}, 16),
 		loginAttempts:           newLoginLimiter(now),
+		loginSourceKey:          config.LoginSourceKey,
+		addressRefused:          config.AddressRefused,
 		incidentReports:         newLoginLimiter(now),
 		degradedReports:         newLoginLimiter(now),
 		anonymousIncidents:      newLoginLimiter(now),
@@ -270,6 +289,7 @@ func New(config Config) (*Server, error) {
 		readiness:               config.Readiness,
 		maintenanceMessage:      config.MaintenanceMessage,
 		maintenanceGatePath:     config.MaintenanceGatePath,
+		comingSoonShards:        config.ComingSoonShards,
 		bugReports:              config.BugReports,
 		startedAt:               now(),
 		revokedNonces:           make(map[string]time.Time),

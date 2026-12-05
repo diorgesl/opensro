@@ -35,18 +35,32 @@ and its timer; a request without a FixedPosition lands around the character.
 ================
 */
 func (rt *Runtime) SpawnQuestMonster(division string, c *enterworld.Character, request simulation.QuestMonsterSpawn) bool {
+	_, spawned := rt.SpawnQuestMonsterGID(division, c, request)
+	return spawned
+}
+
+/*
+================
+SpawnQuestMonsterGID
+
+SpawnQuestMonster, answering the landed monster's gid for an owner
+that records it (the siege tablet's stored row,
+fortress_siege_objects.go).
+================
+*/
+func (rt *Runtime) SpawnQuestMonsterGID(division string, c *enterworld.Character, request simulation.QuestMonsterSpawn) (uint32, bool) {
 	if rt.Monsters == nil || c == nil || !enterworld.CharacterAlive(c) || c.NativeTeleportMode != 0 {
-		return false
+		return 0, false
 	}
 	lease, admitted := rt.EntryPopulationLease(division, c.Name)
 	if !admitted {
-		return false
+		return 0, false
 	}
 	request.Division, request.Population, request.NowMs = division, lease, rt.Now().UnixMilli()
 	if !request.FixedPosition {
 		request.Position = rt.liveSpawn(simulation.WorldKey(division, c.Name), c, request.NowMs)
 	}
-	return rt.Monsters.SpawnQuestMonster(request)
+	return rt.Monsters.SpawnQuestMonsterGID(request)
 }
 
 /*
@@ -71,7 +85,10 @@ func (rt *Runtime) useQuestTrap(c *enterworld.Character, use skillItemUse, skill
 	}
 	trap := skill.CastGate.QuestTrap
 	if code := rt.qestRefusal(use.division, c, trap.Radius, use.nowMs); code != 0 {
-		result.DiagnosticRefusal = "quest-trap: placement prerequisite refused"
+		// 0x3037: another trap too close; 0x3038: a monster too close. The client words both
+		// (UIIT_MSG_QUEST_ERR_CANNOT_MAKE_TRAP[_EXIST_MONSTER]); the item-use failure frees its wait.
+		*result = OpResult{Frames: append(offensiveRefusal(code).Frames, itemUseFailure(itemUseSkillRefused).Frames...),
+			DiagnosticRefusal: "quest-trap: placement prerequisite refused"}
 		return false
 	}
 	at := rt.liveSpawn(simulation.WorldKey(use.division, c.Name), c, use.nowMs)
@@ -152,6 +169,8 @@ func (rt *Runtime) AdvanceSkillObjects(nowMs int64, sessions []simulation.Sessio
 	if !settled {
 		after = rt.SkillObjects.Snapshot()
 	}
+	scope := rt.Steps.Begin(skillObjectScopeStep)
+	defer scope.End()
 	for _, session := range sessions {
 		if session.PublishedObjects == nil {
 			continue
@@ -323,7 +342,14 @@ func (rt *Runtime) advanceSkillObjectCommits(nowMs int64, out, results *[]simula
 		if rt.skillObjectWaiting(object, nowMs) {
 			continue
 		}
-		for _, batch := range rt.advanceSkillObject(object, nowMs) {
+		// Each pass is a named step (step:skillObject*), so a slow
+		// skill-objects hook says which kind of object held it; until
+		// 2026-11-24 the hook's 23 ms a tick named nothing and only a
+		// CPU profile found the field scan.
+		span := rt.Steps.Begin(skillObjectStepName(object))
+		batches := rt.advanceSkillObject(object, nowMs)
+		span.End()
+		for _, batch := range batches {
 			if batch.SourceGID == object.Spawn.GID {
 				*results = append(*results, batch)
 			} else {
@@ -333,6 +359,36 @@ func (rt *Runtime) advanceSkillObjectCommits(nowMs int64, out, results *[]simula
 	}
 	*out = append(*out, rt.sealTickPrivate(routed)...)
 	return before, generation
+}
+
+// The skill-objects hook's step names (tick_zones step: rows).
+const (
+	skillObjectFieldStep  = "skillObjectField"
+	skillObjectPulseStep  = "skillObjectPulse"
+	skillObjectCombatStep = "skillObjectCombat"
+	skillObjectOtherStep  = "skillObjectOther"
+	skillObjectScopeStep  = "skillObjectScope"
+)
+
+/*
+================
+skillObjectStepName
+
+The step one object's pass is timed under, by the program branch
+advanceSkillObject takes for it: a buff field, a pulsing trap field,
+a combat trap, or any other object.
+================
+*/
+func skillObjectStepName(object skillobject.Object) string {
+	switch {
+	case object.Program.Field:
+		return skillObjectFieldStep
+	case object.Program.Pulse:
+		return skillObjectPulseStep
+	case object.Program.Combat:
+		return skillObjectCombatStep
+	}
+	return skillObjectOtherStep
 }
 
 /*
@@ -414,9 +470,14 @@ func (rt *Runtime) advanceSkillObject(object skillobject.Object, nowMs int64) []
 		snapshot = rt.characterSnapshotCombatAdmitted(object.Division, c, skillObjectOwnerAdmit(object))
 	}
 	ownerPresent := snapshot != nil
+	// A field anchored to a monster retires with it (the Magic POP summon
+	// flowers, port-only, not native): the flower is the visible object, so
+	// its field may not outlive it.
+	if ownerPresent && object.AnchorGID != 0 && rt.Monsters != nil {
+		ownerPresent = rt.Monsters.QuestMonsterAlive(object.Division, object.AnchorGID)
+	}
 	if object.Program.Field {
-		rt.advanceSkillField(object, snapshot, ownerPresent, nowMs)
-		return nil
+		return rt.advanceSkillField(object, snapshot, ownerPresent, nowMs)
 	}
 	if object.Program.Pulse {
 		return rt.advanceTrapField(object, c, snapshot, ownerPresent, lease, nowMs)

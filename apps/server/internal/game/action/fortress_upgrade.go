@@ -38,7 +38,7 @@ const (
 	fortressErrUpgradeFortress    uint8 = 0x23 // the zone belongs to another fortress
 	fortressErrUpgradeIndex       uint8 = 0x24 // a type index past 3
 	fortressErrUpgradeRole        uint8 = 0x33 // not a commander or battle commander
-	fortressErrUpgradeLevel       uint8 = 0x34 // below the target's level
+	fortressErrUpgradeLevel       uint8 = 0x34 // below the target's required level
 	fortressErrUpgradeGold        uint8 = 0x35 // not enough gold
 	fortressErrUpgradeGuildPoints uint8 = 0x36 // not enough guild points
 	fortressErrUpgradeTooSoon     uint8 = 0x37 // still within its build minutes
@@ -158,8 +158,8 @@ structure still within its build minutes. Then the guild pays the points,
 the member the gold, the target replaces the structure at full hit points
 and is made now, and the reply names the fortress, the zone and the type.
 
-INFERENCE: the level check compares the target's level column with the
-member's level, the only level the target row carries.
+The level check compares the member's level with the target's ReqLevel1
+(characterdata column 33: 40, 60 and 90 for tiers 2 to 4), not its tier.
 ================
 */
 func (rt *Runtime) fortressStructureUpgrade(division string, c *enterworld.Character, request siege.Interaction) OpResult {
@@ -201,7 +201,7 @@ func (rt *Runtime) fortressStructureUpgrade(division string, c *enterworld.Chara
 		if role := rt.guildFortressRole(division, c); role != fortressRoleCommander && role != fortressRoleBattleCommander {
 			return refuse(fortressErrUpgradeRole)
 		}
-		if int64(target.Level) > rewardLevel(c) {
+		if int64(target.ReqLevel) > rewardLevel(c) {
 			return refuse(fortressErrUpgradeLevel)
 		}
 		if c.Gold == nil || *c.Gold < int64(row.Ref.UpgradeGold) {
@@ -228,7 +228,7 @@ func (rt *Runtime) fortressStructureUpgrade(division string, c *enterworld.Chara
 		reply := wire.NewWriter(11).U8(siege.ActionUpgrade).U8(1).U32(fortressID).U32(zone).U8(index)
 		result := OpResult{Frames: []wire.Frame{{Opcode: opFortressInteractionResult, Payload: reply.Payload()}}}
 		roster := wire.Frame{Opcode: opFortressWarState, Payload: rt.structureRoster(division, fortressID, world)}
-		for _, resident := range rt.fortressResidents(division, world) {
+		for _, resident := range rt.worldResidents(division, world) {
 			if resident.ID == c.ID {
 				// Client 75529A reads the old zone reference and level to choose
 				// construction versus upgrade wording. Publish its replacement
@@ -289,6 +289,15 @@ func (rt *Runtime) payStructureUpgrade(division string, c *enterworld.Character,
 			rt.adjustGuildPoints(division, c, int64(current.UpgradeGuildPoints))
 		}
 		return OpResult{}, fortressErrUpgradeGold
+	}
+	if current.UpgradeGuildPoints > 0 {
+		// Final now (the gold side committed): the spend joins the
+		// guild's GP history (#3917); the refund path above never does.
+		if store := rt.guildStore(); store != nil && c.GuildID != nil {
+			store.RecordGuildGPSpend(division, *c.GuildID, domain.GuildGPHistoryEntry{
+				CharacterID: c.ID, Name: c.Name, Amount: current.UpgradeGuildPoints,
+				Category: domain.GuildGPHistoryStructures, AtMs: rt.Now().UnixMilli()})
+		}
 	}
 	paid.Frames = append([]wire.Frame{goldFrame(rt.characterSnapshot(division, c))}, paid.Frames...)
 	return paid, 0

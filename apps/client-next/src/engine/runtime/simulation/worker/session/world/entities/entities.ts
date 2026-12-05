@@ -5,8 +5,20 @@ entities.ts - The entity journal owns wire admission and ordered lifecycle publi
 
 ===========================================================================
 */
-import { AVATAR_STORAGE_CAPACITY, avatarSlotFits, isAvatarItem } from "@/engine/foundation/gameplay/avatar-socket";
+import {
+	AVATAR_STORAGE_CAPACITY,
+	BALLOON_SLOT,
+	avatarSlotFits,
+	isAvatarItem,
+	isBalloonItem,
+	isSpiritItem
+} from "@/engine/foundation/gameplay/avatar-socket";
 import { petNameUpdate } from "@/engine/foundation/gameplay/pet-name";
+import {
+	decodePeerFortressRole,
+	decodePeerGuildAppearance,
+	decodePeerGuildCleared
+} from "@/engine/foundation/gameplay/peer-guild-face";
 import { decodePetBondPulse } from "@/engine/foundation/gameplay/damage-feedback";
 import { animationRate, decodeAnimationSpeed } from "@/engine/foundation/animation/animation-rate";
 import {
@@ -20,8 +32,10 @@ import { decodeMovementSpeeds } from "@/engine/foundation/gameplay/native-moveme
 import { spawnSkillReferences, entrySpawnSkills } from "@/engine/foundation/gameplay/spawn-skills";
 import { merchantBranches } from "@/engine/foundation/gameplay/merchant-branches";
 import { decodeCharacterSpawn } from "@/engine/foundation/gameplay/character-spawn";
+import { AUTOMOB_CODENAME, autoMobSpawn } from "@/engine/foundation/gameplay/automob";
 import { decodeGroundItem, sunSealDrop } from "@/engine/foundation/gameplay/ground-item";
 import { fortressStructureState } from "@/engine/foundation/gameplay/fortress";
+import { eventZoneState } from "@/engine/foundation/gameplay/god-trigger-notices";
 import {
 	decodeSkillObject,
 	DYNAMIC_OBJECT_REFERENCE,
@@ -68,6 +82,9 @@ import {
 	PET_BOND_OPCODE,
 	PET_COUNTER_PULSE_OPCODE,
 	PET_SHIELD_OPCODE,
+	PEER_FORTRESS_ROLE_OPCODE,
+	PEER_GUILD_APPEARANCE_OPCODE,
+	PEER_GUILD_CLEARED_OPCODE,
 	PET_SPIRIT_OPCODE,
 	PICKUP_ANIM_OPCODE,
 	RESET_CLIENT_OPCODE,
@@ -79,14 +96,28 @@ import {
 	STALL_OPENED_OPCODE,
 	STALL_RENAMED_OPCODE,
 	UNEQUIP_VISUAL_OPCODE,
-	VISUAL_FLAGS_UPDATE_OPCODE
+	VISUAL_FLAGS_UPDATE_OPCODE,
+	EVENT_ZONE_STATE_OPCODE
 } from "@/engine/contracts/opcodes";
 import { viewOf } from "@/engine/foundation/binary/byte-view";
+import { JOB_WAR_REF, jobWarCaravan } from "@/engine/foundation/gameplay/jobwar";
 // The kinds whose spawn builds a CICharactor (players, NPCs, monsters, COS,
 // fortress structures); ground items and skill objects are not characters.
 const CHARACTER_KINDS = new Set( [ "player", "local-player", "npc", "monster", "cos", "structure" ] );
 // Peer appearance slot 6 selects the overhead title; STALL_TITLE_MODE owns a stall.
 const STALL_TITLE_SLOT = 6;
+// The peer title frame (later-native titles, #3502): a port-carried S->C
+// opcode (server game/title/wire.go). The later native client keeps the
+// title id on the character object (v1.696 client, pinned sha256
+// 52118aaf075877851483d400b6b2905943e47b97b971d85b6cf59c3032c32d34: name
+// builder 0xF5F7C0 reads it at object+0x88 and resolves it by id); which
+// spawn-stream read stores it there was not isolated in that build, so
+// no native byte position is claimed. The port carries it here instead,
+// because a tab loaded before this release decodes the spawn
+// row length-strictly - a grown row would fail it at the first player
+// spawn, while a client that predates this frame drops the unknown
+// opcode. It rides right after the peer's spawn row.
+const PEER_TITLE_OPCODE = 0x3fc3;
 // Skipped cosmetic steps held between world takes (degrade).
 const MAX_PENDING_DEGRADATIONS = 64;
 // The one-shot natives a compaction keeps for its resync (dropQueuedJournal):
@@ -109,6 +140,54 @@ play a death, with its cry, that the next HP update stood back up.
 */
 function localAppearanceRow( pvpState: number ): number[] {
 	return [ 1, 0, 0, pvpState, 0, 0, 0, 0, 0 ];
+}
+/*
+================
+localAvatarSeed
+
+The local player's worn avatar set at entry, read from the blob's
+avatar item rows - the same rows the gameplay inventory map is parsed
+from (inventory.bootstrap), so the drawn set and the gameplay set are
+one authority. The seed used to read the projection rows
+(character.avatarInventory) instead, a second blob view of the same
+record rows: an entry whose projection rows came back empty while the
+item rows kept the pieces left the inventory showing them worn and the
+world model and equipment doll bare (#5164). The projection rows still
+carry the plus the item rows do not restate; it is matched back by
+slot, 0 when no projection row names the slot.
+================
+*/
+function localAvatarSeed(
+	avatarItems: readonly { slot: number; refObjId: number; }[],
+	projectionPlus: ReadonlyMap<number, number>,
+	itemRefs: ReadonlyMap<number, number>,
+	itemCodenames: ReadonlyMap<number, string>
+): { slot: number; refObjId: number; typeFlags: number; plus: number; }[] {
+	if ( avatarItems.length > AVATAR_STORAGE_CAPACITY ) throw new Error( "Avatar capacity exceeded" );
+	const seen = new Set<number>(), worn: { slot: number; refObjId: number; typeFlags: number; plus: number; }[] = [];
+	for ( const row of avatarItems ) {
+		const typeFlags = itemRefs.get( row.refObjId );
+		const balloon = typeFlags !== undefined &&
+			isBalloonItem( typeFlags, itemCodenames.get( row.refObjId ) );
+		// A world saved before #5621 can hold a plain 3/3/13 consumable in
+		// the balloon slot (the server admitted the whole kind): it is no
+		// balloon, so it is not worn - and it must not fail the entry
+		// either; the server owns moving it back to the bag.
+		if (
+			row.slot === BALLOON_SLOT && typeFlags !== undefined &&
+			avatarSlotFits( typeFlags, BALLOON_SLOT ) && !balloon
+		) continue;
+		if (
+			!Number.isInteger( row.slot ) || row.slot < 0 || row.slot >= AVATAR_STORAGE_CAPACITY ||
+			seen.has( row.slot ) ||
+			typeFlags === undefined || !(equipmentBand( typeFlags ) || balloon) ||
+			!isAvatarItem( typeFlags, itemCodenames.get( row.refObjId ) ) ||
+			!avatarSlotFits( typeFlags, row.slot )
+		) throw new Error( "Invalid local avatar" );
+		seen.add( row.slot );
+		worn.push( { slot: row.slot, refObjId: row.refObjId, typeFlags, plus: projectionPlus.get( row.slot ) ?? 0 } );
+	}
+	return worn;
 }
 // Wire authorities: server enterworld/{register,bootstrap,wire}.go,
 // world/simulation/{npc,monster}.go and item/wire/objectmove.go.
@@ -139,15 +218,25 @@ export function createEntities(
 	// /LOADMONSTER resolves a typed codename here, as the native client reads
 	// its own character data (GlobalDataManager_GetItemRecordByCodeName).
 	const monsterCodenames = new Map<string, { readonly refObjId: number; readonly monsterType: number; }>();
+	// Reverse of monsterCodenames: hunt pillar skip (68c3d0) reads CodeName
+	// by the living monster's RefObjID.
+	const monsterCodenameByRef = new Map<number, string>();
+	// The reference of the last COS whose selection the server granted
+	// (CGInterface+0x4e0, CIFTargetWindow_SetTarget 0x581851): the look a
+	// MOB_AUTOMOB spawn takes (automob.ts). It outlives world entries, as
+	// the interface does.
+	let lastTargetedCosRef = 0;
 	// Port-only (#1640): the Experimental Sun drop marker's admission state:
 	// the row's byte and the local player's gid (its drops are the marked).
 	let sunMarkerOn = false, ownGid = 0;
 	const entities = new Map<number, EntityState>(),
 		refs = new Map<number, {
 			teleport?: EntityState["teleport"];
+			fortressId?: number;
 			kind: string;
 			tidWord: number;
 			name?: string;
+			codename?: string;
 			level?: number;
 			fortressUpgradeRef?: number;
 			maxHp?: number;
@@ -720,7 +809,21 @@ export function createEntities(
 			frame.opcode === SINGLE_OBJECT_SPAWN_OPCODE,
 			skillRefs
 		);
-		return { kind: "spawn", entity: { ...ref, ...entity, name: entity.name || ref.name || "" } };
+		const merged = { ...ref, ...entity, name: entity.name || ref.name || "" };
+		// Port-only (SRO_JOB_WAR): every caravan animal runs on the Behemoth's
+		// numbers, so its gauges read that reference's max HP, not its own
+		// (the level-120 Elephant and Rhinoceros stood at a third when full).
+		const spawned = jobWarCaravan( merged ) ?
+			{ ...merged, maxHp: refs.get( JOB_WAR_REF )?.maxHp ?? merged.maxHp } :
+			merged;
+		if ( ref.kind !== "monster" || monsterCodenameByRef.get( refObjId ) !== AUTOMOB_CODENAME ) {
+			return { kind: "spawn", entity: spawned };
+		}
+		const look = refs.get( lastTargetedCosRef );
+		return {
+			kind: "spawn",
+			entity: autoMobSpawn( spawned, look && { refObjId: lastTargetedCosRef, name: look.name } )
+		};
 	}
 	/*
 	================
@@ -775,6 +878,31 @@ export function createEntities(
 		monsterReference( codename: string ): { readonly refObjId: number; readonly monsterType: number; } | undefined {
 			return monsterCodenames.get( codename );
 		},
+		/*
+		================
+		monsterCodename
+
+		The catalog CodeName for a monster RefObjID, or undefined when the
+		snapshot never named that row. Hunt byte 10 feeds this into
+		isDimensionPillarTarget.
+		================
+		*/
+		monsterCodename( refObjId: number ): string | undefined {
+			return monsterCodenameByRef.get( refObjId );
+		},
+		/*
+		================
+		noteTarget
+
+		The server granted the selection of gid (0xB45A): a COS becomes the
+		look of the next MOB_AUTOMOB spawn (automob.ts); any other target
+		leaves the remembered look alone, as 0x581851 only writes for a COS.
+		================
+		*/
+		noteTarget( gid: number ) {
+			const entity = entities.get( gid );
+			if ( entity?.kind === "cos" ) lastTargetedCosRef = entity.refObjId;
+		},
 		characterCountry( refObjId: number ): number | undefined {
 			return refs.get( refObjId )?.countryByte9c;
 		},
@@ -796,6 +924,38 @@ export function createEntities(
 				level: reference.level ?? 0,
 				upgradeName: upgraded?.kind === "structure" ? upgraded.name : undefined
 			};
+		},
+		/*
+		================
+		placePreview
+
+		A siege manual's preview structure (CIFInventory 560EF4
+		CEntityManager_AddEntity): a client object of the site's structure
+		reference, standing on the site. False when the reference is not a
+		structure this session knows.
+		================
+		*/
+		placePreview(
+			gid: number,
+			refObjId: number,
+			at: { readonly regionId: number; readonly x: number; readonly y: number; readonly z: number; }
+		): boolean {
+			const ref = refs.get( refObjId );
+			if ( ref?.kind !== "structure" ) return false;
+			const { regionId, x, y, z } = at;
+			apply( {
+				kind: "spawn",
+				entity: { ...ref, gid, refObjId, regionId, x, y, z, heading: 0, name: ref.name ?? "" }
+			} );
+			return true;
+		},
+		/*
+		================
+		removePreview
+		================
+		*/
+		removePreview( gid: number ) {
+			if ( entities.has( gid ) ) apply( { kind: "despawn", gid } );
 		},
 		/*
 		================
@@ -916,8 +1076,13 @@ export function createEntities(
 				throw new Error( "Missing world bootstrap" );
 			}
 			const b = value as Record<string, unknown>;
+			// Contract 3 lets a digest-held answer omit the constant
+			// snapshot (#4421): the server nulls refObjSnapshot exactly
+			// when the entry stated the digest this worker already holds.
+			const heldConstants = b.refObjSnapshot === undefined || b.refObjSnapshot === null;
 			if (
-				b.protocolVersion !== 2 || b.nativeResult !== 1 || !Array.isArray( b.refObjSnapshot ) ||
+				b.protocolVersion !== 3 || b.nativeResult !== 1 ||
+				(!heldConstants && !Array.isArray( b.refObjSnapshot )) ||
 				!b.localPlayerEntry
 			) {
 				throw new Error( "Invalid world bootstrap" );
@@ -925,77 +1090,91 @@ export function createEntities(
 			skillRefs = spawnSkillReferences(
 				(b.refSkillSnapshot ?? []) as { id: number; token: boolean; status: boolean; }[]
 			);
-			refs.clear();
-			itemRefs.clear();
-			itemNames.clear();
-			monsterCodenames.clear();
-			for ( const row of b.refObjSnapshot ) {
-				if (
-					!row || typeof row.refObjId !== "number" || !Number.isInteger( row.refObjId ) ||
-					row.refObjId <= 0 || row.refObjId > 0xffffffff || typeof row.kind !== "string" ||
-					refs.has( row.refObjId )
-				) {
-					throw new Error( "Invalid world reference catalog" );
-				}
-				if (
-					row.kind === "cos" && (!Number.isInteger( row.tidWord ) || row.tidWord < 0 || row.tidWord > 65535)
-				) throw new Error( "Missing COS type authority" );
-				for (
-					const [field, max] of [
-						[ "level", 255 ],
-						[ "maxHp", 0xffffffff ],
-						[
-							"countryByte9c",
-							255
-						],
-						[ "sexSelector1ac", 255 ],
-						[ "fortressUpgradeRef", 0xffffffff ]
-					] as const
-				) {
+			// On a held answer the installed catalogues stay: the
+			// reference tables and monster codenames keep their owners,
+			// and the commerce-seed rows in itemRefs survive (#4421).
+			if ( !heldConstants && Array.isArray( b.refObjSnapshot ) ) {
+				refs.clear();
+				itemRefs.clear();
+				itemNames.clear();
+				monsterCodenames.clear();
+				monsterCodenameByRef.clear();
+				for ( const row of b.refObjSnapshot ) {
 					if (
-						row[field] !== undefined &&
-						(!Number.isInteger( row[field] ) || row[field] < 0 || row[field] > max)
-					) throw Error( "Invalid entity reference " + field );
+						!row || typeof row.refObjId !== "number" || !Number.isInteger( row.refObjId ) ||
+						row.refObjId <= 0 || row.refObjId > 0xffffffff || typeof row.kind !== "string" ||
+						refs.has( row.refObjId )
+					) {
+						throw new Error( "Invalid world reference catalog" );
+					}
+					if (
+						row.kind === "cos" &&
+						(!Number.isInteger( row.tidWord ) || row.tidWord < 0 || row.tidWord > 65535)
+					) throw new Error( "Missing COS type authority" );
+					for (
+						const [field, max] of [
+							[ "level", 255 ],
+							[ "maxHp", 0xffffffff ],
+							[
+								"countryByte9c",
+								255
+							],
+							[ "sexSelector1ac", 255 ],
+							[ "fortressUpgradeRef", 0xffffffff ],
+							[ "fortressId", 0xffffffff ]
+						] as const
+					) {
+						if (
+							row[field] !== undefined &&
+							(!Number.isInteger( row[field] ) || row[field] < 0 || row[field] > max)
+						) throw Error( "Invalid entity reference " + field );
+					}
+					if ( row.name !== undefined && typeof row.name !== "string" ) {
+						throw Error( "Invalid entity reference name" );
+					}
+					if (
+						row.monsterType !== undefined &&
+						(!Number.isInteger( row.monsterType ) || row.monsterType < 0 || row.monsterType > 255)
+					) throw Error( "Invalid entity reference monsterType" );
+					if ( row.kind === "monster" && typeof row.codename === "string" && row.codename ) {
+						monsterCodenames.set( row.codename, {
+							refObjId: row.refObjId,
+							monsterType: row.monsterType ?? 0
+						} );
+						monsterCodenameByRef.set( row.refObjId, row.codename );
+					}
+					if (
+						row.kind === "teleport" &&
+						(!row.teleport || !Number.isFinite( row.teleport.radius ) ||
+							!Number.isFinite( row.teleport.height ) || row.teleport.radius <= 0 ||
+							row.teleport.height <= 0 ||
+							(row.teleport.fortressId !== undefined &&
+								(!Number.isInteger( row.teleport.fortressId ) || row.teleport.fortressId < 0 ||
+									row.teleport.fortressId > 0xffffffff)))
+					) throw Error( "Missing teleport gate bounds" );
+					refs.set( row.refObjId, {
+						...(row.kind === "teleport" ?
+							{
+								teleport: {
+									radius: row.teleport.radius,
+									height: row.teleport.height,
+									fortressId: row.teleport.fortressId
+								}
+							} :
+							{}),
+						kind: row.kind,
+						tidWord: row.tidWord ?? 0,
+						name: row.name,
+						codename: row.codename,
+						level: row.level,
+						fortressUpgradeRef: row.fortressUpgradeRef,
+						maxHp: row.maxHp,
+						countryByte9c: row.countryByte9c,
+						sexSelector1ac: row.sexSelector1ac,
+						...(row.kind === "npc" ? { merchantBranches: merchantBranches( row.npcTalkStoreGroups ) } : {}),
+						...(row.kind === "npc" && row.fortressId ? { fortressId: row.fortressId } : {})
+					} );
 				}
-				if ( row.name !== undefined && typeof row.name !== "string" ) {
-					throw Error( "Invalid entity reference name" );
-				}
-				if (
-					row.monsterType !== undefined &&
-					(!Number.isInteger( row.monsterType ) || row.monsterType < 0 || row.monsterType > 255)
-				) throw Error( "Invalid entity reference monsterType" );
-				if ( row.kind === "monster" && typeof row.codename === "string" && row.codename ) {
-					monsterCodenames.set( row.codename, { refObjId: row.refObjId, monsterType: row.monsterType ?? 0 } );
-				}
-				if (
-					row.kind === "teleport" &&
-					(!row.teleport || !Number.isFinite( row.teleport.radius ) ||
-						!Number.isFinite( row.teleport.height ) || row.teleport.radius <= 0 ||
-						row.teleport.height <= 0 ||
-						(row.teleport.fortressId !== undefined &&
-							(!Number.isInteger( row.teleport.fortressId ) || row.teleport.fortressId < 0 ||
-								row.teleport.fortressId > 0xffffffff)))
-				) throw Error( "Missing teleport gate bounds" );
-				refs.set( row.refObjId, {
-					...(row.kind === "teleport" ?
-						{
-							teleport: {
-								radius: row.teleport.radius,
-								height: row.teleport.height,
-								fortressId: row.teleport.fortressId
-							}
-						} :
-						{}),
-					kind: row.kind,
-					tidWord: row.tidWord ?? 0,
-					name: row.name,
-					level: row.level,
-					fortressUpgradeRef: row.fortressUpgradeRef,
-					maxHp: row.maxHp,
-					countryByte9c: row.countryByte9c,
-					sexSelector1ac: row.sexSelector1ac,
-					...(row.kind === "npc" ? { merchantBranches: merchantBranches( row.npcTalkStoreGroups ) } : {})
-				} );
 			}
 			for (
 				const row of (b.refItemSnapshot ?? []) as {
@@ -1007,8 +1186,15 @@ export function createEntities(
 			) {
 				if (
 					!Number.isInteger( row.refObjId ) || row.refObjId <= 0 || !Number.isInteger( row.typeFlags ) ||
-					row.typeFlags < 0 || row.typeFlags > 65535 || itemRefs.has( row.refObjId )
+					row.typeFlags < 0 || row.typeFlags > 65535
 				) throw new Error( "Invalid peer item catalog" );
+				// A fresh table was cleared above, so only a held one can
+				// name a ref twice (#4421); there the rule is the one
+				// references() keeps: same type may repeat, a different
+				// type for a held ref is a conflict.
+				if (
+					itemRefs.has( row.refObjId ) && itemRefs.get( row.refObjId ) !== row.typeFlags
+				) throw new Error( "Conflicting public item reference" );
 				itemRefs.set( row.refObjId, row.typeFlags );
 				itemNames.set( row.refObjId, row.name ?? row.codename ?? String( row.refObjId ) );
 				if ( row.codename ) itemCodenames.set( row.refObjId, row.codename );
@@ -1042,22 +1228,25 @@ export function createEntities(
 			localActiveJob = partyActiveJob(
 				suit ? [ { slot: JOB_SUIT_SLOT, typeFlags: itemRefs.get( suit.refObjId ) ?? 0 } ] : []
 			);
-			const avatarRows = (b.character as
-				| { avatarInventory?: { rows?: { slot: number; refObjId: number; plus: number; }[]; }; }
-				| undefined)?.avatarInventory?.rows ?? [];
-			if ( avatarRows.length > AVATAR_STORAGE_CAPACITY ) throw new Error( "Avatar capacity exceeded" );
-			const seen = new Set<number>();
-			localAvatars = avatarRows.map( row => {
-				const typeFlags = itemRefs.get( row.refObjId );
+			// The worn set is seeded from the avatar item rows, the same
+			// authority the gameplay map parses (localAvatarSeed, #5164);
+			// the projection rows only restate their plus, by slot.
+			const projectionPlus = new Map<number, number>();
+			for (
+				const row of (b.character as
+					| { avatarInventory?: { rows?: { slot: number; refObjId: number; plus: number; }[]; }; }
+					| undefined)?.avatarInventory?.rows ?? []
+			) {
 				if (
-					!Number.isInteger( row.slot ) || row.slot < 0 || row.slot > 4 || seen.has( row.slot ) ||
-					typeFlags === undefined || !equipmentBand( typeFlags ) || !isAvatarItem( typeFlags ) ||
-					!avatarSlotFits( typeFlags, row.slot ) ||
-					!Number.isInteger( row.plus ) || row.plus < 0 || row.plus > 255
-				) throw new Error( "Invalid local avatar" );
-				seen.add( row.slot );
-				return { slot: row.slot, refObjId: row.refObjId, typeFlags, plus: row.plus };
-			} );
+					Number.isInteger( row.slot ) && Number.isInteger( row.plus ) && row.plus >= 0 && row.plus <= 255
+				) projectionPlus.set( row.slot, row.plus );
+			}
+			localAvatars = localAvatarSeed(
+				(b as { avatarItems?: { slot: number; refObjId: number; }[]; }).avatarItems ?? [],
+				projectionPlus,
+				itemRefs,
+				itemCodenames
+			);
 			entities.clear();
 			motion.clear();
 			staged = null;
@@ -1174,21 +1363,23 @@ export function createEntities(
 					amount = v.getUint32( 4, true ),
 					maxHp = v.getUint32( 8, true ),
 					duration = v.getUint32( 12, true );
+				const flags = p[20]!, hunt = flags === 2;
 				if (
-					!gid || !maxHp || amount > Math.floor( maxHp * 1.5 ) || duration > 5000 || p[20]! > 1 ||
-					(p[20] && (amount || duration))
+					!gid || !maxHp || flags > 2 || duration > (hunt ? 10000 : 5000) ||
+					(!hunt && amount > Math.floor( maxHp * 1.5 )) || (flags === 1 && (amount || duration))
 				) throw Error( "Invalid shield state" );
 				const entity = entities.get( gid );
 				if ( entity ) {
+					const field = hunt ? "huntShield" : "shield";
 					samplePose( {
 						...entity,
-						shield: {
+						[field]: {
 							amount,
 							maxHp,
 							atMs: now,
 							untilMs: now + duration,
-							revision: (entity.shield?.revision ?? 0) + 1,
-							burst: p[20] === 1
+							revision: (entity[field]?.revision ?? 0) + 1,
+							burst: flags === 1
 						}
 					} );
 				}
@@ -1227,6 +1418,17 @@ export function createEntities(
 				}
 				return;
 			}
+			if ( frame.opcode === EVENT_ZONE_STATE_OPCODE ) {
+				// 0x351E kind 0x10: the zone object's enable flag. The client
+				// hides an opened gate; a closed one is its standing model.
+				const zone = eventZoneState( frame.payload );
+				if ( !zone ) return;
+				const entity = entities.get( zone.gid );
+				if ( entity?.kind === "structure" ) {
+					apply( { kind: "state", entity: { ...entity, zoneEnabled: zone.flag === 1 } } );
+				}
+				return;
+			}
 			if (
 				frame.opcode === STALL_OPENED_OPCODE || frame.opcode === STALL_RENAMED_OPCODE ||
 				frame.opcode === STALL_CLOSED_OPCODE
@@ -1260,6 +1462,62 @@ export function createEntities(
 					kind: "state",
 					entity: { ...entity, titleText, titleId, appearanceState }
 				} );
+				return;
+			}
+			if ( frame.opcode === PEER_TITLE_OPCODE ) {
+				// u32 gid, u32 title id, u16 length + the format's UTF-8 bytes
+				// (server game/title EncodePeerTitle). A frame for a gid with
+				// no entity is dropped: the spawn row it follows creates the
+				// entity first, in the same pushed batch.
+				if ( p.length < 10 ) throw Error( "Invalid peer title" );
+				const gid = v.getUint32( 0, true ), titleId = v.getUint32( 4, true ), n = v.getUint16( 8, true );
+				if ( 10 + n !== p.length ) throw Error( "Invalid peer title" );
+				const entity = entities.get( gid );
+				if ( entity ) {
+					const format = n ?
+						new TextDecoder( "utf-8", { fatal: true } ).decode( p.subarray( 10, 10 + n ) ) :
+						"";
+					apply( {
+						kind: "state",
+						entity: {
+							...entity,
+							characterTitleId: titleId || undefined,
+							characterTitleFormat: format || undefined
+						}
+					} );
+				}
+				return;
+			}
+			if ( frame.opcode === PEER_GUILD_APPEARANCE_OPCODE || frame.opcode === PEER_GUILD_CLEARED_OPCODE ) {
+				// A watched player's guild changed (peer-guild-face.ts, #4413).
+				// A frame for a gid with no entity is dropped, as 75FE90's
+				// registry lookup finds nothing to bind.
+				const face = frame.opcode === PEER_GUILD_APPEARANCE_OPCODE ?
+					decodePeerGuildAppearance( p ) :
+					decodePeerGuildCleared( p );
+				const entity = face && entities.get( face.gid );
+				if ( face && entity ) {
+					apply( {
+						kind: "state",
+						entity: {
+							...entity,
+							guildName: face.guildName,
+							guildId: face.guildId,
+							guildGrantName: face.guildGrantName,
+							guildCrests: face.guildCrests,
+							guildWarTeam: face.guildWarTeam
+						}
+					} );
+				}
+				return;
+			}
+			if ( frame.opcode === PEER_FORTRESS_ROLE_OPCODE ) {
+				// The named player's officer title, only while in view (client
+				// 768F55-768F76); out of view it is dropped, and the next spawn
+				// row's role replaces it, as natively.
+				const { name, role } = decodePeerFortressRole( frame.payload );
+				const entity = [ ...entities.values() ].find( e => e.kind === "player" && e.name === name );
+				if ( entity ) apply( { kind: "state", entity: { ...entity, guildWarTeam: role } } );
 				return;
 			}
 			if ( frame.opcode === GROUND_OWNERSHIP_EXPIRED_OPCODE ) {
@@ -1362,12 +1620,27 @@ export function createEntities(
 				if ( equip && typeFlags === undefined ) throw new Error( "Unknown peer equipment reference" );
 				// 777980: a missing reference is the ordinary clear-by-slot arm.
 				// Avatar removal alone is addressed by an existing item reference.
-				const avatar = typeFlags !== undefined && equipmentBand( typeFlags ) && (typeFlags & 0x780) === 0x680;
+				const avatar = typeFlags !== undefined &&
+					(equipmentBand( typeFlags ) && (typeFlags & 0x780) === 0x680 ||
+						isBalloonItem( typeFlags, itemCodenames.get( refObjId ) ));
 				if ( p.length !== (equip && equipmentBand( typeFlags! ) ? 10 : 9) || equip && p[4] !== 0 ) {
 					throw new Error( "Invalid equipment visual" );
 				}
 				const entity = entities.get( gid );
 				if ( !entity ) return;
+				// Port-only (SRO_NASRUN): a Devil's Spirit put on or taken off plays
+				// its dark force on the wearer for every viewer (spirit-effects.ts).
+				// Only this visual is a transition: a spawn or re-entry wears the
+				// Spirit without it.
+				if ( typeFlags !== undefined && isSpiritItem( typeFlags ) ) {
+					append( {
+						kind: "spirit-effect",
+						gid,
+						item: refObjId,
+						typeFlags,
+						transition: equip ? "equip" : "unequip"
+					} );
+				}
 				const key = avatar ? "avatars" : "equipment",
 					slot = avatar ? -1 : equip ? equipmentSlot( typeFlags! ) : p[4]!;
 				// 868a80 returns -1 for non-visual equipment (including jewelry).
@@ -1775,12 +2048,13 @@ export function createEntities(
 				if ( p.length !== 20 ) {
 					throw new Error( "Invalid entity position" );
 				}
-				const gid = v.getUint32( frame.opcode === OBJECT_SOURCE_MOVE_OPCODE ? 16 : 0, true ),
+				const sourced = frame.opcode !== OBJECT_SOURCE_CORRECTION_OPCODE;
+				const gid = v.getUint32( sourced ? 16 : 0, true ),
 					source = entities.get( gid );
 				// A rider's position belongs to its active mover, the mount (0x85E000).
 				const entity = source?.mountedOn ? entities.get( source.mountedOn ) ?? source : source;
 				// Source movement is advisory travel; LIFE-dead retires it.
-				if ( frame.opcode === OBJECT_SOURCE_MOVE_OPCODE && entity?.appearanceState?.[0] === 2 ) return;
+				if ( sourced && entity?.appearanceState?.[0] === 2 ) return;
 				// 775B50 (0x775C1A): once the mover is resolved (85E000), a
 				// monster or COS mover whose life state (+0x263) is 2 (dead)
 				// ignores its B2F5 - no halt, no reseed. Players are not
@@ -1791,7 +2065,7 @@ export function createEntities(
 					(entity.kind === "monster" || entity.kind === "cos")
 				) return;
 				if ( entity ) {
-					const corrected = position( v, frame.opcode === OBJECT_SOURCE_MOVE_OPCODE ? 0 : 4 );
+					const corrected = position( v, sourced ? 0 : 4 );
 					// The local mover has one navigation owner in gameplay. Its
 					// entity row does not follow B738 or prediction; projecting a
 					// correction from that stale row can replace the arena floor
@@ -1820,7 +2094,7 @@ export function createEntities(
 										{ moving: false, movementPath: undefined } :
 										{})
 								} :
-								frame.opcode === OBJECT_SOURCE_MOVE_OPCODE ?
+								sourced ?
 								motion.source( entity, { ...corrected, angle: corrected.heading }, now ) :
 								motion.correct( entity, { ...corrected, angle: corrected.heading } ))
 						} )

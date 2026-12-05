@@ -80,10 +80,11 @@ test("guild/status/speech share native stack independently of hidden base names"
 	assert.equal( row.statusY, -45 );
 	assert.equal( row.speechY, -45 );
 	assert.equal( overheadLayout( peer, local, game, { ...options, guildNames: false } ).statusY, -25 );
-	assert.equal(
-		overheadLayout( { ...peer, equipment: [ { slot: 8, typeFlags: 0x1000 } ] }, local, game, options ).guildText,
-		""
-	);
+	// 86B974: a job suit (active job class 1..3, here a thief) hides the
+	// guild row, the wearer's own board included. The local entity carries
+	// no equipment rows, so the class is the only word it can give (#4127).
+	assert.equal( overheadLayout( { ...peer, activeJob: 2 }, local, game, options ).guildText, "" );
+	assert.equal( overheadLayout( { ...local, activeJob: 2 }, local, game, options ).guildText, "" );
 	assert.equal( overheadLayout( local, local, game, options ).guildText, "[Guild * Master]" );
 	assert.equal(
 		overheadLayout( peer, local, { ...game, social: { ...game.social, members: [] } }, options ).speechY,
@@ -306,6 +307,9 @@ test("fortress marks cover every status/team and native XOR end arm", () => {
 	assert.equal( fortressStatus( base, 10, 10, [] ), 0xc9 );
 	assert.equal( fortressStatus( base, 10, 20, [] ), 0xcc );
 	assert.equal( fortressStatus( base, 20, 10, [] ), 0xca );
+	// The registered set names the defenders only (10): two attacking
+	// guilds, both outside it, rate each other attackable.
+	assert.equal( fortressStatus( base, 20, 30, [] ), 0xcc );
 	assert.equal( fortressStatus( { ...base, registered: [] }, 20, 20, [] ), 0xcb );
 	assert.equal( fortressStatus( { ...base, registered: [] }, 20, 30, [ 30 ] ), 0xcb );
 	assert.equal( fortressStatus( base, 0, 10, [] ), 0xc8 );

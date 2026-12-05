@@ -20,9 +20,10 @@ const experimentalModule = await import(
 	"../../src/engine/foundation/ui/experimental-options.ts"
 );
 const { experimentalOptions, experimentalVideo } = experimentalModule;
-const { createExperimentalHud, experimentalRows, experimentalTabs, EXPERIMENTAL_TABS } = await import(
+const { createExperimentalHud, experimentalTabs, installStatusText } = await import(
 	"../../src/engine/runtime/ui/hud/experimental-hud.ts"
 );
+const { experimentalRows, EXPERIMENTAL_TABS } = await import( "../../src/engine/foundation/ui/experimental-tabs.ts" );
 
 test("safe loading defaults off and persists only after Confirm", () => {
 	for ( const value of [ undefined, null, {}, { safeLoadingScreen: "true" }, { safeLoadingScreen: 1 } ] ) {
@@ -186,7 +187,6 @@ test("six tabs group every preference once, in the spec's sections", () => {
 	// Scene FXAA, the cheap edge smoothing, follows MSAA.
 	assert.equal( image.indexOf( "sceneFxaa" ), image.indexOf( "msaa" ) + 1 );
 	assert.deepEqual( EXPERIMENTAL_TABS[5].sections[1].rows.map( row => row.key ), [
-		"smartPetPickup",
 		"petPickupFilter",
 		"petFilterGold",
 		"petFilterEquipment",
@@ -195,16 +195,37 @@ test("six tabs group every preference once, in the spec's sections", () => {
 		"petFilterOther"
 	] );
 	const keys = EXPERIMENTAL_TABS.flatMap( tab => experimentalRows( tab ).map( row => row.key ) );
-	// Every option has a row; the own-walk presenter has none (owner 2026-10-25).
+	// Every option has a row.
 	// 65: the Entire-map level checkbox (#3258) left when the v1.188
 	// window's own foot checkbox became the map's native switch, and the
 	// unique spawn points row (#3417) joined World map (M); 66: Silent wing
 	// flight (#3547) joined Sound and connection; 65: Water refraction left
 	// at the owner's request (2026-11-15); 66: the Christmas carols row
 	// joined Sound and connection; 65: Plus +7 notices left once success
-	// notices began at +8 (#3681). Retail typos are fixed in the reviewed
+	// notices began at +8 (#3681); 66: the SRO Macro (#3907) joined Combat;
+	// 57: nine rows that only fixed what the original got wrong became plain
+	// defaults (owner 2026-11-21); 58: the guide's hunting-ground waypoint
+	// (#3394) joined Map and minimap; 59: the Event Calendar (#3532)
+	// joined Game; 60: the Unique Status window (#3531) joined Combat;
+	// 61: the Consignment Market's menu entry (#3529) joined Combat;
+	// 62: the Job Honor Rank (#3530) joined Game; 63: the login
+	// Maintenance notice (#3925) joined Game; 64: the smallest-stack
+	// reload (#4527) joined Combat; 65: the queued-cast prediction (#4740)
+	// joined Combat; 66: the Attendance Calendar (#3255) joined Game; 67:
+	// Staff nameplates (#4851) joined Textures and effects; 68: Hide
+	// weather joined Light and sky; 69: the v1.696 interface (#5118) joined Windows, hidden until the HUD is complete;
+	// 70: the BC7 textures row (#2060) joined Textures and effects;
+	// 71: Other players' effects (#3921) joined Textures and effects;
+	// 72: the Player menu on click (#3924) opened the Players section;
+	// 73: the whole-game download (#3926) joined Downloads; 74: Unlimited
+	// zoom out joined Movement and camera; 75: the Unique History window
+	// (#4961) joined Combat; 76: the Guild GP history row (#3917) joined
+	// Windows; 77: the Main Menu entries (#4962) joined Events; 78: the
+	// Dynamic Ranking window (#4960) joined Combat.
+	// The Server Mission gauge (#3803) has no row: it is the v1.696 client's
+	// own window, native here. Retail typos are fixed in the reviewed
 	// English table (englishCorrections.json), not by a row.
-	assert.equal( keys.length, 65 );
+	assert.equal( keys.length, 78 );
 	assert.deepEqual( [ ...keys ].sort(), Object.keys( OFF ).sort() );
 	const kinds = EXPERIMENTAL_TABS.flatMap( experimentalRows ).filter( row => row.parent );
 	assert.deepEqual(
@@ -269,6 +290,66 @@ test("gating drops the guide row without a world session, and no HD set drops HD
 	const atlasOnly = /** @type {any} */ ({ phase: "world", huntingGuide: { url: "fixture", bytes: 1 } });
 	assert.deepEqual( worldMap( atlasOnly )?.rows.map( row => row.key ), [ "uniqueSpawnPoints" ] );
 	assert.ok( !experimentalRows( experimentalTabs( null, false )[0] ).some( row => row.key === "hdTextures" ) );
+});
+
+test("the whole-game row's status line: progress, pause reasons and storage (#3926)", () => {
+	/** @type {( overrides?: Partial<import("../../src/engine/contracts/assets").BackgroundInstallStatus> ) => import("../../src/engine/contracts/assets").BackgroundInstallStatus} */
+	const status = ( overrides = {} ) => ({
+		started: true,
+		done: false,
+		fetched: 0,
+		skipped: 0,
+		failed: 0,
+		wholeGame: true,
+		phase: "rest",
+		pauseReason: null,
+		installed: 0,
+		total: 10,
+		essentialsTotal: 4,
+		restTotal: 6,
+		storage: null,
+		...overrides
+	});
+	// Nothing reported yet: the static description stands alone.
+	assert.equal( installStatusText( null ), "" );
+	assert.equal( installStatusText( status( { phase: "waiting" } ) ), "" );
+	assert.equal( installStatusText( status( { phase: "essential", installed: 2 } ) ), " Essentials 2 of 4" );
+	assert.equal( installStatusText( status( { installed: 7 } ) ), " 7 of 10 files" );
+	assert.equal(
+		installStatusText( status( { phase: "paused", pauseReason: "data-saver", installed: 4 } ) ),
+		" Paused: data saver is on"
+	);
+	assert.equal(
+		installStatusText( status( { phase: "paused", pauseReason: "slow-network" } ) ),
+		" Paused: the connection is slow"
+	);
+	assert.equal(
+		installStatusText( status( { phase: "paused", pauseReason: "quota" } ) ),
+		" Paused: not enough storage room"
+	);
+	// Off with the essentials settled: no whole-game progress is claimed.
+	assert.equal(
+		installStatusText( status( { phase: "complete", wholeGame: false, installed: 4 } ) ),
+		" Essentials are in"
+	);
+	assert.equal(
+		installStatusText( status( {
+			phase: "complete",
+			installed: 10,
+			storage: { usage: 3 * (1 << 30), quota: 10 * (1 << 30), persisted: true }
+		} ) ),
+		" The whole game is on this device · 3.0 GB of 10.0 GB stored · Kept between visits"
+	);
+	// Storage the browser may clear says so.
+	assert.equal(
+		installStatusText( status( {
+			phase: "complete",
+			wholeGame: false,
+			installed: 4,
+			storage: { usage: 512 << 20, quota: 2 * (1 << 30), persisted: false }
+		} ) ),
+		" Essentials are in · 512 MB of 2.0 GB stored · The browser may clear it"
+	);
 });
 
 test("scroll clamps to its range and resets on tab change and open", () => {

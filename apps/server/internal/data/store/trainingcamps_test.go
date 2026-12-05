@@ -26,7 +26,7 @@ so a test reaches admission without staging gold or levels.
 */
 func openTestCamp(t *testing.T, s *Store, master *domain.Character) domain.TrainingCampRecord {
 	t.Helper()
-	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{MasterCharID: master.ID, MinLevel: 1})
+	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{MasterCharID: master.ID, MinLevel: 1, KeeperInReach: true})
 	if refusal != domain.TrainingCampOpenAccepted {
 		t.Fatalf("open camp refused: %d", refusal)
 	}
@@ -223,9 +223,10 @@ func TestTrainingCampAdmissionRefusesInvalidAggregateCommands(t *testing.T) {
 ================
 TestTrainingCampOpenChecksThenBurnsTheFee
 
-The server's camp open check refuses in its order (dead, level, gold, already in a camp) change
-nothing; an accepted opening burns the fee, installs the camp and its one
-master row, books an academy_fee ledger row, and survives a reopen.
+The server's camp open check refuses in its order (dead, level, gold, already in a camp, and
+last the storage keeper) and changes nothing; an accepted opening burns
+the fee, installs the camp and its one master row, books an academy_fee
+ledger row, and survives a reopen.
 ================
 */
 func TestTrainingCampOpenChecksThenBurnsTheFee(t *testing.T) {
@@ -239,7 +240,7 @@ func TestTrainingCampOpenChecksThenBurnsTheFee(t *testing.T) {
 		}
 	}
 	const fee, floor = 100000, 60
-	opening := domain.TrainingCampOpening{MasterCharID: master.ID, MinLevel: floor, Fee: fee}
+	opening := domain.TrainingCampOpening{MasterCharID: master.ID, MinLevel: floor, Fee: fee, KeeperInReach: true}
 	set := func(level, gold, hp int64) {
 		s.MutateCharacter(master, "test-open-stage", func() {
 			master.Level, master.Gold = &level, &gold
@@ -301,6 +302,30 @@ func TestTrainingCampOpenChecksThenBurnsTheFee(t *testing.T) {
 		t.Fatal("a refused second opening moved gold")
 	}
 
+	// The keeper test runs last: away from the storage keeper a sound
+	// candidate is refused without a debit or a camp, and a candidate
+	// failing an earlier check still gets that check's answer.
+	setOther := func(level, gold int64) {
+		s.MutateCharacter(other, "test-open-keeper", func() {
+			other.Level, other.Gold = &level, &gold
+		})
+	}
+	setOther(floor, fee)
+	away := domain.TrainingCampOpening{MasterCharID: other.ID, MinLevel: floor, Fee: fee}
+	if _, refusal := s.TrainingCamps().OpenCamp(testDivision, away); refusal != domain.TrainingCampOpenNoKeeper {
+		t.Fatalf("opening away from the keeper: refusal %d", refusal)
+	}
+	if *other.Gold != fee {
+		t.Fatal("the keeper refusal moved gold")
+	}
+	if _, joined := s.TrainingCamps().CampOfCharacter(testDivision, other.ID); joined {
+		t.Fatal("the keeper refusal made a camp")
+	}
+	setOther(floor-1, fee)
+	if _, refusal := s.TrainingCamps().OpenCamp(testDivision, away); refusal != domain.TrainingCampOpenLevel {
+		t.Fatalf("short level away from the keeper: refusal %d", refusal)
+	}
+
 	s.Close()
 	reopened := openTest(t, dir, clock)
 	camp, members, ok := reopened.TrainingCamps().Camp(testDivision, opened.Camp.ID)
@@ -351,10 +376,11 @@ func TestTrainingCampHonorLifecycleAndPersistence(t *testing.T) {
 
 	now0 := clock.Now().UnixMilli()
 	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{
-		MasterCharID: master.ID,
-		MinLevel:     60,
-		Fee:          0,
-		NowMs:        now0,
+		MasterCharID:  master.ID,
+		MinLevel:      60,
+		Fee:           0,
+		KeeperInReach: true,
+		NowMs:         now0,
 	})
 	if refusal != domain.TrainingCampOpenAccepted {
 		t.Fatalf("open camp refused: %d", refusal)
@@ -493,6 +519,71 @@ func TestTrainingCampHonorLifecycleAndPersistence(t *testing.T) {
 
 /*
 ================
+TestTrainingCampLeaveAndKickNeedNoLife
+
+The shared leave-or-ban command asks for no life (#5713): a dead
+member may leave and a dead master may ban, where the port used to
+refuse both with the dead answer.
+================
+*/
+func TestTrainingCampLeaveAndKickNeedNoLife(t *testing.T) {
+	t.Parallel()
+	dir, clock := t.TempDir(), newTestClock()
+	s := openTest(t, dir, clock)
+
+	master := guildTestCharacter("lifemaster")
+	student := guildTestCharacter("lifestud")
+	for _, c := range []*domain.Character{master, student} {
+		if err := s.CreateCharacter(testDivision, "test-account", c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.MutateCharacter(master, "test-level", func() { lvl := int64(60); master.Level = &lvl })
+
+	now0 := clock.Now().UnixMilli()
+	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{
+		MasterCharID:  master.ID,
+		MinLevel:      60,
+		Fee:           0,
+		KeeperInReach: true,
+		NowMs:         now0,
+	})
+	if refusal != domain.TrainingCampOpenAccepted {
+		t.Fatalf("open camp refused: %d", refusal)
+	}
+	admit := func(atMs int64) {
+		if _, ok := s.TrainingCamps().AdmitStudent(testDivision, domain.TrainingCampAdmission{
+			MasterCharID:    master.ID,
+			StudentCharID:   student.ID,
+			ExpectedCampID:  opened.Camp.ID,
+			MasterMinLevel:  60,
+			StudentMaxLevel: 39,
+			StudentLimit:    5,
+			NowMs:           atMs,
+		}); !ok {
+			t.Fatal("admit student failed")
+		}
+	}
+	admit(now0)
+	now24h := now0 + campCompulsoryWaitMs
+
+	// A dead member leaves.
+	s.MutateCharacter(student, "test-death", func() { hp := int64(0); student.CurrentHP = &hp })
+	if res := s.TrainingCamps().LeaveCamp(testDivision, student.ID, now24h); res.Refusal != domain.TrainingCampLeaveAccepted {
+		t.Fatalf("dead member leave = %+v, want TrainingCampLeaveAccepted", res)
+	}
+
+	// A dead master bans.
+	admit(now24h)
+	s.MutateCharacter(student, "test-revive", func() { student.CurrentHP = nil })
+	s.MutateCharacter(master, "test-death", func() { hp := int64(0); master.CurrentHP = &hp })
+	if res := s.TrainingCamps().KickMember(testDivision, master.ID, student.Name, now24h+campCompulsoryWaitMs); res.Refusal != domain.TrainingCampKickAccepted {
+		t.Fatalf("dead master kick = %+v, want TrainingCampKickAccepted", res)
+	}
+}
+
+/*
+================
 TestTrainingCampGraduationHonorFormulasAndTierBoundaries
 
 Verifies the reference server's graduation handler, its camp graduation-points
@@ -531,10 +622,11 @@ func TestTrainingCampGraduationHonorFormulasAndTierBoundaries(t *testing.T) {
 
 	now0 := clock.Now().UnixMilli()
 	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{
-		MasterCharID: master.ID,
-		MinLevel:     60,
-		Fee:          0,
-		NowMs:        now0,
+		MasterCharID:  master.ID,
+		MinLevel:      60,
+		Fee:           0,
+		KeeperInReach: true,
+		NowMs:         now0,
 	})
 	if refusal != domain.TrainingCampOpenAccepted {
 		t.Fatalf("open camp refused: %d", refusal)
@@ -591,5 +683,130 @@ func TestTrainingCampGraduationHonorFormulasAndTierBoundaries(t *testing.T) {
 		if got := honorTierRankForIndex(idx); got != want {
 			t.Fatalf("honorTierRankForIndex(%d) = %d, want %d", idx, got, want)
 		}
+	}
+}
+
+/*
+================
+TestTrainingCampGraduationReadsTheHighestLevelReached
+
+The graduation level tests read the highest level reached, not the
+current level (an apprentice 40, an assistant 60, compulsory 41): a
+member who reached the mark and lost a level to a death penalty still
+graduates, and one who has not reached it does not, whatever the current
+level says. An assistant's graduation gives nothing.
+================
+*/
+func TestTrainingCampGraduationReadsTheHighestLevelReached(t *testing.T) {
+	t.Parallel()
+	dir, clock := t.TempDir(), newTestClock()
+	s := openTest(t, dir, clock)
+
+	master := guildTestCharacter("watermaster")
+	apprReached := guildTestCharacter("waterappra")
+	apprShort := guildTestCharacter("waterapprb")
+	assistant := guildTestCharacter("waterasst")
+	apprForced := guildTestCharacter("waterapprc")
+	apprForcedShort := guildTestCharacter("waterapprd")
+	for i, c := range []*domain.Character{master, apprReached, apprShort, assistant, apprForced, apprForcedShort} {
+		acct := "test-account"
+		if i >= 4 {
+			acct = "test-account-2"
+		}
+		if err := s.CreateCharacter(testDivision, acct, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLevels := func(c *domain.Character, level, highest int64) {
+		s.MutateCharacter(c, "test-level", func() {
+			c.Level = &level
+			c.MaxLevel = &highest
+		})
+	}
+	setLevels(master, 60, 60)
+
+	now0 := clock.Now().UnixMilli()
+	opened, refusal := s.TrainingCamps().OpenCamp(testDivision, domain.TrainingCampOpening{
+		MasterCharID:  master.ID,
+		MinLevel:      60,
+		Fee:           0,
+		KeeperInReach: true,
+		NowMs:         now0,
+	})
+	if refusal != domain.TrainingCampOpenAccepted {
+		t.Fatalf("open camp refused: %d", refusal)
+	}
+	honorOf := func(deltas []domain.TrainingCampHonorDelta, charID int64) (uint32, bool) {
+		for _, delta := range deltas {
+			if delta.CharID == charID {
+				return delta.HonorPoints, true
+			}
+		}
+		return 0, false
+	}
+
+	setLevels(apprReached, 10, 10)
+	setLevels(apprShort, 20, 20)
+	setLevels(assistant, 25, 25)
+	setLevels(apprForced, 30, 30)
+	setLevels(apprForcedShort, 30, 30)
+	for _, st := range []*domain.Character{apprReached, apprShort, assistant, apprForced, apprForcedShort} {
+		if _, ok := s.TrainingCamps().AdmitStudent(testDivision, domain.TrainingCampAdmission{
+			MasterCharID:    master.ID,
+			StudentCharID:   st.ID,
+			ExpectedCampID:  opened.Camp.ID,
+			MasterMinLevel:  60,
+			StudentMaxLevel: 59,
+			StudentLimit:    5,
+			NowMs:           now0,
+		}); !ok {
+			t.Fatalf("admit %s failed", st.Name)
+		}
+	}
+	// Stage the assistant as Kind 1, as the formulas test does.
+	for i, member := range s.campMembers[testDivision][opened.Camp.ID] {
+		if member.CharID == assistant.ID {
+			s.campMembers[testDivision][opened.Camp.ID][i].Kind = 1
+		}
+	}
+
+	// The apprentice reached 40 and died back to 39: graduates, with the
+	// master's 30 honor (joined at 10) and the assistant's tenth.
+	setLevels(apprReached, 39, 40)
+	grad := s.TrainingCamps().Graduate(testDivision, apprReached.ID, 4, now0+1000)
+	if grad.Refusal != domain.TrainingCampGraduateAccepted || !grad.AwardedExp || grad.Camp.GraduateCount != 1 {
+		t.Fatalf("reached-40 graduate = %+v", grad)
+	}
+	if got, ok := honorOf(grad.HonorDeltas, master.ID); !ok || got != 30 {
+		t.Fatalf("master honor = %d, %v", got, ok)
+	}
+
+	// At 40 now but never past 39 reached: refused as level-low.
+	setLevels(apprShort, 40, 39)
+	if res := s.TrainingCamps().Graduate(testDivision, apprShort.ID, 4, now0+2000); res.Refusal != domain.TrainingCampGraduateLevelLow {
+		t.Fatalf("never-40 graduate = %+v, want TrainingCampGraduateLevelLow", res)
+	}
+
+	// The assistant reached 60 and sits at 59: graduates and gives
+	// nothing - no honor, no evaluation, no graduate count, no bonus EXP.
+	setLevels(assistant, 59, 60)
+	evalBefore, countBefore := grad.Camp.EvaluationPoints, grad.Camp.GraduateCount
+	assistantGrad := s.TrainingCamps().Graduate(testDivision, assistant.ID, 4, now0+3000)
+	if assistantGrad.Refusal != domain.TrainingCampGraduateAccepted || assistantGrad.AwardedExp ||
+		len(assistantGrad.HonorDeltas) != 0 || assistantGrad.Camp.EvaluationPoints != evalBefore ||
+		assistantGrad.Camp.GraduateCount != countBefore {
+		t.Fatalf("assistant graduate = %+v", assistantGrad)
+	}
+
+	// Compulsory: reached 41 and sits at 40 passes; at 41 without having
+	// reached it refuses.
+	setLevels(apprForced, 40, 41)
+	forced := s.TrainingCamps().CompulsoryGraduate(testDivision, master.ID, apprForced.Name, now0+4000)
+	if forced.Refusal != domain.TrainingCampGraduateAccepted || forced.AwardedExp || forced.Camp.GraduateCount != countBefore+1 {
+		t.Fatalf("reached-41 compulsory = %+v", forced)
+	}
+	setLevels(apprForcedShort, 41, 40)
+	if res := s.TrainingCamps().CompulsoryGraduate(testDivision, master.ID, apprForcedShort.Name, now0+5000); res.Refusal != domain.TrainingCampGraduateCompulsoryLevelLow {
+		t.Fatalf("never-41 compulsory = %+v, want TrainingCampGraduateCompulsoryLevelLow", res)
 	}
 }

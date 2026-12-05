@@ -67,6 +67,10 @@ readers, which overstate a +HP member as full.
 */
 type MemberVitals func(divisionID string, character *enterworld.Character) (currentHP, maxHP, currentMP, maxMP int64)
 
+// MemberGuild names a character's guild for the party window's GUILD NAME
+// column: "" for a member of no guild (or a dangling guild link).
+type MemberGuild func(divisionID string, character *enterworld.Character) string
+
 // LivePose reads a character's live world position (the movement owner's
 // interpolated spawn), which the native invite range gate measures.
 type LivePose func(divisionID string, character *enterworld.Character) simulation.Spawn
@@ -102,6 +106,7 @@ type Runtime struct {
 	registry     *Registry
 	consentArms  []ConsentArm
 	memberVitals MemberVitals
+	memberGuild  MemberGuild
 	livePose     LivePose
 	updates      memberUpdateState
 	// PartyChanged reports a committed membership change (a join
@@ -109,6 +114,13 @@ type Runtime struct {
 	// instance lane's party-status event (wiring installs it; nil in
 	// detached tests).
 	PartyChanged func(divisionID, name string)
+	// CanPartyWithRuntimeActor reports whether a player is allowed to invite or
+	// auto-party with a runtime-only (AI caravan) character.
+	CanPartyWithRuntimeActor func(divisionID, playerName, actorName string) bool
+	// TargetBusy reports a character held busy (a Battle Arena flag
+	// action of theirs); a busy invite target is refused
+	// (targetBusyRefusal). Nil in detached tests.
+	TargetBusy func(divisionID string, target *enterworld.Character) bool
 }
 
 // NewRuntime builds the lane over a fresh in-memory registry. Construct
@@ -158,6 +170,20 @@ UseMemberVitals installs the keeper HP/MP read used by roster rows.
 func (r *Runtime) UseMemberVitals(fn MemberVitals) {
 	if r != nil {
 		r.memberVitals = fn
+	}
+}
+
+/*
+==================
+UseMemberGuild
+
+UseMemberGuild installs the guild-name read roster rows carry in mask bit
+0x40. Without it rows carry no guild bit and the window shows <No guild>.
+==================
+*/
+func (r *Runtime) UseMemberGuild(fn MemberGuild) {
+	if r != nil {
+		r.memberGuild = fn
 	}
 }
 
@@ -277,6 +303,13 @@ func findCharacterByGid(deps Dependencies, divisionID string, gid uint32) *enter
 			return characterSnapshot(deps, divisionID, candidate)
 		}
 	}
+	if gid > domain.PlayerGIDBase {
+		if lookup, ok := deps.(domain.CharacterLookup); ok {
+			if candidate := lookup.CharacterByID(divisionID, int64(gid-domain.PlayerGIDBase)); candidate != nil && enterworld.ObjectIDForCharacter(candidate) == gid {
+				return characterSnapshot(deps, divisionID, candidate)
+			}
+		}
+	}
 	return nil
 }
 
@@ -292,6 +325,11 @@ the fold stays defensive like the community lane's).
 func findCharacterByName(deps Dependencies, divisionID, name string) *enterworld.Character {
 	for _, candidate := range deps.CharactersForDivision(divisionID) {
 		if candidate != nil && strings.EqualFold(candidate.Name, name) {
+			return characterSnapshot(deps, divisionID, candidate)
+		}
+	}
+	if lookup, ok := deps.(domain.CharacterLookup); ok {
+		if candidate := lookup.CharacterByName(divisionID, name); candidate != nil {
 			return characterSnapshot(deps, divisionID, candidate)
 		}
 	}
@@ -352,6 +390,10 @@ func (r *Runtime) memberRowFor(divisionID string, character *enterworld.Characte
 	row.Masteries = true
 	row.PrimaryMastery, row.SecondaryMastery = domain.TopMasteries(character.Masteries)
 	row.ModelRefID = r.deps.CharacterModelRef(character)
+	if r.memberGuild != nil {
+		row.Guilded = true
+		row.Guild = r.memberGuild(divisionID, character)
+	}
 	if character.Level != nil && *character.Level >= 1 {
 		level := *character.Level
 		if level > 0xFF {
@@ -369,11 +411,7 @@ func (r *Runtime) memberRowFor(divisionID string, character *enterworld.Characte
 		currentMP = enterworld.CurrentMP(character)
 	}
 	row.StatusNibbles = VitalStatusNibbles(currentHP, maxHP, currentMP, maxMP)
-	world := enterworld.WorldStateForCharacter(character, enterworld.ResolveCharacterRaceKey(character))
-	row.Region = uint16(world.Spawn.RegionID)
-	row.PosX = int16(world.Spawn.X)
-	row.PosY = int16(world.Spawn.Y)
-	row.PosZ = int16(world.Spawn.Z)
+	row.Region, row.PosX, row.PosY, row.PosZ = r.memberPosition(divisionID, character)
 	return row
 }
 
@@ -414,6 +452,28 @@ nothing), then the 0x35D6 settings+roster bulk.
 func sendPartySeed(s *transport.Session, myMemberID uint32, snapshot Snapshot, rows []MemberRow) {
 	_ = s.Send(OpCreatePartyAck, EncodeCreatePartyAckB0D5(myMemberID))
 	_ = s.Send(OpPartyInfo, EncodePartyInfo35D6(snapshot.LeaderID, snapshot.OptionBits, rows))
+}
+
+/*
+==================
+reseedMember
+
+Sends a member's own party to one session again: the seed pair a join
+sends, built from the registry's current party. A character in no party
+gets nothing.
+==================
+*/
+func (r *Runtime) reseedMember(s *transport.Session, divisionID, name string) {
+	snapshot, partied := r.registry.PartyOf(divisionID, name)
+	if !partied {
+		return
+	}
+	for _, member := range snapshot.Members {
+		if member.Name == name {
+			sendPartySeed(s, member.MemberID, snapshot, r.rosterRows(divisionID, snapshot))
+			return
+		}
+	}
 }
 
 /*
@@ -460,9 +520,23 @@ func (r *Runtime) handleInvite(s *transport.Session, opcode uint16, payload []by
 		_ = s.Send(OpCreatePartyAck, []byte{2, code})
 		return
 	}
+	if code := r.targetBusyRefusal(divisionID, target); code != 0 {
+		log.Debugf("party: 0x70D5 (invite) refused for %s: %s is busy", actor.Name, target.Name)
+		_ = s.Send(OpCreatePartyAck, []byte{2, code})
+		return
+	}
 	if _, partied := r.registry.PartyOf(divisionID, target.Name); partied {
 		log.Debugf("party: 0x70D5 (invite) refused for %s: target already in a party", actor.Name)
 		_ = s.Send(OpCreatePartyAck, []byte{2, 0x18})
+		return
+	}
+	if code := eventTeamRefusal(actor, target); code != 0 {
+		log.Debugf("party: 0x70D5 (invite) refused for %s: %s is on another arena team", actor.Name, target.Name)
+		_ = s.Send(OpCreatePartyAck, []byte{2, code})
+		return
+	}
+	if target.RuntimeOnly {
+		r.acceptRuntimeActorFormInvite(s, divisionID, actor, target, request.OptionBits)
 		return
 	}
 	if r.proposalPending(divisionID, target.Name) {
@@ -477,32 +551,6 @@ func (r *Runtime) handleInvite(s *transport.Session, opcode uint16, payload []by
 	})
 	_ = targetSession.Send(OpInvitationProposal, EncodeInvitationPrompt3393(InvitationTypeParty, enterworld.ObjectIDForCharacter(actor), request.OptionBits))
 	log.Debugf("party: %s proposed a party to %s (options 0x%02X) - prompt sent", actor.Name, target.Name, request.OptionBits)
-}
-
-/*
-==================
-proposerRefusal
-
-The reference server's party formation check, which its party form request
-runs before it reads the target: a proposer that is not alive
-(life state other than 1) or below
-level 5 cannot form a party. 0 admits.
-
-Its other gates do not reach the port. INFERENCE: the operation mask
-0x1000 (the operation mask test, 0x2C19) is a quest operation
-bit, and no v1.150 quest sets it (quest definitions admit only 0x60000).
-The body state bytes +4/+6/+7 (0x2C09) have no proven meaning yet; the
-port leaves them open rather than guess a refusal.
-==================
-*/
-func proposerRefusal(actor *enterworld.Character) uint8 {
-	if !enterworld.CharacterAlive(actor) {
-		return proposerUnable
-	}
-	if actor.Level == nil || *actor.Level < minCreatorLevel {
-		return proposerTooLow
-	}
-	return 0
 }
 
 /*
@@ -558,6 +606,11 @@ func (r *Runtime) handleJoinInvite(s *transport.Session, opcode uint16, payload 
 		_ = s.Send(OpPartyJoinInviteAck, []byte{2, code})
 		return
 	}
+	if code := r.targetBusyRefusal(divisionID, target); code != 0 {
+		log.Debugf("party: 0x751A (join-invite) refused for %s: %s is busy", actor.Name, target.Name)
+		_ = s.Send(OpPartyJoinInviteAck, []byte{2, code})
+		return
+	}
 	if targetParty, partied := r.registry.PartyOf(divisionID, target.Name); partied {
 		log.Debugf("party: 0x751A (join-invite) refused for %s: target already in a party", actor.Name)
 		// The reference server compares party IDs: same ->
@@ -568,6 +621,15 @@ func (r *Runtime) handleJoinInvite(s *transport.Session, opcode uint16, payload 
 			code = 0x12
 		}
 		_ = s.Send(OpPartyJoinInviteAck, []byte{2, code})
+		return
+	}
+	if code := eventTeamRefusal(actor, target); code != 0 {
+		log.Debugf("party: 0x751A (join-invite) refused for %s: %s is on another arena team", actor.Name, target.Name)
+		_ = s.Send(OpPartyJoinInviteAck, []byte{2, code})
+		return
+	}
+	if target.RuntimeOnly {
+		r.acceptRuntimeActorJoinInvite(s, divisionID, snapshot, actor, target)
 		return
 	}
 	if r.proposalPending(divisionID, target.Name) {
@@ -691,7 +753,7 @@ func (r *Runtime) resolveInviteTarget(divisionID string, actor *enterworld.Chara
 		return nil, nil, "target is delete-pending"
 	}
 	targetSession, online := r.sessionByName(divisionID, target.Name)
-	if !online {
+	if !online && !target.RuntimeOnly {
 		return nil, nil, "target is offline"
 	}
 	return target, targetSession, ""
@@ -773,10 +835,16 @@ so the honest posture is the same departure a disconnect takes
 party state does not survive the player's transport).
 
 A resumed transport is not a session boundary: it re-enters the same
-character on the same session (s.Rebound), the client keeps its party
-across that entry as it does across a teleport, and the member stays.
+character on the same session (s.Rebound), and the member stays.
 Dropping here left the resumed client holding a party the server had
-dissolved. A nil session (detached callers) is a new admission.
+dissolved. The resumed session is re-seeded with its party (#4419): the
+client keeps its roster only when it still held a world at the resume
+(world.ts resumedTransport), so a reload inside the resume grace starts
+from an empty roster and painted every member as a stranger. This hook
+runs from game-ready, after the bootstrap frames, so the seed cannot
+race their order, and the client applies it idempotently (0x35D6
+replaces the roster). A nil session (detached callers) is a new
+admission.
 ==================
 */
 func (r *Runtime) WorldBound(s *transport.Session, divisionID string, character *enterworld.Character) {
@@ -790,6 +858,7 @@ func (r *Runtime) WorldBound(s *transport.Session, divisionID string, character 
 		log.Debugf("party: %s re-entered the world; stale pending invitation dropped", character.Name)
 	}
 	if s != nil && s.Rebound() {
+		r.reseedMember(s, divisionID, character.Name)
 		return
 	}
 	if r.dropMember(divisionID, character.Name, PartyLeaveReasonLogout, nil) {
@@ -872,6 +941,11 @@ func (r *Runtime) dropMember(divisionID, name string, reason uint8, leaverSessio
 	}
 	r.notifyDeparture(divisionID, outcome, leaveFrame)
 	r.notePartyChanged(divisionID, outcome)
+	if !r.partyHasHumanMember(divisionID, outcome.Others) {
+		for _, member := range outcome.Others {
+			r.dropMember(divisionID, member.Name, PartyLeaveReasonLogout, nil)
+		}
+	}
 	return true
 }
 

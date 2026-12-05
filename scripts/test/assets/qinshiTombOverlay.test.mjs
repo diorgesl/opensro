@@ -19,12 +19,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { TEXTDATA_FOLDER } from "../../lib/gameTree.mjs";
 import { loadCharacterDataRows } from "../../build/char/resolveCharRoster.mjs";
+import { useGameFiles } from "../pipeline/gameFilesFixture.mjs";
+import { readAnswer } from "../../lib/buildSettings.mjs";
 import {
-	BAKE_SWITCH_POSTURES,
-	buildKnobLines,
-	computeResourceBuildFingerprint
+	computeResourceBuildFingerprint,
+	movedRoots,
+	settingsMoved
 } from "../../build/shared/resourceBuildFingerprint.mjs";
+import { ROOTLESS, STUB_FINGERPRINT_KEYS } from "../helpers/fingerprintKeys.mjs";
+import { fixtureServerRoot } from "../helpers/shardSwitchFixture.mjs";
 import { serverSourceRoot } from "../../build/world/paths.mjs";
 import {
 	loadQinShiTombCharacterRows,
@@ -35,9 +40,6 @@ import {
 	qinshiTombBranchFallback
 } from "../../build/shared/qinshiTomb.mjs";
 
-// The server source root this process started with (fixtureServerRoot
-// points it elsewhere for one test).
-const ORIGINAL_SERVER_ROOT = process.env.SRO_SERVER_SOURCE_ROOT;
 // The checkout's own shard settings registry, read before any fixture
 // points SRO_SERVER_SOURCE_ROOT elsewhere: every fixture registry is a
 // copy of it, so each bake switch keeps its real row and default (#3779).
@@ -47,37 +49,84 @@ const REAL_REGISTRY = fs.readFileSync(
 );
 // The tomb's registry row, whose Default a fixture sets to the value under test.
 const TOMB_DEFAULT = /(\{\s*Env:\s*"SRO_QINSHI_TOMB"[^}]*?Default:\s*")[^"]*(")/;
+// Every row's name in a registry's text.
+const REGISTRY_NAME = /\bEnv:\s*"(SRO_[A-Z0-9_]+)"/g;
+// The tomb's two answers as a fingerprint's moved list names them.
+const TOMB_DEPLOYED_MOVED = "setting deployed SRO_QINSHI_TOMB";
+const TOMB_VALUE_MOVED = "setting flag SRO_QINSHI_TOMB";
+// The arena switch, whose combat rows are the tomb's own (qinshiTomb.mjs).
+const ARENA_SWITCH = "SRO_SOOK_SURVIVAL_ARENA";
+
+/*
+================
+tombServerRoot
+
+A server root whose profile holds the tomb's value (undefined leaves the
+key out) and whose registry is the checkout's own with only the tomb's
+Default set to the value under test. The fingerprint answers every
+registry row, so every other switch keeps its real row, and a new switch
+needs no fixture change (#3779).
+================
+*/
+function tombServerRoot( t, profileValue, registryDefault ) {
+	assert.match( REAL_REGISTRY, TOMB_DEFAULT, "the registry has a SRO_QINSHI_TOMB row with a Default" );
+	const profile = profileValue === undefined ? {} : { SRO_QINSHI_TOMB: profileValue };
+	return fixtureServerRoot( t, {
+		profile,
+		registry: REAL_REGISTRY.replace( TOMB_DEFAULT, `$1${registryDefault}$2` )
+	} );
+}
+
+/*
+================
+withSwitch
+
+Set one switch for one test (undefined unsets it) and restore the
+caller's value after.
+================
+*/
+function withSwitch( t, name, value ) {
+	const saved = process.env[name];
+	t.after( () => {
+		if ( saved === undefined ) delete process.env[name];
+		else process.env[name] = saved;
+	} );
+	if ( value === undefined ) delete process.env[name];
+	else process.env[name] = value;
+}
 
 /*
 ================
 withTombFlag
 
-Set SRO_QINSHI_TOMB for one test and restore the caller's value after.
+Set SRO_QINSHI_TOMB for one test. A value also pins the arena off: the
+arena follows the deployed profile (qinshiTombCombatEnabled), which may
+run it, and it brings the tomb's combat rows with it.
 ================
 */
 function withTombFlag( t, value ) {
-	const saved = process.env.SRO_QINSHI_TOMB;
-	t.after( () => {
-		if ( saved === undefined ) delete process.env.SRO_QINSHI_TOMB;
-		else process.env.SRO_QINSHI_TOMB = saved;
-	} );
-	if ( value === undefined ) delete process.env.SRO_QINSHI_TOMB;
-	else process.env.SRO_QINSHI_TOMB = value;
+	withSwitch( t, "SRO_QINSHI_TOMB", value );
+	if ( value !== undefined ) withSwitch( t, ARENA_SWITCH, "off" );
 }
 
 /*
 ================
 fixtureTextdata
 
-A one-row characterdata shard directory: the fixture NPC plus whatever
-the overlay contributes.
+A one-row characterdata shard in the test's game tree (#5294): the fixture
+NPC plus whatever the overlay contributes. Returns the game folder the
+readers take; laid once per test however often a test asks.
 ================
 */
+const TEXTDATA_FIXTURED = new WeakSet();
 function fixtureTextdata( t ) {
-	const dir = fs.mkdtempSync( path.join( os.tmpdir(), "sro-tomb-textdata-" ) );
-	t.after( () => fs.rmSync( dir, { recursive: true, force: true } ) );
-	fs.writeFileSync( path.join( dir, "characterdata_10000.txt" ), "1\t999001\tNPC_FIXTURE\r\n", "utf16le" );
-	return dir;
+	if ( !TEXTDATA_FIXTURED.has( t ) ) {
+		TEXTDATA_FIXTURED.add( t );
+		useGameFiles( t, {
+			[`${TEXTDATA_FOLDER}/characterdata_10000.txt`]: Buffer.from( "1\t999001\tNPC_FIXTURE\r\n", "utf16le" )
+		} );
+	}
+	return TEXTDATA_FOLDER;
 }
 
 test("qinshiTombEnabled mirrors the server flag words", ( t ) => {
@@ -92,41 +141,6 @@ test("qinshiTombEnabled mirrors the server flag words", ( t ) => {
 	}
 });
 
-/*
-================
-fixtureServerRoot
-
-A server source tree holding only what the posture reads: the release
-profile (profileValue undefined leaves the key out) and a registry row
-with the given default. Pointed at through SRO_SERVER_SOURCE_ROOT for one
-test.
-================
-*/
-function fixtureServerRoot( t, profileValue, registryDefault ) {
-	const root = fs.mkdtempSync( path.join( os.tmpdir(), "sro-tomb-posture-" ) );
-	// Restore the value the process started with, whatever order several
-	// fixtures' hooks run in.
-	t.after( () => {
-		if ( ORIGINAL_SERVER_ROOT === undefined ) delete process.env.SRO_SERVER_SOURCE_ROOT;
-		else process.env.SRO_SERVER_SOURCE_ROOT = ORIGINAL_SERVER_ROOT;
-		fs.rmSync( root, { recursive: true, force: true } );
-	} );
-	fs.mkdirSync( path.join( root, "config" ), { recursive: true } );
-	fs.mkdirSync( path.join( root, "internal", "config", "shardsettings" ), { recursive: true } );
-	const profile = profileValue === undefined ? {} : { SRO_QINSHI_TOMB: profileValue };
-	fs.writeFileSync( path.join( root, "config", "shard-settings.json" ), JSON.stringify( profile ) );
-	// The fingerprint reads every bake switch's posture (buildKnobLines),
-	// so the fixture registry is the checkout's own with only the tomb's
-	// Default set to the value under test: every other switch keeps its
-	// real row, and a new bake switch needs no fixture change (#3779).
-	assert.match( REAL_REGISTRY, TOMB_DEFAULT, "the registry has a SRO_QINSHI_TOMB row with a Default" );
-	fs.writeFileSync(
-		path.join( root, "internal", "config", "shardsettings", "shardsettings.go" ),
-		REAL_REGISTRY.replace( TOMB_DEFAULT, `$1${registryDefault}$2` )
-	);
-	process.env.SRO_SERVER_SOURCE_ROOT = root;
-}
-
 test("an unset tomb flag takes the shard's deployed posture (#2024)", ( t ) => {
 	// The checkout's own posture: the shard spawns the tomb by default, so
 	// a default build must bake it - the split that shipped invisible
@@ -137,12 +151,12 @@ test("an unset tomb flag takes the shard's deployed posture (#2024)", ( t ) => {
 	}
 	// The registry default decides when the profile is silent...
 	withTombFlag( t, undefined );
-	fixtureServerRoot( t, undefined, "off" );
+	tombServerRoot( t, undefined, "off" );
 	assert.equal( qinshiTombEnabled(), false );
 	// ...the deployed profile overrides it...
-	fixtureServerRoot( t, "on", "off" );
+	tombServerRoot( t, "on", "off" );
 	assert.equal( qinshiTombEnabled(), true );
-	fixtureServerRoot( t, "off", "on" );
+	tombServerRoot( t, "off", "on" );
 	assert.equal( qinshiTombEnabled(), false );
 	// ...and an explicit build env still wins over both.
 	process.env.SRO_QINSHI_TOMB = "on";
@@ -151,12 +165,12 @@ test("an unset tomb flag takes the shard's deployed posture (#2024)", ( t ) => {
 
 test("a registry the bake cannot read stops the build", ( t ) => {
 	withTombFlag( t, undefined );
-	fixtureServerRoot( t, undefined, "on" );
+	tombServerRoot( t, undefined, "on" );
 	fs.writeFileSync(
 		path.join( process.env.SRO_SERVER_SOURCE_ROOT, "internal", "config", "shardsettings", "shardsettings.go" ),
 		"var Settings = []Setting{}\n"
 	);
-	assert.throws( () => qinshiTombEnabled(), /cannot see the shard's posture/ );
+	assert.throws( () => qinshiTombEnabled(), /SRO_QINSHI_TOMB is no setting/ );
 });
 
 test("tomb character rows join only an opted-in load with the flag on", ( t ) => {
@@ -184,38 +198,35 @@ test("tomb character rows join only an opted-in load with the flag on", ( t ) =>
 	assert.ok( !unopted.has( "MOB_TQ_TOMBSOLDIER" ) );
 });
 
-test("flipping the tomb flag changes the resource build fingerprint", async ( t ) => {
+test("flipping the tomb flag misses the resource build skip, by name", async ( t ) => {
 	// Otherwise an up-to-date tree would skip the build and keep the
-	// flag-off assets after the flag turns on (lane memos hash the same
-	// knob list).
+	// flag-off assets after the flag turns on; each lane then replays by
+	// the settings it was heard reading.
 	withTombFlag( t, "off" );
-	const off = await computeResourceBuildFingerprint();
+	const off = await computeResourceBuildFingerprint( STUB_FINGERPRINT_KEYS, ROOTLESS );
 	process.env.SRO_QINSHI_TOMB = "on";
-	const on = await computeResourceBuildFingerprint();
-	assert.notEqual( on.hash, off.hash );
+	const on = await computeResourceBuildFingerprint( STUB_FINGERPRINT_KEYS, ROOTLESS );
+	assert.ok( settingsMoved( off, on ) );
+	assert.deepEqual( movedRoots( off, on ), [ TOMB_DEPLOYED_MOVED, TOMB_VALUE_MOVED ] );
 });
 
-test("a profile or registry flip with the env unset changes the fingerprint and the lane knobs", async ( t ) => {
-	// The env stays unset and the server root stays the same folder, so
-	// neither the raw knobs nor SRO_SERVER_SOURCE_ROOT move: only the
-	// posture the bake derives from the profile and the registry does.
-	// Hashing the raw env alone would skip the bake here and ship the
-	// other posture's assets (#2024 in reverse).
+test("a profile or registry flip with the env unset misses the skip, by name", async ( t ) => {
+	// The env stays unset and the server root stays the same folder: only
+	// the answers the profile and the registry give move. Keying the raw
+	// env alone would skip the bake here and ship the other posture's
+	// assets (#2024 in reverse); the settings document is keyed on both
+	// files, so an edit in place is seen.
 	withTombFlag( t, undefined );
-	fixtureServerRoot( t, "off", "on" );
+	tombServerRoot( t, "off", "on" );
 	const root = process.env.SRO_SERVER_SOURCE_ROOT;
 	const profilePath = path.join( root, "config", "shard-settings.json" );
 	const registryPath = path.join( root, "internal", "config", "shardsettings", "shardsettings.go" );
-	const read = async () => ({
-		fingerprint: (await computeResourceBuildFingerprint()).hash,
-		knobs: buildKnobLines().join( "\n" )
-	});
+	const read = () => computeResourceBuildFingerprint( STUB_FINGERPRINT_KEYS, ROOTLESS );
 
 	const profileOff = await read();
 	fs.writeFileSync( profilePath, JSON.stringify( { SRO_QINSHI_TOMB: "on" } ) );
-	const profileOn = await read();
-	assert.notEqual( profileOn.fingerprint, profileOff.fingerprint, "a profile flip kept the fingerprint" );
-	assert.notEqual( profileOn.knobs, profileOff.knobs, "a profile flip kept the lane knobs" );
+	// The profile answers the deployed word only: the build's value stays the registry's.
+	assert.deepEqual( movedRoots( profileOff, await read() ), [ TOMB_DEPLOYED_MOVED ] );
 
 	fs.writeFileSync( profilePath, JSON.stringify( {} ) );
 	const registryOn = await read();
@@ -225,37 +236,21 @@ test("a profile or registry flip with the env unset changes the fingerprint and 
 		// registry (#3814), and its first Default "on" is another switch.
 		fs.readFileSync( registryPath, "utf8" ).replace( TOMB_DEFAULT, "$1off$2" )
 	);
-	const registryOff = await read();
-	assert.notEqual( registryOff.fingerprint, registryOn.fingerprint, "a registry flip kept the fingerprint" );
-	assert.notEqual( registryOff.knobs, registryOn.knobs, "a registry flip kept the lane knobs" );
+	assert.deepEqual( movedRoots( registryOn, await read() ), [ TOMB_DEPLOYED_MOVED, TOMB_VALUE_MOVED ] );
 });
 
-test("every bake switch reads its posture from the fixture's copy of the registry (#3779)", async ( t ) => {
-	// #3779: a switch added to the knob list had no row in a hand-written
-	// fixture registry, and the fingerprint threw. The fixture now copies
-	// the checkout's registry, so every listed switch finds its row.
+test("the fingerprint answers every row of the fixture's copy of the registry (#3779)", async ( t ) => {
+	// #3779: a switch had no row in a hand-written fixture registry, and
+	// the fingerprint threw. The fixture copies the checkout's registry,
+	// so every shard row answers, its deployed word and its value.
 	withTombFlag( t, undefined );
-	// The other switches' envs are cleared too, so each reads its registry
-	// row; the tomb's is withTombFlag's to save and restore.
-	for ( const { env } of BAKE_SWITCH_POSTURES ) {
-		if ( env === "SRO_QINSHI_TOMB" ) continue;
-		const saved = process.env[env];
-		t.after( () => {
-			if ( saved === undefined ) delete process.env[env];
-			else process.env[env] = saved;
-		} );
-		delete process.env[env];
-	}
-	fixtureServerRoot( t, "off", "on" );
-	const fingerprint = await computeResourceBuildFingerprint();
-	assert.equal( typeof fingerprint.hash, "string" );
-	const knobs = buildKnobLines();
-	// Each listed switch joins the lane knobs once, read from its registry
-	// row. Other posture lines may join beside them (a stamped later
-	// client, #3823), so this checks the listed ones only.
-	for ( const { env } of BAKE_SWITCH_POSTURES ) {
-		const lines = knobs.filter( line => line.startsWith( `posture ${env}=` ) );
-		assert.equal( lines.length, 1, `${env} has one posture line` );
+	tombServerRoot( t, "off", "on" );
+	const { settings } = await computeResourceBuildFingerprint( STUB_FINGERPRINT_KEYS, ROOTLESS );
+	const names = [ ...REAL_REGISTRY.matchAll( REGISTRY_NAME ) ].map( match => match[1] );
+	assert.ok( names.length > 0 );
+	for ( const name of names ) {
+		assert.ok( Object.hasOwn( settings, `deployed ${name}` ), `${name} has a deployed answer` );
+		assert.ok( Object.hasOwn( settings, `flag ${name}` ), `${name} has a value answer` );
 	}
 });
 
@@ -289,20 +284,16 @@ test("tomb overlay rows are collision-free", () => {
 });
 
 test("arena combat overlays do not enable tomb teleport links", ( t ) => {
+	// withTombFlag saves and restores the arena switch too.
 	withTombFlag( t, "off" );
-	const saved = process.env.SRO_SOOK_SURVIVAL_ARENA;
-	t.after( () => {
-		if ( saved === undefined ) delete process.env.SRO_SOOK_SURVIVAL_ARENA;
-		else process.env.SRO_SOOK_SURVIVAL_ARENA = saved;
-	} );
 	for ( const flag of [ "yes", "off", "on" ] ) {
-		process.env.SRO_SOOK_SURVIVAL_ARENA = flag;
+		process.env[ARENA_SWITCH] = flag;
 		assert.equal( qinshiTombCombatEnabled(), flag === "on" );
 		assert.equal( qinshiTombEnabled(), false );
 		const rows = loadCharacterDataRows( fixtureTextdata( t ), { codenamePattern: /./, qinshiTombOverlay: true } );
 		assert.equal( rows.size, flag === "on" ? 80 : 1 );
 	}
-	assert.ok( buildKnobLines().includes( "env SRO_SOOK_SURVIVAL_ARENA=on" ) );
+	assert.equal( readAnswer( `flag ${ARENA_SWITCH}` ), "on" );
 });
 
 /*

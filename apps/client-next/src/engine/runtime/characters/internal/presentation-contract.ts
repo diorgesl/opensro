@@ -11,6 +11,8 @@ assembly, animation and sound phase reads.
 ===========================================================================
 */
 
+import type { ActorClocks } from "@/engine/contracts/character";
+import type { FrameClocks } from "@/engine/foundation/animation/actor-clock";
 import type { RandomIdle } from "@/engine/foundation/animation/random-idle";
 import type { Posture } from "@/engine/foundation/animation/posture";
 import type { Disappear } from "@/engine/foundation/animation/disappear";
@@ -56,6 +58,8 @@ and passes it to each phase that writes it.
 */
 export interface PresentationOutput {
 	displayed: Map<number, CharacterActor>;
+	// The clocks displayed was published with (actor-clock.ts).
+	displayedClocks: ActorClocks;
 	failure: string | null;
 	// The thrown value behind failure, when a phase caught one: the
 	// incident report needs its stack, the HUD line only its text (#2559).
@@ -146,6 +150,9 @@ Ride Type and ride), published as an npc manifest row of kind "ride".
 ================
 */
 export interface LinkedRide {
+	// The ride row's own codename: riderModes is keyed by it, and a still
+	// description names the mode its rider is seated by (viewer-queries).
+	readonly codename: string;
 	readonly glb: string;
 	readonly clips: readonly string[];
 }
@@ -180,6 +187,19 @@ retaining its identity, sound profile and scale.
 ================
 */
 export type DeathModel = SecondaryModel;
+
+/*
+================
+FortressFlagModel
+
+The manifest's fortress-flag row: the baked banner and its
+force_addobject.txt placements (fortress-flags.ts).
+================
+*/
+export interface FortressFlagModel {
+	readonly resource: SecondaryModel;
+	readonly placements: readonly import("@/engine/foundation/gameplay/fortress-flags").FortressFlagPlacement[];
+}
 
 /*
 ================
@@ -325,6 +345,10 @@ export interface CharacterPresentationState {
 	// The actor the last steady decision published and the inputs of its
 	// fields (KeptRecord); undefined after any frame that was not steady.
 	record?: KeptRecord;
+	// The actor this state last published, whichever path built it: a
+	// rebuilt actor carries its value objects forward while their values
+	// hold (actor-advance.ts carried).
+	published?: CharacterActor;
 }
 
 /*
@@ -487,6 +511,8 @@ export interface PresentationDue {
 	readonly appearance: AppearanceDue;
 	readonly motion: MotionDue;
 	readonly record: RecordDue;
+	// Absent, a moved steady actor is rebuilt as any due record is.
+	readonly moved?: RecordMoved;
 }
 
 /*
@@ -536,7 +562,12 @@ decision with the same stamp publishes it again with only its clocks
 export interface KeptRecord {
 	readonly actor: CharacterActor;
 	readonly stamp: RecordStamp;
-	readonly retained: MotionRetained | undefined;
+	// The actor this one was moved from (ActorClock.base), when it is a
+	// moved copy: the renderer's source for the row.
+	readonly base?: CharacterActor;
+	// Written once, by actor-motion present after advance has published:
+	// the record is that frame's own object, so it is not copied to add it.
+	retained: MotionRetained | undefined;
 }
 
 /*
@@ -549,6 +580,16 @@ reused from the frame that published it.
 ================
 */
 export type RecordDue = ( kept: KeptRecord | undefined, stamp: RecordStamp | undefined ) => boolean;
+
+/*
+================
+RecordMoved
+
+True when the kept actor stands for this frame's in every field but its
+drawn pose: it is published moved (actor-advance.ts), not rebuilt.
+================
+*/
+export type RecordMoved = ( kept: KeptRecord | undefined, stamp: RecordStamp | undefined ) => boolean;
 
 /*
 ================
@@ -698,8 +739,6 @@ export interface ActorOwner {
 		setCharacterAssembly( id: string, base: string, parts: readonly CharacterAttachment[] ): void;
 		// Port-only, not native: the Experimental enchant sparks; absent is off.
 		enchantSparks?(): boolean;
-		// Port-only, not native: the Experimental silent wing flight; absent is off.
-		silentWingFlight?(): boolean;
 	};
 	readonly resourceFor: ( entity: EntityState ) => Resource | undefined;
 	readonly resources: {
@@ -707,6 +746,8 @@ export interface ActorOwner {
 		duration( path: string, clip: string ): number;
 		/** True while the source waits out a failure's retry. */
 		failed( path: string ): boolean;
+		/** True once the source is absent or stale for this page: it never arrives. */
+		gone( path: string ): boolean;
 		plan( paths: readonly string[] ): boolean;
 		prioritize( paths: readonly string[] ): void;
 		ready( path: string ): boolean;
@@ -787,6 +828,8 @@ export interface ActorFrame {
 	readonly logicalPose: ( entity: EntityState ) => Pose;
 	readonly nativeServerName: string | undefined;
 	readonly next: Map<number, CharacterActor>;
+	// The clocks of the actors next republishes unchanged (actor-clock.ts).
+	readonly clocks: FrameClocks;
 	readonly normalFortressClothes: boolean;
 	readonly pendingDeaths: ReadonlySet<number>;
 	readonly probe: { detailBegin( stage: string ): void; detailEnd( stage: string ): void; } | undefined;
@@ -800,6 +843,20 @@ export interface ActorFrame {
 	) => CharacterSoundContext;
 	readonly vitalsByGid: ReadonlyMap<number, VitalState>;
 	readonly waitingActors: ReadonlySet<number>;
+}
+
+/*
+================
+FadeFrame
+
+What a spawn fade reads and writes on one frame: the actors it fades, their
+clock table (a faded copy keeps its actor's entry) and the frame time.
+================
+*/
+export interface FadeFrame {
+	readonly next: Map<number, CharacterActor>;
+	readonly clocks: FrameClocks;
+	readonly seconds: number;
 }
 
 /*

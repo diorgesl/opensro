@@ -184,16 +184,16 @@ func (rt *Runtime) standingPoint(division string, c *enterworld.Character) trave
 ================
 gmTeleportMovable
 
-The mover rules WarpGM keeps. INFERENCE: a corpse is not teleported (death
-owns its revive flow), and a summoned COS needs a joint owner/follower
-migration the port does not split.
+The mover rules every GM teleport keeps. INFERENCE: a corpse is not
+teleported (death owns its revive flow). A summoned companion, a ridden
+vehicle included, travels with its owner: the native GM coordinate move
+goes through the actor's movement object with no transport test, and
+relocateCharacter carries every companion (relocateReturningPet) and
+re-enters a mounted transport with its ride state (#4422).
 ================
 */
 func gmTeleportMovable(c *enterworld.Character) bool {
-	if !enterworld.CharacterAlive(c) {
-		return false
-	}
-	return c.ActiveCOS == nil || !c.ActiveCOS.Summoned
+	return enterworld.CharacterAlive(c)
 }
 
 /*
@@ -242,6 +242,17 @@ func (rt *Runtime) npcTeleportPoint(division, codename string) (travelPoint, boo
 	for _, npc := range rt.NpcRoster {
 		if strings.EqualFold(npc.Codename, codename) && npc.Spawn.RegionID != 0 {
 			return travelPoint{spawn: npc.Spawn, world: instance.ID(domain.DefaultWorldInstance)}, true
+		}
+	}
+	// A static NPC of a permanent world (a fortress world's staff) stands
+	// in that world's first layer.
+	for _, worldNpc := range rt.worldNpcs {
+		npc := worldNpc.Npc
+		if !strings.EqualFold(npc.Codename, codename) || npc.Spawn.RegionID == 0 {
+			continue
+		}
+		if definition, ok := instance.Lookup(worldNpc.World); ok && definition.NativeType == 0 {
+			return travelPoint{spawn: npc.Spawn, world: instance.Pack(worldNpc.World, portalWorldLayer)}, true
 		}
 	}
 	if rt.Monsters != nil && rt.Fortresses != nil {
@@ -317,7 +328,7 @@ func (rt *Runtime) InstanceGM(division string, worldID, layerID uint16) bool {
 		return false
 	}
 	rt.Monsters.BeginPopulationRetirement(division, lease)
-	for _, resident := range rt.fortressResidents(division, target) {
+	for _, resident := range rt.worldResidents(division, target) {
 		rt.relocateCharacter(division, resident, "gm-instance-close", func() (travelPoint, bool) {
 			return rt.instanceEvacuationPoint(division, resident), true
 		})

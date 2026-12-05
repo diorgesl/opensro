@@ -112,6 +112,8 @@ type legStats struct {
 	// of this record: no behaviour reads these numbers.
 	steps, restSettled, restSettledDrained, cadenceArms, gateSuspended int
 	restGuards                                                         [restGuardCount]int
+	sleepCensus                                                        [dormancyRefusalCount]int
+	scans                                                              [scanBucketCount]int
 	plans                                                              [navCallerCount][navOutcomeCount]int
 	planProbes                                                         [navCallerCount]int
 	planTime                                                           [navCallerCount]time.Duration
@@ -286,6 +288,17 @@ func (s *legStats) noteRestGuard(guard restGuard) {
 
 /*
 ================
+legStats.noteScan
+================
+*/
+func (s *legStats) noteScan(bucket scanBucket) {
+	if s != nil {
+		s.scans[bucket]++
+	}
+}
+
+/*
+================
 legStats.noteRestSettled
 
 One settled candidate: a cadence-due rest step that emitted
@@ -418,6 +431,25 @@ func (ops *MonsterMoverOps) planRouteTimed(caller navCaller, from monster.Pose, 
 	}
 	started := time.Now()
 	route := ops.PlanRoute(from, fromOwner, goal)
+	ops.leg.notePlan(caller, route, time.Since(started))
+	return route
+}
+
+/*
+================
+MonsterMoverOps.planGlobalRouteTimed
+
+PlanGlobalRoute with the leg's attribution, the same contract as
+planRouteTimed: the homing search can spend ~a second at its budget,
+so its cost must land on the leg record that caused it.
+================
+*/
+func (ops *MonsterMoverOps) planGlobalRouteTimed(caller navCaller, from monster.Pose, fromOwner NavOwner, goal monster.Pose) *monster.NavigationRoute {
+	if ops.leg == nil {
+		return ops.PlanGlobalRoute(from, fromOwner, goal)
+	}
+	started := time.Now()
+	route := ops.PlanGlobalRoute(from, fromOwner, goal)
 	ops.leg.notePlan(caller, route, time.Since(started))
 	return route
 }

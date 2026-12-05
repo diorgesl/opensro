@@ -39,7 +39,8 @@ measurable slice of the leg (#2150).
 ==================
 */
 func (ops *MonsterMoverOps) advanceInstanceSnapshot(divisionID string, instance *monster.Instance, snapshot *monster.MoverState, divisionPlayers []playerPose, nowMs int64) ([]Frame, []MonsterPrivateFrames) {
-	if instance.Ref.TrainingDummy {
+	// Owner decision (port choice): pillars never plan movement or combat.
+	if instance.Ref.Scripted() || instance.Ref.TemplePillar() {
 		return nil, nil
 	}
 	frames, targeted := ops.advanceInstanceStep(divisionID, instance, snapshot, divisionPlayers, nowMs)
@@ -158,6 +159,9 @@ func (ops *MonsterMoverOps) advanceInstanceStep(divisionID string, instance *mon
 	// Temptation: a tempted monster, and a monster fighting one, plan
 	// against monsters (monstertemptation.go).
 	divisionPlayers, tactics = ops.temptationView(divisionID, instance, mover, divisionPlayers, tactics, nowMs)
+	// Selector 5: a siege object also plans against the siege foes of
+	// its population (monsteracquisition.go, siegeView).
+	divisionPlayers = ops.siegeView(divisionID, instance, mover, divisionPlayers, tactics, nowMs)
 	if frames, targeted, handled := ops.acquireTemptationFoe(divisionID, instance, tactics, mover, divisionPlayers, nowMs); handled {
 		return frames, targeted
 	}
@@ -464,6 +468,11 @@ func (ops *MonsterMoverOps) advanceIdle(divisionID string, instance *monster.Ins
 				}
 			}
 			return ops.startChaseLeg(divisionID, instance, tactics, mover, target, nowMs), nil
+		}
+		// The scan came back empty: sleep the next ones until a target
+		// could be in sight (monster_sightquiet.go).
+		if ops.Monsters != nil && instance.Nest.NativeTacticsFlags&tacticsQuerySiege == 0 {
+			ops.Monsters.noteSightQuiet(divisionID, instance.Gid, sightQuietUntil(from, divisionPlayers, tactics.SightRange, nowMs))
 		}
 	}
 	return nil, nil

@@ -14,6 +14,7 @@ clock: no particle drawn while hidden, no catch-up after.
 ===========================================================================
 */
 import "../helpers/native-source-loader.mjs";
+import { geometryFake } from "../helpers/geometry-commands.mjs";
 import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -86,7 +87,7 @@ function renderer() {
 	const owner = createCharacters(), reference = createParticleReference();
 	owner.model( "effect", EFFECT, [] );
 	owner.model( "body", BODY, [] );
-	const gpu = {
+	const gpu = geometryFake( {
 		upload( g ) {
 			return { particles: false, instances: [ ...g.instances ] };
 		},
@@ -100,9 +101,8 @@ function renderer() {
 		presentParticles( d, particles ) {
 			d.particles = true;
 			d.instances = [ ...reference.present( d, particles ).matrices ];
-		},
-		updateBones() {}
-	};
+		}
+	} );
 	return {
 		owner,
 		/*
@@ -215,5 +215,52 @@ test("a frame without a view holds nothing out of view", () => {
 	} finally {
 		flagged.dispose();
 		shown.dispose();
+	}
+});
+
+// ============================================================================
+
+test("an emitter drawn from its particle graph builds no CPU skeleton; one with a mesh builds its own", () => {
+	const drawn = renderer();
+	try {
+		let particles = 0;
+		for ( const time of [ 0, .051, .101, .151, .201 ] ) {
+			particles += drawn.frame( scenery( time, true ), time ).length;
+		}
+		assert.ok( particles > 0, "the graph's particles draw" );
+		assert.equal( drawn.owner.stats().cpuEvaluations, 0 );
+		// The same graph beside a mesh of the effect: the mesh's palette is a consumer.
+		drawn.owner.model( "meshed", { ...EFFECT, primitives: [ ...EFFECT.primitives, BODY.primitives[0] ] }, [] );
+		const meshed = scenery( .251, true ).map( actor => ({ ...actor, gid: 3, model: "meshed" }) );
+		drawn.frame( meshed, .251 );
+		assert.equal( drawn.owner.stats().cpuEvaluations, 1 );
+	} finally {
+		drawn.dispose();
+	}
+});
+
+test("a holder's pose is resolved once a frame, however many effects hang on it", () => {
+	const r = renderer();
+	try {
+		const body = gid => ({ gid, model: "body", pose: POSE, clip: "idle", time: .25, loop: true, scale: 1 });
+		const effect = gid => ({
+			gid,
+			model: "effect",
+			pose: POSE,
+			clip: "effect",
+			time: .25,
+			loop: true,
+			scale: 1,
+			attachment: { gid: 4, bone: "root", offset: [ 0, 0, 0 ] }
+		});
+		r.frame( [ body( 2 ), body( 4 ), effect( 11 ), effect( 12 ), effect( 13 ) ], .25 );
+		const stats = r.owner.stats();
+		// Each effect asks for its holder's socket, and each body draws.
+		assert.ok( stats.poseRequests >= 5 );
+		// The one share is the second body taking the first one's pose: the
+		// holder asked again is not a new resolution of its own pose.
+		assert.equal( stats.poseSharingHits, 1 );
+	} finally {
+		r.dispose();
 	}
 });

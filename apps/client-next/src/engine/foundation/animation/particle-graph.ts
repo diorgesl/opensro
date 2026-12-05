@@ -41,6 +41,7 @@ import {
 	NO_SLOT,
 	ROOT_SLOT,
 	setIdentityAt,
+	unitFrame,
 	SLOT_ALIVE,
 	SLOT_OCCUPIED,
 	SLOT_RELEASED,
@@ -81,6 +82,12 @@ export interface ParticleEmitter {
 	readonly matrix?: readonly number[];
 	readonly localMotion?: boolean;
 	readonly shapeMotion?: boolean;
+	// Later-client content (SRO_NASRUN, #4754): instances live in world
+	// space. The links position a slot at its birth and never carry it
+	// after; only its own motion moves it, so an aura's emitted particles
+	// stay where they were born while the wearer runs on. Native (v1.150)
+	// content leaves this unset: AF13D0's links carry every instance.
+	readonly worldSpace?: boolean;
 	readonly keepMatrix: boolean;
 	readonly keepOrigin: boolean;
 	readonly positionDepth: number;
@@ -192,6 +199,17 @@ element's own local turn, which only a live element's program runs.
 function linkElement( graph: ParticleGraphState, s: number, def: ParticleEmitter, motion: boolean ) {
 	const position = graph.position, origin = graph.origin, matrix = graph.matrix, at = s * 3;
 	const scratch = graph.scratch.matrix;
+	// A world-space slot (def.worldSpace) keeps the position its birth gave
+	// it: no ancestor turn, carry or velocity turn applies after birth, and
+	// its origin is never reset. Only its own local turn (below, the same
+	// multiply) still runs.
+	if ( def.worldSpace ) {
+		if ( motion && def.localMotion ) {
+			multiplyAt( matrix, s * 16, graph.local, s * 16, scratch, 0 );
+			matrix.set( scratch, s * 16 );
+		}
+		return;
+	}
 	if ( def.keepOrigin ) copy3( position, at, origin, at );
 	const positionParent = ancestor( graph, s, def.positionDepth ),
 		matrixParent = ancestor( graph, s, Math.max( 0, def.matrixDepth ) ),
@@ -505,7 +523,7 @@ function bornSlot(
 	const position = graph.position, velocity = graph.velocity, matrix = graph.matrix;
 	const program: ParticleProgram = def.commands ? NO_PROGRAM : def.program ?? NO_PROGRAM;
 	copy16( matrix, parent * 16, scratch.basis, 0 );
-	graph.index = sampleParticle( program, table, graph.index, scratch.basis, sample );
+	graph.index = sampleParticle( program, table, graph.index, scratch.basis, sample, graph.unit );
 	const inherited = scratch.inherited;
 	copy3( velocity, from, inherited, 0 );
 	for ( let i = 0; i < 3; i++ ) {
@@ -541,8 +559,12 @@ function bornSlot(
 		// The frame keeps only its translation.
 		for ( let i = 0; i < 12; i++ ) matrix[s * 16 + i] = i % 5 === 0 ? 1 : 0;
 		matrix[s * 16 + 15] = 1;
+		unitFrame( graph, s );
 	}
-	if ( def.matrix && !def.commands ) matrix.set( def.matrix, s * 16 );
+	if ( def.matrix && !def.commands ) {
+		matrix.set( def.matrix, s * 16 );
+		unitFrame( graph, s );
+	}
 	const follow = ancestor( graph, s, def.followDepth );
 	for ( let i = 0; i < 3; i++ ) {
 		inherited[i] = Math.fround( inherited[i]! - (follow >= 0 ? velocity[follow * 3 + i]! : 0) );
@@ -590,7 +612,10 @@ function liveSlot(
 		for ( let i = 0; i < 3; i++ ) position[to + i] = Math.fround( position[to + i]! + position[from + i]! );
 	}
 	const rot = !def.commands && def.rotations[Math.min( age, def.rotations.length - 1 )];
-	if ( rot ) graph.matrix.set( rot, s * 16 );
+	if ( rot ) {
+		graph.matrix.set( rot, s * 16 );
+		unitFrame( graph, s );
+	}
 }
 
 /*

@@ -1,0 +1,139 @@
+/*
+===========================================================================
+
+gpu-pose-layers.ts - which of a pose's layers the GPU skeleton pass takes
+
+The GPU skeleton pass (runtime/renderer/device/animation.ts) samples at
+most MAX_GPU_LAYERS clips and mixes them as the CPU mixer would
+(animation-pose.ts sampleLayers). This module decides whether a pose's
+resolved layers fit that pass and, when they do, describes them as the
+pass's CharacterGpuSample; animation-pose.ts owns the layers themselves.
+
+===========================================================================
+*/
+import type { CharacterClip, CharacterGpuLayer, CharacterGpuSample } from "@/engine/contracts/character";
+
+// The layers the GPU skeleton pass mixes (CharacterGpuSample). The mixer
+// has no cap of its own: actor-motion.ts stacks a base crossfade (two
+// timed), the current action, its wait and every outgoing action still
+// fading (action-schedule.ts actionLayers), a hit reaction and an idle
+// fidget, so a skill chain under a hit passed four and stopped a
+// development renderer. Eight holds all of those at once; each slot is one
+// vec4 of a sample record, and the pass loops only over the live ones.
+// More are refused (gpuPoseRefusal).
+export const MAX_GPU_LAYERS = 8;
+// The body volume index that scales no bone (body-shape.ts).
+export const DEFAULT_BODY_VOLUME = 2;
+
+/*
+================
+PoseLayer
+
+One resolved layer of a pose: its clip, local time, weight and lane.
+================
+*/
+export type PoseLayer = { clip: CharacterClip | undefined; time: number; weight: number; lane: "event" | "timed"; };
+
+/*
+================
+gpuPoseRefusal
+
+Why the GPU sampler cannot take these layers (null when it can): it
+samples at most MAX_GPU_LAYERS clips, none of them a clip clipRefusals
+names (with the clip's cause). Body volume and a bone rotator ride the
+sample (CharacterGpuSample).
+
+A pose with no clip admitted (admitted 0: a guild flag's one-joint skin
+has none) is no refusal: its bind pose is its pose, which is what a pose
+without a sample draws. Refused as "no clip", it threw in the portrait
+viewer's development build and failed every asset build that drew a
+guild flag (#5658).
+================
+*/
+export function gpuPoseRefusal(
+	layers: readonly PoseLayer[],
+	clipRefusals: ReadonlyMap<CharacterClip, string>,
+	admitted: number
+): string | null {
+	if ( admitted === 0 ) return null;
+	// The mixer skips a layer without a clip or weight (sampleLayers):
+	// only the layers that contribute count.
+	let live = 0;
+	for ( const layer of layers ) {
+		if ( !layer.clip || layer.weight === 0 ) continue;
+		if ( ++live > MAX_GPU_LAYERS ) return "layers";
+		const clipRefusal = clipRefusals.get( layer.clip );
+		if ( clipRefusal ) return "clip not on gpu: " + clipRefusal;
+	}
+	return live ? null : "no clip";
+}
+
+/*
+================
+GpuSampleRequest
+
+A pose's reusable sample (CharacterGpuSample): MAX_GPU_LAYERS layer records
+it rewrites, and the list of the live ones.
+================
+*/
+export type GpuSampleRequest = {
+	layers: CharacterGpuLayer[];
+	volume: number;
+	female: boolean;
+	rotatedNode: number;
+	readonly rotation: Float32Array;
+	readonly slots: { clip: CharacterClip; time: number; weight: number; event: boolean; }[];
+};
+
+/*
+================
+createGpuSampleRequest
+================
+*/
+export function createGpuSampleRequest( clip: CharacterClip ): GpuSampleRequest {
+	const slots = Array.from( { length: MAX_GPU_LAYERS }, () => ({ clip, time: 0, weight: 0, event: false }) );
+	return {
+		layers: [],
+		slots,
+		volume: DEFAULT_BODY_VOLUME,
+		female: false,
+		rotatedNode: -1,
+		rotation: new Float32Array( 4 )
+	};
+}
+
+/*
+================
+gpuPoseSample
+
+The layers gpuPoseRefusal accepted, written into request: the live ones,
+event layers before timed ones (sampleLayers commits the event lane
+first), each lane in its own order.
+================
+*/
+export function gpuPoseSample( layers: readonly PoseLayer[], request: GpuSampleRequest ): CharacterGpuSample {
+	request.layers.length = 0;
+	writeLane( layers, "event", request );
+	writeLane( layers, "timed", request );
+	if ( !request.layers.length ) throw Error( "No GPU pose layer" );
+	return request;
+}
+
+/*
+================
+writeLane
+
+Appends lane's live layers to request's list, in their order.
+================
+*/
+function writeLane( layers: readonly PoseLayer[], lane: PoseLayer["lane"], request: GpuSampleRequest ) {
+	for ( const layer of layers ) {
+		if ( layer.lane !== lane || !layer.clip || layer.weight === 0 ) continue;
+		const slot = request.slots[request.layers.length]!;
+		slot.clip = layer.clip;
+		slot.time = layer.time;
+		slot.weight = layer.weight;
+		slot.event = lane === "event";
+		request.layers.push( slot );
+	}
+}

@@ -16,7 +16,11 @@ for FRAMES frames after a warm-up. The measurement starts from the
 settled heap navigation-memory-bench established (forced collections,
 then process.memoryUsage()), then lets the frames allocate without
 collecting: the heap growth over the run is the frames' churn, dead
-young objects included, and the median of ROUNDS rounds is the row.
+young objects included, and the lowest of ROUNDS rounds is the row:
+machine load only ever inflates a round (collection lag retains more
+of the churn), never deflates it, so the floor round is the
+load-invariant churn and the verdict survives a loaded machine. On a
+quiet machine the floor sits within a few dozen bytes of the median.
 Bytes per frame is the number a move must not raise.
 
 The committed baseline (tools/perf/ui-allocation-baseline.json) holds
@@ -41,18 +45,39 @@ const clientRoot = path.resolve( path.dirname( fileURLToPath( import.meta.url ) 
 export const BASELINE_PATH = path.join( clientRoot, "tools/perf/ui-allocation-baseline.json" );
 const WARMUP_FRAMES = 30;
 const FRAMES = 120;
-const ROUNDS = 3;
+const ROUNDS = 5;
 // Measurement slack: a rise within this share of the baseline (or
 // SLACK_BYTES, whichever is larger) is allocator noise, not a move's
 // new allocation. Anything past it must be named in the baseline.
 export const SLACK_RATIO = 0.10;
 export const SLACK_BYTES = 4096;
 
-// Scenes the gauge steps: a name and the fixture-state edit that opens
-// it. The world HUD is the fixture's resting state.
+// Frames a scene may step while it opens, so its assets arrive before the
+// warm-up: the v1.696 HUD admits its layouts only once every file settled.
+const OPEN_FRAMES = 60;
+
+// Scenes the gauge steps: a name and the fixture edit that opens it. The
+// world HUD is the fixture's resting state. Port-only, not native (#5118):
+// world-hud-v1696 is the same HUD with the v1.696 interface option on.
 export const SCENES = [
-	{ name: "world-hud", open: state => state }
+	{ name: "world-hud", open: ( state, _fixture ) => state },
+	{ name: "world-hud-v1696", open: openV1696Hud }
 ];
+
+/*
+================
+openV1696Hud
+
+Turns the v1.696 interface option on and steps the fixture until the
+later HUD's layouts and art have been taken, on a clock that stays
+before the warm-up's first frame (1000 ms).
+================
+*/
+function openV1696Hud( state, fixture ) {
+	fixture.ui.event( { kind: "experimental-preferences", value: { v1696Interface: true } } );
+	for ( let i = 0; i < OPEN_FRAMES; i++ ) fixture.ui.step( state, i * 16 );
+	return state;
+}
 
 /*
 ================
@@ -107,18 +132,22 @@ export function compareSceneRows( baseline, measured ) {
 ================
 measureScene
 
-Steps one scene FRAMES frames after warm-up and returns the median
+Steps one scene FRAMES frames after warm-up and returns the lowest
 round's bytes per frame: settled heap before the round, no collection
-during it, heap in use after. The frame clock advances 16 ms per
-frame and never repeats, so timers and animations see ordinary
-forward time.
+during it, heap in use after. Load inflates a round (slower
+collection retains more churn) but cannot shrink one below the true
+allocation, so the minimum of ROUNDS rounds is the load-invariant
+reading; the median it replaces moved thousands of bytes on a loaded
+machine and failed a release run (#5022). The frame clock advances
+16 ms per frame and never repeats, so timers and animations see
+ordinary forward time.
 ================
 */
 async function measureScene( scene ) {
 	const { uiFixture } = await import( "../../../tests/helpers/ui-fixture.mjs" );
 	const fixture = uiFixture();
 	try {
-		const state = scene.open( fixture.state );
+		const state = scene.open( fixture.state, fixture );
 		let now = 1000;
 		const step = () => fixture.ui.step( state, now += 16 );
 		for ( let i = 0; i < WARMUP_FRAMES; i++ ) step();
@@ -130,7 +159,7 @@ async function measureScene( scene ) {
 			rounds.push( (usage.heapUsed + usage.arrayBuffers - before) / FRAMES );
 		}
 		rounds.sort( ( a, b ) => a - b );
-		return { bytesPerFrame: Math.round( rounds[Math.floor( rounds.length / 2 )] ) };
+		return { bytesPerFrame: Math.round( rounds[0] ) };
 	} finally {
 		fixture.dispose();
 	}

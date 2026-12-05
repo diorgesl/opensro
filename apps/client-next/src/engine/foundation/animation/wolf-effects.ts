@@ -16,6 +16,7 @@ import { PET_EXECUTE_SOUND, PET_HOWL_SOUND, PET_HUNT_SOUND, PET_REND_SOUND, PET_
 // Signals (emote actions): skill IDs for the two actives, 0xF0+ for passives.
 export const WOLF_HOWL = [ 1, 2, 3 ] as const;
 export const WOLF_REND = [ 4, 5, 6 ] as const;
+export const WOLF_HUNT_LUNGE = [ 13, 14, 15 ] as const;
 export const WOLF_EXECUTED = 0xf0;
 export const WOLF_SWEEP = 0xf1;
 export const WOLF_HUNT = 0xf2;
@@ -64,6 +65,15 @@ function bloodWave(): WolfEffectPart[] {
 	return parts;
 }
 
+/*
+================
+isWolfHuntLunge
+================
+*/
+export function isWolfHuntLunge( action: number ): boolean {
+	return action >= WOLF_HUNT_LUNGE[0] && action <= WOLF_HUNT_LUNGE[2];
+}
+
 const BEAST_HOWL = "monster/skill_whitetiger_howling.efp",
 	WAR_CRY = "skill/europe/warrior_frenzy_warcry_a.efp",
 	WOLF_STRIKE = "monster/eu/skill/skill_baruswolf_ac3_push.efp",
@@ -101,9 +111,23 @@ export function wolfEffectParts( action: number ): readonly WolfEffectPart[] {
 				[])
 		];
 	}
+	if ( isWolfHuntLunge( action ) ) {
+		return [
+			{ path: WOLF_STRIKE, at: 0, anchor: "front", scale: action === 15 ? 1.8 : 1.4 },
+			{ path: BLOOD_SPRAY, at: .05, anchor: "front", lift: 8, scale: 1.4 }
+		];
+	}
+	const chainDelay = petGearChainDelay( action );
+	if ( chainDelay !== undefined ) {
+		return [ {
+			path: "skill/china/lightning_chundung_hit_a.efp",
+			at: chainDelay,
+			anchor: "self",
+			lift: 8,
+			scale: 1.5
+		} ];
+	}
 	switch ( action ) {
-		case 0xd7:
-			return [ { path: "hiteffect/hit_4_lightning_hit_a.efp", at: 0, anchor: "self", lift: 8 } ];
 		case 0xd8:
 			return [ { path: "hiteffect/hit_4_fire_hit_a.efp", at: 0, anchor: "self", lift: 8 } ];
 		case 0xd9:
@@ -138,6 +162,19 @@ export function wolfEffectParts( action: number ): readonly WolfEffectPart[] {
 
 /*
 ================
+petGearChainDelay
+
+First strike and four bounces. Damage is settled on the server before these visuals.
+================
+*/
+export function petGearChainDelay( action: number ): number | undefined {
+	if ( action === 0xd7 ) return 0;
+	if ( action >= 0xdb && action <= 0xde ) return (action - 0xda) * .12;
+	return undefined;
+}
+
+/*
+================
 wolfEffectKind
 
 howl: the wolf's slow buildup; victim: drawn where the monster was struck;
@@ -146,7 +183,7 @@ strike: a flash at the moment of the hit.
 */
 export function wolfEffectKind( action: number ): "howl" | "victim" | "strike" {
 	if ( action >= 1 && action <= 3 ) return "howl";
-	return action >= 0xd7 && action <= 0xda || action === WOLF_EXECUTED || action === WOLF_HUNT ||
+	return action >= 0xd7 && action <= 0xde || action === WOLF_EXECUTED || action === WOLF_HUNT ||
 			action === WOLF_HUNT_BURST ?
 		"victim" :
 		"strike";
@@ -171,6 +208,8 @@ export function wolfEffectSound( action: number ):
 	}
 	if ( action === WOLF_EXECUTED ) return { path: PET_EXECUTE_SOUND, at: 0, gain: .55, shake: false };
 	if ( action === WOLF_SWEEP ) return { path: PET_SWEEP_SOUND, at: 0, gain: .7, shake: true };
-	if ( action === WOLF_HUNT ) return { path: PET_HUNT_SOUND, at: 0, gain: .6, shake: false };
+	if ( action === WOLF_HUNT || isWolfHuntLunge( action ) ) {
+		return { path: PET_HUNT_SOUND, at: 0, gain: .6, shake: false };
+	}
 	return undefined;
 }

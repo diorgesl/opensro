@@ -10,12 +10,13 @@ the world map.
 
 ===========================================================================
 */
-import type { Pose } from "@/engine/contracts/gameplay";
+import type { BetaMapPlayer, Pose } from "@/engine/contracts/gameplay";
 import type { UiQuad, UiRect } from "@/engine/contracts/ui";
 import { planeKindOf } from "@/engine/foundation/world/plane";
 import { REGION_SIZE } from "@/engine/foundation/world/world-space";
 import { minimapRotation } from "./hud-readouts";
-import { MAP_LOCAL_MARKER, TOMB_FIRST_DUNGEON, worldMapDungeonOf } from "./world-map";
+import { betaPlayerSign, MAP_LOCAL_MARKER, TOMB_FIRST_DUNGEON, worldMapDungeonOf } from "./world-map";
+import { nativeImage } from "@/engine/foundation/assets/native-image-path";
 
 const CATALOG_FORMAT = "sro-later-dungeon-map";
 const CATALOG_VERSION = 2;
@@ -25,7 +26,8 @@ const CAVE_MARKER_SIZE = 16;
 const COLOR_RANGE = 255;
 // The picked species' sign on a dungeon page, the minimap's monster
 // sign the hunting guide uses outdoors.
-const CAVE_MONSTER_MARKER = "/assets/images/Media_extracted/interface/minimap/mm_sign_monster.png";
+const CAVE_MONSTER_MARKER = "Media/interface/minimap/mm_sign_monster.ddj";
+// The beta roster's sign for another player, as the world page draws it.
 
 export interface CaveMapLabel {
 	readonly text: string;
@@ -195,6 +197,29 @@ export interface CaveMapInput {
 	// A picked species' anchor on this page, in region-local
 	// coordinates; drawn as the monster sign (issue #3239).
 	readonly mark?: { readonly x: number; readonly z: number; } | null;
+	// The roster signs on this page, in region-local coordinates and
+	// paint order: the beta roster's other players (cavePlayerSigns),
+	// then the party and academy signs (issue #3775) the caller
+	// admitted to the floor the player stands on, all drawn under
+	// the player's sign.
+	readonly roster?: readonly { readonly x: number; readonly z: number; readonly path: string; }[];
+	// A picked guide monster's hunting ground on this floor, in
+	// region-local coordinates (worldmap-guide.ts guideDungeonGround):
+	// its tinted tiles and its icon's anchor, projected into the
+	// result's ground quads for the map HUD to draw (issue #3395).
+	readonly ground?: {
+		readonly tiles: readonly {
+			readonly x: number;
+			readonly z: number;
+			readonly w: number;
+			readonly h: number;
+			readonly texture: string;
+			readonly color: UiQuad["color"];
+		}[];
+		readonly icon:
+			| { readonly x: number; readonly z: number; readonly size: number; readonly texture: string; }
+			| null;
+	} | null;
 }
 
 /*
@@ -224,16 +249,45 @@ export function cavePageLocal(
 
 /*
 ================
+cavePlayerSigns
+
+Port-only, not native: the beta roster's other players (beta-map.ts,
+SRO_BETA_PLAYER_MAP) on a dungeon page, with the world page's signs
+(betaPlayerSign). The roster carries no height, so a player stands on
+the page of their own region. In the Tomb every floor is its own
+region, so that is their floor; in Donwhang's one shared region each
+floor's page shows the whole cave's players. The local player has their
+own sign, and so does a player the page's party and academy pass
+already draws (drawn names those rows): the world page skips its party
+members the same way, so no one wears two signs (#4846).
+================
+*/
+export function cavePlayerSigns(
+	page: CaveMapPage,
+	players: readonly BetaMapPlayer[],
+	localGid: number | undefined,
+	drawn: ReadonlySet<string>
+): readonly { readonly x: number; readonly z: number; readonly path: string; }[] {
+	return players
+		.filter( player => player.gid !== localGid && player.regionId === page.regionId && !drawn.has( player.name ) )
+		.map( player => ({ x: player.x, z: player.z, path: betaPlayerSign( player.name ).path }) );
+}
+
+/*
+================
 caveMapView
 
-The page image, gate signs, a picked species' sign and the player's
-sign (only on their own floor) in paint order, its room names at
+The page image, gate signs, a picked species' sign, the roster signs
+and the player's sign (only on their own floor) in paint order, its room names at
 screen positions, the pan after clamping, and the inverse pick from a
-screen pixel back to the floor region's coordinates.
+screen pixel back to the floor region's coordinates. A picked guide
+monster's ground (issue #3395) is projected beside the page quads, in
+the result's ground, so its caller can hold a mask back until the
+mask's image is in, as the world page's overlay does.
 ================
 */
 export function caveMapView( input: CaveMapInput ) {
-	const { pose, center, page, catalog, clip, pan, local, mark } = input;
+	const { pose, center, page, catalog, clip, pan, local, mark, roster, ground: groundIn } = input;
 	const unitX = page.width / page.columns, unitY = page.height / page.rows;
 	const mapX = ( x: number ) => (x / REGION_SIZE + CAVE_TILE_ORIGIN - page.left) * unitX,
 		mapY = ( z: number ) => (page.top + 1 - CAVE_TILE_ORIGIN - z / REGION_SIZE) * unitY;
@@ -255,7 +309,7 @@ export function caveMapView( input: CaveMapInput ) {
 	}) );
 	for ( const sign of signs ) {
 		quads.push( {
-			texture: catalog.imageRoot + catalog.signIcon + ".png",
+			texture: nativeImage( "Media/interface/worldmap/dungeon/" + catalog.signIcon + ".ddj" ),
 			rect: sign.rect,
 			uv: [ 0, 0, 1, 1 ],
 			color: white,
@@ -264,10 +318,24 @@ export function caveMapView( input: CaveMapInput ) {
 	}
 	if ( mark ) {
 		quads.push( {
-			texture: CAVE_MONSTER_MARKER,
+			texture: nativeImage( CAVE_MONSTER_MARKER ),
 			rect: [
 				left + mapX( mark.x ) - CAVE_MARKER_SIZE / 2,
 				top + mapY( mark.z ) - CAVE_MARKER_SIZE / 2,
+				CAVE_MARKER_SIZE,
+				CAVE_MARKER_SIZE
+			],
+			uv: [ 0, 0, 1, 1 ],
+			color: white,
+			clip
+		} );
+	}
+	for ( const row of roster ?? [] ) {
+		quads.push( {
+			texture: row.path,
+			rect: [
+				left + mapX( row.x ) - CAVE_MARKER_SIZE / 2,
+				top + mapY( row.z ) - CAVE_MARKER_SIZE / 2,
 				CAVE_MARKER_SIZE,
 				CAVE_MARKER_SIZE
 			],
@@ -281,7 +349,7 @@ export function caveMapView( input: CaveMapInput ) {
 	// not a "you are here".
 	if ( local ) {
 		quads.push( {
-			texture: MAP_LOCAL_MARKER,
+			texture: nativeImage( MAP_LOCAL_MARKER ),
 			rect: [
 				left + mapX( pose.x ) - CAVE_MARKER_SIZE / 2,
 				top + mapY( pose.z ) - CAVE_MARKER_SIZE / 2,
@@ -293,6 +361,44 @@ export function caveMapView( input: CaveMapInput ) {
 			clip,
 			rotation: minimapRotation( pose.angle )
 		} );
+	}
+	// The picked guide monster's ground: its tiles tinted over the
+	// page, then its icon with the corner on its point (sub_e75d50's
+	// anchor, as the world page draws it). A tile's z is its north
+	// edge, so its south edge is z - h; the edges snap to whole
+	// pixels from the unrounded corners, so neighbouring tiles share
+	// an edge and the half-alpha tint shows no seam (guideOverlay).
+	const ground: UiQuad[] = [];
+	if ( groundIn ) {
+		for ( const tile of groundIn.tiles ) {
+			const gx = Math.round( left + mapX( tile.x ) ), gy = Math.round( top + mapY( tile.z ) );
+			ground.push( {
+				texture: tile.texture,
+				rect: [
+					gx,
+					gy,
+					Math.round( left + mapX( tile.x + tile.w ) ) - gx,
+					Math.round( top + mapY( tile.z - tile.h ) ) - gy
+				],
+				uv: [ 0, 0, 1, 1 ],
+				color: tile.color,
+				clip
+			} );
+		}
+		if ( groundIn.icon ) {
+			ground.push( {
+				texture: groundIn.icon.texture,
+				rect: [
+					Math.round( left + mapX( groundIn.icon.x ) ),
+					Math.round( top + mapY( groundIn.icon.z ) ),
+					groundIn.icon.size,
+					groundIn.icon.size
+				],
+				uv: [ 0, 0, 1, 1 ],
+				color: white,
+				clip
+			} );
+		}
 	}
 	const labels = page.labels.map( label => ({
 		text: label.text,
@@ -324,5 +430,5 @@ export function caveMapView( input: CaveMapInput ) {
 			z: (page.top + 1 - CAVE_TILE_ORIGIN - (sy - top) / unitY) * REGION_SIZE
 		};
 	};
-	return { quads, labels, signs, pan: clampedPan, point };
+	return { quads, ground, labels, signs, pan: clampedPan, point };
 }

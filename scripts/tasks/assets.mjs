@@ -44,7 +44,7 @@ function familyTask( kind, family, args, description ) {
 }
 
 // The rows of scripts/build/families/looseFamilies.mjs, run by
-// scripts/refresh_asset_family.mjs (assetFamilyTasks.test.mjs keeps the lists equal).
+// scripts/build/assetCommands.mjs family (assetFamilyTasks.test.mjs keeps the lists equal).
 export const REFRESH_FAMILIES = [
 	"character-info",
 	"effect",
@@ -83,7 +83,7 @@ export const ASSET_TASKS = [
 		familyTask(
 			"refresh",
 			family,
-			[ "scripts/refresh_asset_family.mjs", family ],
+			[ "scripts/build/assetCommands.mjs", "family", family ],
 			`Refresh ${family} asset packs`
 		)
 	),
@@ -91,7 +91,7 @@ export const ASSET_TASKS = [
 		familyTask(
 			"publish",
 			family,
-			[ "scripts/refresh_asset_family.mjs", family ],
+			[ "scripts/build/assetCommands.mjs", "family", family ],
 			`Publish ${family} assets outside the full build`
 		)
 	),
@@ -103,7 +103,27 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "medium",
 		command: "node",
-		args: [ "scripts/refresh_asset_delivery.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "delivery" ]
+	} ),
+	commandTask( {
+		name: "assets:refresh:files",
+		description: "Repack the named published files into the groups that hold them (no full repack)",
+		kind: "assets",
+		ci: false,
+		requires: [ "generated-assets" ],
+		timeoutClass: "medium",
+		command: "node",
+		args: [ "scripts/build/assetCommands.mjs", "files" ]
+	} ),
+	commandTask( {
+		name: "assets:step",
+		description: "Run one producer of the full build by its RESOURCE_BUILD_STEPS name",
+		kind: "assets",
+		ci: false,
+		requires: [ "generated-assets" ],
+		timeoutClass: "medium",
+		command: "node",
+		args: [ "scripts/build/assetCommands.mjs", "step" ]
 	} ),
 	commandTask( {
 		name: "assets:repack",
@@ -113,17 +133,17 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/rebuild_asset_packs_from_public.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "repack" ]
 	} ),
 	commandTask( {
 		name: "assets:prepare",
-		description: "Extract your v1.150 client (PK2 archives and music) into extracted/",
+		description: "Convert your v1.150 client's music (Music.pk2 OGG) to MP3 for the build",
 		kind: "assets",
 		ci: false,
 		requires: [ "client-install" ],
 		timeoutClass: "long",
 		command: "python",
-		args: [ "-B", "scripts/prepare_client_resources.py" ]
+		args: [ "-B", "scripts/core/prepare_client_music.py" ]
 	} ),
 	commandTask( {
 		name: "assets:doctor",
@@ -133,7 +153,7 @@ export const ASSET_TASKS = [
 		requires: [],
 		timeoutClass: "short",
 		command: "node",
-		args: [ "scripts/assets_doctor.mjs" ]
+		args: [ "scripts/build/assets_doctor.mjs" ]
 	} ),
 	commandTask( {
 		name: "assets:build",
@@ -143,7 +163,7 @@ export const ASSET_TASKS = [
 		requires: [ "client-extraction" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/build_sro_resources.mjs" ]
+		args: [ "scripts/build/build_sro_resources.mjs" ]
 	} ),
 	commandTask( {
 		name: "assets:refresh:fonts",
@@ -153,7 +173,7 @@ export const ASSET_TASKS = [
 		requires: [ "client-extraction" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/refresh_native_font_asset_packs.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "fonts" ]
 	} ),
 	commandTask( {
 		name: "assets:refresh:title-crowd",
@@ -163,7 +183,7 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/refresh_title_crowd_asset_packs.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "title-crowd" ]
 	} ),
 	commandTask( {
 		name: "assets:build:world-outdoor",
@@ -173,7 +193,7 @@ export const ASSET_TASKS = [
 		requires: [ "client-extraction" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ `--max-old-space-size=${OUTDOOR_WORLD_HEAP_MB}`, "scripts/build_outdoor_world_resources.mjs" ]
+		args: [ `--max-old-space-size=${OUTDOOR_WORLD_HEAP_MB}`, "scripts/build/build_outdoor_world_resources.mjs" ]
 	} ),
 	seriesTask( {
 		name: "assets:build:full",
@@ -192,7 +212,7 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/refresh_outdoor_asset_packs.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "outdoor" ]
 	} ),
 	commandTask( {
 		name: "assets:refresh:world-map",
@@ -202,7 +222,7 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "long",
 		command: "node",
-		args: [ "scripts/refresh_world_map_asset_packs.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "world-map" ]
 	} ),
 	commandTask( {
 		name: "assets:gc",
@@ -212,7 +232,7 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "short",
 		command: "node",
-		args: [ "scripts/gc_asset_packs.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "gc" ]
 	} ),
 	commandTask( {
 		name: "assets:ledger",
@@ -222,7 +242,7 @@ export const ASSET_TASKS = [
 		requires: [ "generated-assets" ],
 		timeoutClass: "short",
 		command: "node",
-		args: [ "scripts/report_publication_ledger.mjs" ]
+		args: [ "scripts/build/assetCommands.mjs", "ledger" ]
 	} ),
 	commandTask( {
 		name: "assets:lock",
@@ -232,7 +252,7 @@ export const ASSET_TASKS = [
 		requires: [],
 		timeoutClass: "short",
 		command: "node",
-		args: [ "scripts/rebuildLock.mjs", "--status", "--name", "generated-assets" ]
+		args: [ "scripts/lib/rebuildLock.mjs", "--status", "--name", "generated-assets" ]
 	} ),
 	commandTask( {
 		name: "assets:optimize:cif-layouts",
@@ -263,6 +283,16 @@ export const ASSET_TASKS = [
 		timeoutClass: "short",
 		command: "node",
 		args: [ "scripts/checks/check_served_size.mjs" ]
+	} ),
+	commandTask( {
+		name: "assets:check:footprint",
+		description: "What the generated tree and build state keep beside the packs may not grow (#5005)",
+		kind: "check",
+		ci: false,
+		requires: [ "generated-assets" ],
+		timeoutClass: "medium",
+		command: "node",
+		args: [ "scripts/lib/runMain.mjs", "scripts/checks/check_build_footprint.mjs" ]
 	} ),
 	commandTask( {
 		name: "assets:check:integrity",

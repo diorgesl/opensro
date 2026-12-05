@@ -26,6 +26,12 @@ const (
 	// IgnoreDefenseResultFlag is the hit-record flag byte bit (0x20) set when
 	// MATTR_AVATAR_MDIA procs, skipping parry and defense in every lane.
 	IgnoreDefenseResultFlag uint8 = 0x20
+	// partyMonsterAttackScale is the attack-power multiplier routine's
+	// float32 1.2 for a party monster (population kind 1).
+	partyMonsterAttackScale = float32(1.2)
+	// monsterAttackPowerCap is the ceiling the native range getters
+	// hold each scaled range end to (their double 999999).
+	monsterAttackPowerCap = 999999.0
 )
 
 // Roll32767 returns one value in the same inclusive 0..32767 domain as the
@@ -196,6 +202,9 @@ func ResolveCalculation(attacker, defender Stats, calculation AttackCalculation,
 	if attack.Atca && defender.AbnormalMask&attack.AtcaMask != 0 {
 		total = uint64(fistpLow(float64(uint32(total)) * (1 + float64(attack.AtcaPercent)/100)))
 	}
+	// The Spirit stone's extra damage on a unique scales the summed dword
+	// as the atca step does; the lane split stays the formula's.
+	total = uint64(UniqueDamage(attacker, defender, uint32(total)))
 	if total > uint64(wire.MaxSkillActionDamage) {
 		total = uint64(wire.MaxSkillActionDamage)
 	}
@@ -219,6 +228,37 @@ func ResolveCalculation(attacker, defender Stats, calculation AttackCalculation,
 
 /*
 ================
+UniqueDamage
+
+The Devil's Spirit stone's extra damage (port-only, not native; owner
+2026-11-27, enterworld/nasrunoption.go): a hit on a unique grows by the
+attacker's UniqueDamagePercent, rounded down. Inferred: the later
+client's tooltip says only "extra damage on unique monsters"; it scales
+the summed lanes after their own factors, as the atca step does, and
+before the action's damage cap. Any other target, or no option, keeps
+the damage.
+================
+*/
+func UniqueDamage(attacker, defender Stats, damage uint32) uint32 {
+	if !defender.Unique || attacker.UniqueDamagePercent == 0 {
+		return damage
+	}
+	return scaleLane(damage, attacker.UniqueDamagePercent)
+}
+
+/*
+================
+scaleLane
+
+damage * (100 + percent) / 100, rounded down, saturating at the dword.
+================
+*/
+func scaleLane(damage, percent uint32) uint32 {
+	return uint32(min(uint64(damage)*uint64(100+percent)/100, uint64(^uint32(0))))
+}
+
+/*
+================
 OneDamageCap
 
 A defender marked OneDamageHits (the winter Snow Slave,
@@ -229,8 +269,9 @@ MOB_EV_WINTER_SNOWMAN there with damage 1; a hit on a listed monster,
 direct or periodic, takes that word in place of the formula's. Every
 damage formula a monster defender meets ends here: the att lanes
 (ResolveCalculation), the fixed pdmg hit, the life steal and the hawk's
-periodic hit (HawkDamage). The row exists only where the winter import
-ran (SRO_CHRISTMAS_EVENT), so a native root never meets it.
+periodic hit (HawkDamage). The row exists only in a root the winter
+import built from the v1.696 client, and only SRO_CHRISTMAS_EVENT spawns
+it (#4925), so a native game never meets it.
 ================
 */
 func OneDamageCap(defender Stats, damage uint32) uint32 {
@@ -304,6 +345,66 @@ func defenseAbsorption(defender Stats, calculation AttackCalculation) float32 {
 
 /*
 ================
+MonsterAttackPowerScale
+
+The monster attack-power multiplier the native range getters apply
+to a monster attacker's range ends: a party monster (population kind
+1) attacks at the float32 1.2, and a grade-6 elite at 1.5 more (the
+double 1.5 on the float32 base, stored back as a float32). Every
+other population kind keeps 1, and grades other than 6 keep the base:
+giants and titans scale in the damage tail instead
+(MonsterDamageScale).
+================
+*/
+func MonsterAttackPowerScale(rarity uint8) float32 {
+	base := float32(1)
+	if rarity>>4 == populationKindParty {
+		base = partyMonsterAttackScale
+	}
+	if rarity&0x0f == gradeElite {
+		return float32(float64(base) * largeMonsterDamageFactor)
+	}
+	return base
+}
+
+/*
+================
+monsterAttackPowerEnd
+
+One end of a monster attacker's range after the multiplier: the
+scaled sum held to the native getters' 0..999,999.
+================
+*/
+func monsterAttackPowerEnd(value float64, scale float32) float64 {
+	scaled := value * float64(scale)
+	if scaled < 0 {
+		return 0
+	}
+	if scaled > monsterAttackPowerCap {
+		return monsterAttackPowerCap
+	}
+	return scaled
+}
+
+/*
+================
+levelClampedAttack
+
+Port-only, not native (SRO_MOB_LEVEL_CLAMP): one end of a clamped
+monster's stat-plus-skill range, taken down by its attack factor before
+the grade multiplier, so a champion or party copy scales from the
+clamped range as it does from an authored one. Zero is native.
+================
+*/
+func levelClampedAttack(value float64, factor float32) float64 {
+	if factor == 0 {
+		return value
+	}
+	return value * float64(factor)
+}
+
+/*
+================
 resolveLane
 ================
 */
@@ -323,6 +424,15 @@ func resolveLane(attacker, defender Stats, calculation AttackCalculation, lane l
 	}
 	attackMin += float64(attack.Min)
 	attackMax += float64(attack.Max)
+	// A monster attacker's range ends are the stat-plus-skill sum the
+	// native range getters scale by the attacker's kind and hold to
+	// their cap (#5283); a player's ends never pass through the
+	// monster multiplier.
+	if !calculation.Player {
+		scale := MonsterAttackPowerScale(attacker.Rarity)
+		attackMin = monsterAttackPowerEnd(levelClampedAttack(attackMin, attacker.LevelClampAttackScale), scale)
+		attackMax = monsterAttackPowerEnd(levelClampedAttack(attackMax, attacker.LevelClampAttackScale), scale)
+	}
 
 	// Mastery enhancement: absent MAAT is zero; each absent mastery ID
 	// contributes one, otherwise consume the learned level, and choose the

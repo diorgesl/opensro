@@ -41,7 +41,7 @@ async function keyer( t ) {
 		await store.shutdown();
 		await rm( root, { recursive: true, force: true } );
 	} );
-	return spec => keyOf( store, defineAction( spec ), {} );
+	return spec => keyOf( store, defineAction( spec ) );
 }
 
 test("the dungeon-worlds key moves with the admitted sectors", async ( t ) => {
@@ -52,12 +52,18 @@ test("the dungeon-worlds key moves with the admitted sectors", async ( t ) => {
 	assert.notEqual( await key( dungeonWorldsAction( [ ...sectors, 0x8003 ], ROOT ) ), same );
 });
 
-test("the dungeon-worlds action declares the manifest and one bundle per sector", () => {
+test("the dungeon-worlds action declares the manifest and one gzip-only bundle per sector", () => {
 	const action = defineAction( dungeonWorldsAction( [ 0x8002, 0x8001 ], ROOT ) );
 	assert.deepEqual( action.outputs, [
 		"assets/world/dungeon/dungeon-resources.json",
-		"assets/world/dungeon/regions/0x8001.json",
-		"assets/world/dungeon/regions/0x8002.json"
+		"assets/world/dungeon/regions/0x8001.json.gz",
+		"assets/world/dungeon/regions/0x8002.json.gz"
 	] );
 	assert.equal( dungeonRegionPublicPath( 0x800a ), "/assets/world/dungeon/regions/0x800a.json" );
+});
+
+test("the dungeon-worlds action lays its outputs as links into the store", () => {
+	// Its outputs are only replaced whole (the JSON pass renames over the
+	// manifest), so the store and the tree share one copy of each.
+	assert.equal( defineAction( dungeonWorldsAction( [ 0x8001 ], ROOT ) ).link, true );
 });

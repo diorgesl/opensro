@@ -82,6 +82,15 @@ const (
 	// MAINTENANCE the gate answered before this switch existed; on
 	// answers MAINTENANCE so the client can explain the refusal.
 	EnvMaintenanceMessage = "SRO_MAINTENANCE_MESSAGE"
+
+	// EnvComingSoonShards lists announced-but-unopened shards on the
+	// title server list (internal/agent/server). Port-only, not native
+	// (the original lists only shards that exist to enter): off is the
+	// native list, where a shard the operator has not opened is not a
+	// row at all; on, a disabled catalog shard also lists, marked coming
+	// soon and carrying no transport URL, so it can be shown but never
+	// entered (#3925).
+	EnvComingSoonShards = "SRO_COMING_SOON_SHARDS"
 )
 
 /*
@@ -96,6 +105,21 @@ must keep meaning what it meant.
 */
 func MaintenanceMessageFromEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvMaintenanceMessage))) {
+	case "on", "1", "true":
+		return true
+	}
+	return false
+}
+
+/*
+================
+ComingSoonShardsFromEnv
+
+The EnvComingSoonShards switch as the Agent reads it.
+================
+*/
+func ComingSoonShardsFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvComingSoonShards))) {
 	case "on", "1", "true":
 		return true
 	}
@@ -194,12 +218,20 @@ type Config struct {
 	// BenchmarkFixtureControl registers the development-only deterministic
 	// fixture reset authority. Production deployments must leave it false.
 	BenchmarkFixtureControl bool
-	// SkillGroup resolves a skill id to its group for the fixture loadout;
-	// nil refuses any loadout that names skills.
-	SkillGroup SkillGroupResolver
+	// Skill reads a skill row's group, rank and requirements for the fixture
+	// loadout; nil refuses any loadout that names skills.
+	Skill SkillResolver
+	// WeaponEquipper builds a fixture loadout's weapon row after the game's
+	// equip gate; nil refuses any loadout that names a weapon.
+	WeaponEquipper WeaponEquipper
 	// LevelCap is the game's level cap (progression.LevelCap), the bound of a
 	// fixture loadout's level; 0 refuses every loadout.
 	LevelCap int64
+	// OldestProtocol is the oldest release protocol this shard's browser
+	// routes serve (releaseprotocol.RequireFrom); 0 is releaseprotocol.Oldest.
+	// A shard whose switches make an older tab's ordinary play fail sets it
+	// later (sro-gameworld: SRO_BATTLE_ARENA serves only 26, #3910).
+	OldestProtocol int
 	// CharacterInPlay reports whether the character is bound to a live
 	// game session (the Hub's exclusive-bind view). nil = no live-session
 	// view (tests). A retail client cannot compose a delete for a
@@ -229,6 +261,13 @@ type Config struct {
 	// instead of SHARD_OFFLINE (EnvMaintenanceMessage). Port-only, not
 	// native: see the EnvMaintenanceMessage comment.
 	MaintenanceMessage bool
+	// JobSuitHidesArmor and MoonlitThiefSuit are the shard's port-only
+	// suit-look rules (enterworld deps, from SRO_JOB_SUIT_HIDES_ARMOR and
+	// SRO_MOONLIT_THIEF_SUIT). The world entry publishes them already; the
+	// roster publishes them too so the character-select dock dresses a
+	// character exactly as the world does (#4128). False is native.
+	JobSuitHidesArmor bool
+	MoonlitThiefSuit  bool
 }
 
 // API serves the agent HTTP surface.
@@ -262,8 +301,10 @@ type API struct {
 	marksDir                string // "" = no crest art hosted
 	crests                  CrestResolver
 	benchmarkFixtureControl bool
-	skillGroup              SkillGroupResolver
+	skill                   SkillResolver
+	weaponEquipper          WeaponEquipper
 	levelCap                int64
+	oldestProtocol          int
 	characterInPlay         func(divisionID, characterName string) bool
 	acquireCharacterControl func(divisionID, characterName string) (release func(), acquired bool)
 	enterWorldAuthSecret    []byte
@@ -274,6 +315,8 @@ type API struct {
 	now                     func() time.Time
 	maintenanceGatePath     string
 	maintenanceMessage      bool
+	jobSuitHidesArmor       bool
+	moonlitThiefSuit        bool
 
 	allowedOrigins map[string]struct{}
 	listener       httpLifecycle
@@ -283,6 +326,8 @@ type API struct {
 	// per account (ticket_pace.go).
 	transportTickets  *pacer.Keyed
 	enterWorldTickets *pacer.Keyed
+	// tickets counts what the pacers decided (ticket_pace.go noteTicket).
+	tickets ticketTally
 }
 
 // New builds the API. A configured accounts file that fails to load is a
@@ -340,8 +385,10 @@ func New(config Config) (*API, error) {
 		marksDir:                config.MarksDir,
 		crests:                  config.Crests,
 		benchmarkFixtureControl: config.BenchmarkFixtureControl,
-		skillGroup:              config.SkillGroup,
+		skill:                   config.Skill,
+		weaponEquipper:          config.WeaponEquipper,
 		levelCap:                config.LevelCap,
+		oldestProtocol:          config.OldestProtocol,
 		characterInPlay:         config.CharacterInPlay,
 		acquireCharacterControl: config.AcquireCharacterControl,
 		enterWorldAuthSecret:    append([]byte(nil), config.EnterWorldAuthSecret...),
@@ -352,6 +399,8 @@ func New(config Config) (*API, error) {
 		now:                     now,
 		maintenanceGatePath:     config.MaintenanceGatePath,
 		maintenanceMessage:      config.MaintenanceMessage,
+		jobSuitHidesArmor:       config.JobSuitHidesArmor,
+		moonlitThiefSuit:        config.MoonlitThiefSuit,
 		allowedOrigins:          allowedOrigins,
 		revocations:             newAccountRevoker(),
 	}
@@ -727,12 +776,14 @@ func (api *API) corsMiddleware(next http.Handler) http.Handler {
 ================
 browserSession
 
-A browser route: it answers only the release protocol this build speaks
-(releaseprotocol.Require), then requires an authenticated session.
+A browser route: it answers only the release protocols this shard
+serves (releaseprotocol.RequireFrom its OldestProtocol), then requires an
+authenticated session. The enter-world and transport tokens ride it, so a
+tab the shard no longer serves reloads before it reaches the game.
 ================
 */
 func (api *API) browserSession(next http.Handler) http.Handler {
-	return releaseprotocol.Require(api.requireSession(next))
+	return releaseprotocol.RequireFrom(api.oldestProtocol, api.requireSession(next))
 }
 
 /*

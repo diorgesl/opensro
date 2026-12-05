@@ -71,11 +71,24 @@ func (rt *Runtime) deathKind(division string, victim *enterworld.Character, kill
 	if killer.siege {
 		return pk.DeathSpecialWorld
 	}
-	// A flag war kill settles as an event-world death, like the siege
-	// lane: the arena's own rules, not the open-field PK ladder
-	// (flagwar_arena.go).
+	// A hostile flag war kill is a team kill (kind 2: no loss, no PvP
+	// EXP, no murder): the reference server's PvP kill relation asks the
+	// flag world manager after the siege test and returns 2 for hostile
+	// participants. Natively the test is skipped for 10 s after the
+	// event starts; INFERENCE: entrants are still loading into the arena
+	// then, so the port does not gate it.
 	if killer.player != nil && rt.flagWarHostile(division, victim, killer.player) {
+		return pk.DeathTeam
+	}
+	// Port-only (#3648): a Styria Clash kill between entered
+	// opponents settles the same way (styria_score.go).
+	if killer.player != nil && rt.styriaHostile(division, victim, killer.player) {
 		return pk.DeathSpecialWorld
+	}
+	// A begun Battle Arena match's kill by an opponent or a monster is a
+	// team death, no penalty (battlearena_attack.go).
+	if rt.battleArenaTeamKill(division, victim, killer) {
+		return pk.DeathTeam
 	}
 	switch {
 	case killer.monster != nil:
@@ -208,6 +221,13 @@ func (rt *Runtime) dropOnDeathInDoor(division string, c *enterworld.Character, k
 	if rt.CombatRoll == nil {
 		return cost
 	}
+	// While an exchange is open or the player runs his own stall, the
+	// original latches every item of the inventory against the penalty
+	// drop (the storage-wide protection the exchange and stall states
+	// broadcast), so a death in that state drops nothing (#4490 U6-08).
+	if rt.Exchanges.Trading(division, c.Name) || rt.Stalls.Keeping(division, c.Name) {
+		return cost
+	}
 	roll := pk.DropRoll(rt.CombatRoll)
 	drops, err := pk.RollsDrop(penalty, roll)
 	if err != nil || !drops {
@@ -256,8 +276,11 @@ deathDropSlots
 
 The inventory as the native death-drop slot selection sees it. An item may drop:
 not an event item (TID 3/3/9), not a cash item, RefObj CanDrop bit 1, not
-a COS summoner (TID 3/2), not equipment of rarity 2 or 6. The in-use
-latch (+0x15C) never overlaps a death: item use here is synchronous.
+a COS summoner (TID 3/2), not equipment of rarity 2 or 6. The item latch
+the original sets while an item is used, and on every item while an
+exchange or the player's own stall is open, never overlaps a death here:
+item use is synchronous, and the drop entry refuses the open states
+outright (dropOnDeathInDoor).
 ================
 */
 func (rt *Runtime) deathDropSlots(c *enterworld.Character) []pk.DropSlot {

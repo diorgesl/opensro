@@ -1,6 +1,7 @@
 package enterworld
 
 import (
+	"fmt"
 	"opensro.online/server/internal/testsupport/clientdata"
 	"opensro.online/server/internal/testsupport/gamedatatest"
 	"strings"
@@ -129,13 +130,22 @@ func TestItemCommandReferencesCarryDisplayNames(t *testing.T) {
 	}
 }
 
+// projectedItemRows is the native projection's item corpus: the 8439
+// retail rows plus the 120 pet gear rows (collar, harness and charm, each
+// plain, star, moon and sun, degrees 1-10: ids 30100-30339).
+const projectedItemRows = 8439 + 120
+
+/*
+================
+TestEveryProjectedItemHasDisplayName
+================
+*/
 func TestEveryProjectedItemHasDisplayName(t *testing.T) {
-	clientdata.RequireGameData(t)
+	clientdata.RequireNativeGameData(t)
 	dir := gamedatatest.TextdataDir(t)
 	items := NewTextdataItems(dir)
-	// 8439 retail rows plus 108 ordinary/sealed pet rows (portItemRows.mjs).
-	if items.Len() != 8547 {
-		t.Fatalf("item corpus changed: %d", items.Len())
+	if items.Len() != projectedItemRows {
+		t.Fatalf("item corpus changed: %d, want %d", items.Len(), projectedItemRows)
 	}
 	for _, ref := range items.byCodename {
 		name := strings.TrimSpace(ref.Name)
@@ -160,6 +170,23 @@ func TestTooltipAvatarTrailingFields(t *testing.T) {
 	}
 	if _, present := buildItemNativeFields(fields[:158]).Lookup("maxMagicOptions51c"); present {
 		t.Fatal("missing native metadata manufactured")
+	}
+}
+
+func TestNativeFieldsCanPickProjection(t *testing.T) {
+	fields := make([]string, 60)
+	for i := range fields {
+		fields[i] = "0"
+	}
+	if v, present := buildItemNativeFields(fields).Lookup("canPick"); !present || v != 0 {
+		t.Fatalf("canPick zero: %v/%v", v, present)
+	}
+	fields[21] = "1"
+	if v, present := buildItemNativeFields(fields).Lookup("canPick"); !present || v != 1 {
+		t.Fatalf("canPick one: %v/%v", v, present)
+	}
+	if _, present := buildItemNativeFields(fields[:18]).Lookup("canPick"); present {
+		t.Fatal("absent canPick column manufactured")
 	}
 }
 
@@ -263,8 +290,14 @@ func TestBuildItemRefMasteryQuad(t *testing.T) {
 	}
 }
 
-// The fortress role mask rides media column 124 (native +0x2ac); the 14
-// shipped siege rows all carry -1 (any role).
+/*
+================
+TestBuildItemRefFortressRoleMask
+
+The fortress role mask is Param5, column 126 (#5325), not column 124:
+the shipped hammer rows carry -1 in 124 and 35 (0x23) in 126.
+================
+*/
 func TestBuildItemRefFortressRoleMask(t *testing.T) {
 	fields := make([]string, 160)
 	for i := range fields {
@@ -275,13 +308,82 @@ func TestBuildItemRefFortressRoleMask(t *testing.T) {
 	fields[5] = "SN_ITEM_FORT_FORTRESS_HAMMER_06"
 	fields[9], fields[10], fields[11], fields[12] = "3", "1", "6", "16"
 	fields[124] = "-1"
+	fields[126] = "35"
 
 	ref := buildItemRef(fields, map[string]string{})
 	if ref == nil {
 		t.Fatal("buildItemRef returned nil")
 	}
-	if ref.FortressRoleMask != -1 {
-		t.Fatalf("FortressRoleMask = %d, want -1 (column 124)", ref.FortressRoleMask)
+	if ref.FortressRoleMask != 0x23 {
+		t.Fatalf("FortressRoleMask = %d, want 35 (column 126)", ref.FortressRoleMask)
+	}
+}
+
+/*
+================
+TestShippedFortressWeaponsCarryRoleMask
+
+Every shipped hammer and axe (TID 3.1.6.16) names commander, deputy and
+engineer: mask 0x23 read from the real itemdata.
+================
+*/
+func TestShippedFortressWeaponsCarryRoleMask(t *testing.T) {
+	clientdata.RequireGameData(t)
+	items := NewTextdataItems(gamedatatest.TextdataDir(t))
+	const shippedMask = 0x23
+	count := 0
+	for _, family := range []string{"ITEM_FORT_FORTRESS_HAMMER_", "ITEM_FORT_FORTRESS_AXE_"} {
+		for tier := 6; tier <= 12; tier++ {
+			codename := fmt.Sprintf("%s%02d", family, tier)
+			ref, ok := items.ItemRefByCodename(codename)
+			if !ok || ref == nil {
+				t.Fatalf("%s missing from the shipped itemdata", codename)
+			}
+			if ref.FortressRoleMask != shippedMask {
+				t.Errorf("%s: FortressRoleMask = %#x, want %#x", codename, ref.FortressRoleMask, shippedMask)
+			}
+			count++
+		}
+	}
+	if count != 14 {
+		t.Fatalf("checked %d fortress weapons, want 14", count)
+	}
+}
+
+/*
+================
+TestBuildItemRefDecayTime
+
+RefObjCommon DecayTime rides column 13, in milliseconds (the v1.150
+trade goods row ITEM_ETC_TRADE_CH_05 carries 1800000); an empty or
+negative cell leaves DecayTimeMs 0 so the ground sweep falls back.
+================
+*/
+func TestBuildItemRefDecayTime(t *testing.T) {
+	for _, tc := range []struct {
+		cell string
+		want int64
+	}{{"1800000", 1800000}, {"180000", 180000}, {"", 0}, {"-1", 0}} {
+		fields := make([]string, 160)
+		for i := range fields {
+			fields[i] = "0"
+		}
+		fields[1] = "7570"
+		fields[2] = "ITEM_ETC_TRADE_CH_05"
+		fields[9], fields[10], fields[11], fields[12] = "3", "3", "8", "2"
+		fields[13] = tc.cell
+		fields[14] = "3"
+
+		ref := buildItemRef(fields, map[string]string{})
+		if ref == nil {
+			t.Fatal("buildItemRef returned nil")
+		}
+		if ref.DecayTimeMs != tc.want {
+			t.Fatalf("DecayTime cell %q: DecayTimeMs = %d, want %d", tc.cell, ref.DecayTimeMs, tc.want)
+		}
+		if ref.Country != 3 {
+			t.Fatalf("Country = %d, want 3 (column 14 beside DecayTime)", ref.Country)
+		}
 	}
 }
 

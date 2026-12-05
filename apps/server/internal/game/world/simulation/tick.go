@@ -10,12 +10,13 @@ package simulation
 
 import (
 	"context"
-	"opensro.online/server/internal/domain"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/world/instance"
 )
 
@@ -39,6 +40,9 @@ type Frame struct {
 	// Current is a delivery-time admission predicate for replaceable movement.
 	// Such frames use the ordered lane so death/rebirth cannot be overtaken.
 	Current func() bool `json:"-"`
+	// OnceKey is delivery metadata (transport.Frame.OnceKey): content the
+	// client keeps for the scene crosses to each session once.
+	OnceKey uint64 `json:"-"`
 }
 
 // DefaultTickInterval is the single entity/AI coordination cadence. The
@@ -334,10 +338,11 @@ type Ticker struct {
 	Push   Pusher
 	Roster []NpcDef
 	// WorldNpcs names the runtime objects standing in one world instance
-	// (a quest instance's exit gate, action/questgate.go). They join the
-	// static roster in that world's sessions' NPC scope pass only. Nil
-	// means none.
-	WorldNpcs func(world uint32) []NpcDef
+	// (quest gates and static world NPCs, action/worldnpc.go). That world's
+	// sessions' NPC scope pass publishes them beside the static roster, as
+	// a list of their own (npc_world.go). The tick asks once per world, so
+	// every session of a world reads the same answer. Nil means none.
+	WorldNpcs func(division string, world uint32) []NpcDef
 	// RosterAt: Roster or its seasonal look variant (npc_looks.go).
 	RosterAt func(nowMs int64) []NpcDef
 	Interval time.Duration
@@ -358,6 +363,12 @@ type Ticker struct {
 	Monsters *MonsterMoverOps
 	// PlayerMap enables the beta world map roster leg (playermap.go).
 	PlayerMap bool
+	// RuntimeObject names the gids of port-only server-owned actors (the
+	// AI caravans, SRO_AI_CARAVANS) and their transports. Their routed
+	// frames reach the viewers whose published objects hold them, as a
+	// ground item's do; no peer lane ever shows them. Nil, the default and
+	// the native world, means none.
+	RuntimeObject func(gid uint32) bool
 	// PositionStream is SRO_POSITION_STREAM (position_stream.go):
 	// port-only, not native. False, the default, is the native fan-out.
 	PositionStream bool
@@ -365,6 +376,11 @@ type Ticker struct {
 	// before a peer's spawn row names those items (peervis.go); nil sends
 	// none.
 	ItemReferences func(ids []uint32) []Frame
+	// Parties returns the division's live parties as member-gid groups
+	// (peer_visibility.go). It is consulted only while a GM-invisible
+	// character is in the division; nil means no party knowledge, and an
+	// invisible character is then shown to no other player.
+	Parties func(division string) []PeerParty
 	// StallReport is how long a tick runs before the watchdog logs what it
 	// is doing (tick_watchdog.go). Values <= 0 use DefaultTickStallReport.
 	StallReport time.Duration
@@ -427,6 +443,11 @@ type Ticker struct {
 	orderValues    []SessionSnapshot
 	done           chan struct{}
 	once           sync.Once
+	// labels is the tick goroutine's open-zone pprof label
+	// (zone_labels.go); stepRestores caches, per label a step
+	// replaces, the closer that puts it back (tick goroutine only).
+	labels       labelScope
+	stepRestores map[context.Context]func()
 }
 
 /*
@@ -439,7 +460,6 @@ type divisionTickState struct {
 	npcScope            NpcScopeBuffer
 	shownPeers          map[string]map[uint32]bool
 	peerPaths           map[string]map[uint32]peerPath
-	peerReferences      map[string]map[uint32]bool
 	peerVisibilityKeys  []peerVisibilityKey
 	peerVisibilityValid bool
 	shownCOS            map[string]map[uint32]shownCOS
@@ -448,14 +468,43 @@ type divisionTickState struct {
 	// peerWatchers is shownPeers inverted, kept where shownPeers changes
 	// (peer_visibility.go); moverPaths is each mover's last fanned-out
 	// path (peer_motion.go). The rest is the visibility pass's scratch.
-	peerWatchers      map[uint32]map[string]struct{}
-	moverPaths        map[uint32]peerPath
-	crossers          []int
-	faceless          []int
-	candidates        []int
-	liveGids          map[uint32]bool
-	sessionIndexes    map[string]int
-	sessionIndexValid bool
+	peerWatchers       map[uint32]map[string]struct{}
+	peerChangedViewers map[string]struct{}
+	moverPaths         map[uint32]peerPath
+	crossers           []int
+	faceless           []int
+	candidates         []int
+	liveGids           map[uint32]bool
+	sessionIndexes     map[string]int
+	sessionIndexValid  bool
+
+	cosWatchers      map[uint32]map[string]struct{}
+	cosViewerKeys    []cosViewerKey
+	cosActorKeys     []cosActorKey
+	cosNextActorKeys []cosActorKey
+	cosActors        []cosActor
+	cosDirtyViewers  []bool
+	cosPresent       map[uint32]bool
+	cosCandidates    []int
+	cosHeads         map[peerInterestKey]int
+	cosNext          []int
+	cosViewerHeads   map[peerInterestKey]int
+	cosViewerNext    []int
+	cosPrevByGID     map[uint32]cosActorKey
+	cosValid         bool
+
+	routeSessionIdx   map[string]int
+	routeCharFirstIdx map[int64]int
+	routeDupChars     bool
+	routeCOSOwnerIdx  map[uint32]int
+	routeDupCOSOwners bool
+	routeTargets      []int
+	routeIndexValid   bool
+
+	// worldNpcs is each world's own NPC list as this tick read it, and
+	// worldNpcScope the scope scratch of the pass over it (npc_world.go).
+	worldNpcs     map[uint32]*worldNpcList
+	worldNpcScope NpcScopeBuffer
 }
 
 /*
@@ -548,10 +597,10 @@ func (t *Ticker) run(ctx context.Context) {
 	workers.Add(shardCount)
 	for i := range inboxes {
 		inboxes[i] = make(chan shardTickBatch)
-		go func(inbox <-chan shardTickBatch) {
+		go func(index int, inbox <-chan shardTickBatch) {
 			defer workers.Done()
-			t.runShard(ctx, inbox)
-		}(inboxes[i])
+			t.runShard(ctx, index, inbox)
+		}(i, inboxes[i])
 	}
 
 	go t.watchStalls(ctx)
@@ -573,14 +622,17 @@ func (t *Ticker) run(ctx context.Context) {
 runShard
 ================
 */
-func (t *Ticker) runShard(ctx context.Context, inbox <-chan shardTickBatch) {
+func (t *Ticker) runShard(ctx context.Context, index int, inbox <-chan shardTickBatch) {
+	// This worker's own open-zone label and timeline lane
+	// (zone_labels.go).
+	scope := labelScope{track: shardTrackPrefix + strconv.Itoa(index)}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case batch := <-inbox:
 			for _, work := range batch.work {
-				t.runDivision(work, batch.tick, batch.nowMs)
+				t.runDivision(&scope, work, batch.tick, batch.nowMs)
 			}
 			close(batch.done)
 		}
@@ -627,13 +679,13 @@ func (t *Ticker) RunTick(nowMs int64) {
 	tick, work := t.prepareTick()
 	prepare.End()
 	span := t.zone(ZoneKindPhase, "before_hooks")
-	t.runHookList(t.BeforeHooks, nowMs, work)
+	t.runHookList(t.BeforeHooks, ZoneKindBeforeHook, nowMs, work)
 	span.End()
 	t.watch.phase.Store(tickPhaseDivisions)
 	t.clock.enterDivisions(t.timingNow())
 	span = t.zone(ZoneKindPhase, "divisions")
 	for _, division := range work {
-		t.runDivision(division, tick, nowMs)
+		t.runDivision(&t.labels, division, tick, nowMs)
 	}
 	span.End()
 	t.watch.phase.Store(tickPhaseHooks)
@@ -664,7 +716,7 @@ func (t *Ticker) runScheduledTick(ctx context.Context, nowMs int64, inboxes []ch
 	tick, work := t.prepareTick()
 	prepare.End()
 	span := t.zone(ZoneKindPhase, "before_hooks")
-	t.runHookList(t.BeforeHooks, nowMs, work)
+	t.runHookList(t.BeforeHooks, ZoneKindBeforeHook, nowMs, work)
 	span.End()
 	t.watch.phase.Store(tickPhaseDivisions)
 	t.clock.enterDivisions(t.timingNow())
@@ -735,8 +787,14 @@ func cloneMonsterMoverOps(source *MonsterMoverOps) *MonsterMoverOps {
 	}
 	clone := *source
 	clone.scopeViewers = nil
+	clone.scopeWatchers = nil
 	clone.scopeSlots = nil
 	clone.breachLogged = nil
+	clone.legViewers = nil
+	clone.legLive = nil
+	clone.legSessionBacking = nil
+	clone.legSessionIndexBacking = nil
+	clone.legDivisionSet = nil
 	return &clone
 }
 
@@ -745,12 +803,12 @@ func cloneMonsterMoverOps(source *MonsterMoverOps) *MonsterMoverOps {
 runDivision
 ================
 */
-func (t *Ticker) runDivision(work divisionTickWork, tick, nowMs int64) {
+func (t *Ticker) runDivision(scope *labelScope, work divisionTickWork, tick, nowMs int64) {
 	defer recoverTickPanic("division " + work.divisionID)
 	started := t.timingNow()
 	defer func() { t.clock.timeDivision(work.divisionID, t.timingNow().Sub(started)) }()
 
-	defer t.zone(ZoneKindDivision, work.divisionID).End()
+	defer t.zoneIn(scope, ZoneKindDivision, work.divisionID).End()
 
 	live := make(map[string]bool, len(work.sessions))
 	for _, session := range work.sessions {
@@ -758,38 +816,41 @@ func (t *Ticker) runDivision(work divisionTickWork, tick, nowMs int64) {
 	}
 	// Each leg is a watchdog step: a starved tick that still finishes legs
 	// is slow, not stuck (tick_watchdog.go).
-	span := t.zone(ZoneKindSub, "peerVisibility")
+	span := t.zoneIn(scope, ZoneKindSub, "peerVisibility")
 	t.runPeerVisibility(work.state, nowMs, work.sessions, live)
 	span.End()
 	t.watch.step()
-	span = t.zone(ZoneKindSub, "peerCOSVisibility")
+	span = t.zoneIn(scope, ZoneKindSub, "peerCOSVisibility")
 	t.runPeerCOSVisibility(work.state, nowMs, work.sessions, live)
 	span.End()
 	t.watch.step()
-	span = t.zone(ZoneKindSub, "playerMap")
+	span = t.zoneIn(scope, ZoneKindSub, "playerMap")
 	t.runPlayerMap(work.state, nowMs, work.sessions)
 	span.End()
 	t.watch.step()
-	span = t.zone(ZoneKindSub, "sessionLegs")
+	span = t.zoneIn(scope, ZoneKindSub, "sessionLegs")
 	for _, session := range work.sessions {
 		t.runSessionLegs(work.state, session, tick, nowMs)
 		t.watch.step()
 	}
 	work.state.dropDepartedMovers(work.sessions)
+	work.state.npcScope.prune(live)
+	work.state.worldNpcScope.prune(live)
+	work.state.dropIdleWorlds(tick)
 	span.End()
 	for sessionID := range work.state.settled {
 		if !live[sessionID] {
 			delete(work.state.settled, sessionID)
 		}
 	}
-	span = t.zone(ZoneKindSub, "monsterLeg")
+	span = t.zoneIn(scope, ZoneKindSub, "monsterLeg")
 	work.state.monsters.RunMonsterLeg(nowMs, work.sessions, t.Push)
 	span.End()
 	t.watch.step()
 	// Last, on purpose: the resumed viewer's re-push (resume.go) reads the
 	// shown sets the legs above just refreshed, and its ordered frames land
 	// behind everything this tick already queued for that viewer.
-	span = t.zone(ZoneKindSub, "repush")
+	span = t.zoneIn(scope, ZoneKindSub, "repush")
 	for _, session := range work.sessions {
 		if work.resumed[session.SessionID] {
 			t.repushResumedViewer(work, session, tick, nowMs)
@@ -804,19 +865,23 @@ runHooks
 ================
 */
 func (t *Ticker) runHooks(nowMs int64, work []divisionTickWork) {
-	t.runHookList(t.Hooks, nowMs, work)
+	t.runHookList(t.Hooks, ZoneKindHook, nowMs, work)
 }
 
 /*
 ================
 runHookList
+
+Runs one hook list, each hook a zone of kind: ZoneKindBeforeHook for
+the hooks that run inside phase:before_hooks, ZoneKindHook for those
+inside phase:hooks, so a zone's key says which phase holds it.
 ================
 */
-func (t *Ticker) runHookList(hooks []NamedTickHook, nowMs int64, work []divisionTickWork) {
+func (t *Ticker) runHookList(hooks []NamedTickHook, kind string, nowMs int64, work []divisionTickWork) {
 	for _, hook := range hooks {
 		func() {
 			defer recoverTickPanic("hook")
-			defer t.zone(ZoneKindHook, hook.Name).End()
+			defer t.zone(kind, hook.Name).End()
 			t.watch.enterHook(hook.Name)
 			defer t.watch.leaveHook()
 			// The hook's routing and pushes below are part of its time.
@@ -824,86 +889,6 @@ func (t *Ticker) runHookList(hooks []NamedTickHook, nowMs int64, work []division
 				t.routeHookFrames(hook.Hook(nowMs), work)
 			})
 		}()
-	}
-}
-
-/*
-================
-routeHookFrames
-
-Delivers one hook's routed frames to sessions or divisions.
-================
-*/
-func (t *Ticker) routeHookFrames(routedFrames []DivisionFrames, work []divisionTickWork) {
-	for _, routed := range routedFrames {
-		if routed.Deliver != nil {
-			routed.Deliver()
-			continue
-		}
-		if len(routed.Frames) == 0 {
-			continue
-		}
-		if routed.OnlyCharacterID != 0 {
-			if routed.ExceptSessionID != "" || routed.SourceGID != 0 || routed.ExceptCharacterID != 0 {
-				continue
-			}
-			for _, division := range work {
-				if division.divisionID != routed.DivisionID {
-					continue
-				}
-				for _, session := range division.sessions {
-					if session.CharacterID == routed.OnlyCharacterID {
-						t.Push.PushToSession(session.SessionID, routed.Frames)
-						break
-					}
-				}
-				break
-			}
-			continue
-		}
-		if routed.SourceGID != 0 {
-			for _, division := range work {
-				if division.divisionID != routed.DivisionID {
-					continue
-				}
-				for _, viewer := range division.sessions {
-					if viewer.SessionID == routed.ExceptSessionID ||
-						routed.ExceptCharacterID != 0 && viewer.CharacterID == routed.ExceptCharacterID {
-						continue
-					}
-					peer := PlayerObjectID(viewer.CharacterID) == routed.SourceGID || division.state.shownPeers[viewer.SessionID][routed.SourceGID]
-					published := false
-					if routed.SourceGID > domain.GroundItemGIDBase && routed.SourceGID <= domain.GroundItemGIDLimit {
-						for _, gid := range viewer.PublishedObjects {
-							if gid == routed.SourceGID {
-								published = true
-								break
-							}
-						}
-					}
-					// A pet is never shown to its own owner by the peer lane
-					// (runPeerCOSVisibility skips it), yet the owner sees it:
-					// its own cast closes must reach it as they reach peers.
-					_, cos := division.state.shownCOS[viewer.SessionID][routed.SourceGID]
-					cos = cos || viewer.ownsCompanion(routed.SourceGID)
-					monster := false
-					if ops := division.state.monsters; ops != nil {
-						monster = ops.scopeShown(viewer.SessionID)[routed.SourceGID]
-					}
-					if peer || published || cos || monster {
-						t.Push.PushToSession(viewer.SessionID, routed.Frames)
-					}
-				}
-				break
-			}
-			continue
-		}
-		if routed.ExceptCharacterID != 0 {
-			// ExceptCharacterID belongs to a SourceGID route only; a division
-			// broadcast cannot honour it, so the mixed route fails closed.
-			continue
-		}
-		t.Push.PushToDivision(routed.DivisionID, routed.Frames, routed.ExceptSessionID)
 	}
 }
 
@@ -921,17 +906,29 @@ func (t *Ticker) runSessionLegs(state *divisionTickState, session SessionSnapsho
 
 	// All authored NPCs (including ferry managers and city gates) must enter
 	// and leave with the viewer throughout travel, not only during login.
-	roster := t.sessionRoster(session.WorldInstance, nowMs)
 	// The legs of one division run in order on one worker, so the
 	// division's scope scratch is free to carry from session to session;
 	// the push below copies the frames before it returns.
-	if frames := NpcScopeFramesInto(&state.npcScope, roster, session, nowMs); len(frames) != 0 {
+	// The roster stands in the field world only: a session elsewhere is
+	// scoped with its NPCs off, so any roster NPC it still shows despawns
+	// and none spawns (RosterStandsIn).
+	rosterView := session
+	rosterView.NpcsEnabled = session.NpcsEnabled && RosterStandsIn(session.WorldInstance)
+	if frames := NpcScopeFramesInto(&state.npcScope, t.rosterAt(nowMs), rosterView, nowMs); len(frames) != 0 {
 		t.Push.PushToSession(session.SessionID, frames)
+	}
+	// Then the NPCs of the session's own world, in the order they followed
+	// the roster when the two were one list. An NPC's frame depends on that
+	// NPC and the viewer alone, so two passes emit what one did.
+	if npcs := t.worldNpcs(state, session.DivisionID, session.WorldInstance, tick); len(npcs) != 0 {
+		if frames := NpcScopeFramesInto(&state.worldNpcScope, npcs, session, nowMs); len(frames) != 0 {
+			t.Push.PushToSession(session.SessionID, frames)
+		}
 	}
 
 	// Leg 1: the per-session NPC entity tick.
 	// An empty batch delivers nothing (Bridge.deliver), so skip the push.
-	if session.NpcsEnabled && len(t.Roster) > 0 {
+	if rosterView.NpcsEnabled && len(t.Roster) > 0 {
 		if frames := NpcMoveFrames(t.Roster, session.NpcAnchor, tick); len(frames) != 0 {
 			t.Push.PushToSession(session.SessionID, frames)
 		}

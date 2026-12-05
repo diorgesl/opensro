@@ -27,6 +27,7 @@ import (
 	"opensro.online/server/internal/game/item/wire"
 	"opensro.online/server/internal/game/siege"
 	"opensro.online/server/internal/game/world/fortress"
+	"opensro.online/server/internal/game/world/simulation"
 )
 
 const (
@@ -83,7 +84,15 @@ func (rt *Runtime) fortressConstruct(division string, c *enterworld.Character, r
 		return fortressRefusal(request.Action, fortressErrInvalid)
 	}
 	npc, ok := rt.npcForCurrentViewer(division, c, selected)
-	if !ok || !npc.Services.Has(siege.InteractionService(request.Action)) || !rt.npcWithinHitRange(division, c, npc) {
+	if !ok {
+		return fortressRefusal(request.Action, fortressErrInvalid)
+	}
+	// The reference server's NPC function admission refuses a distant NPC
+	// with the hit-range code before it reads the NPC's function option.
+	if !rt.npcWithinHitRange(division, c, npc) {
+		return fortressRefusal(request.Action, hitRangeTooFar)
+	}
+	if !npc.Services.Has(siege.InteractionService(request.Action)) {
 		return fortressRefusal(request.Action, fortressErrInvalid)
 	}
 	return rt.fortressConstructOnZone(division, c, request)
@@ -128,6 +137,7 @@ func (rt *Runtime) fortressConstructOnZone(division string, c *enterworld.Charac
 		built, _ := rt.structureOnZone(division, world, zone)
 		rt.storeStructureRow(division, domain.FortressStructureRecord{FortressID: fortressID, EventStructID: zone,
 			RefObjID: ref.RefObjID, OwnerGuildID: guild, HP: built.CurrentHP})
+		rt.fortressBarricades.set(fortressCampKey{division, fortressID, zone}, guild)
 		rt.pushStructureRoster(division, fortressID, world)
 		reply := wire.NewWriter(10).U8(request.Action).U8(1).U32(fortressID).U32(zone)
 		return OpResult{Frames: []wire.Frame{{Opcode: opFortressInteractionResult, Payload: reply.Payload()}}}
@@ -247,6 +257,13 @@ func (rt *Runtime) SiegePeriodGM(division string, periodAction uint8) bool {
 	frames := []wire.Frame{{Opcode: opFortressWarState, Payload: siege.EncodeEdge3887(subtype)}}
 	if period == fortress.PeriodWar && changed {
 		for _, batch := range rt.FortressWarChanged(division, rt.Now().UnixMilli(), active) {
+			// A send around one character (the staff reset's 0x37D4) keeps
+			// its route through the tick; only division-wide batches join
+			// the broadcast below.
+			if batch.SourceGID != 0 {
+				rt.queueMonsterLegFrames([]simulation.DivisionFrames{batch})
+				continue
+			}
 			for _, f := range batch.Frames {
 				frames = append(frames, wire.Frame{Opcode: f.Opcode, Payload: f.Payload})
 			}

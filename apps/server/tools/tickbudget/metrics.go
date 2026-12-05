@@ -24,6 +24,23 @@ import (
 	"strings"
 )
 
+const (
+	// The wait histograms' metrics names, the keys of window.Waits.
+	waitTickWriteHold = "tick_write_hold_ms"
+	waitPong          = "pong_wait_ms"
+	// The percentiles a wait's window reads.
+	waitMedian = 0.50
+	waitTail   = 0.99
+	// rankRoundUp turns a fractional rank into the next whole sample
+	// without lifting a whole one: p99 of 100 samples is the 99th.
+	rankRoundUp = 0.999999999
+	// tickCountKey is the key every metrics snapshot carries.
+	tickCountKey = "tick_count"
+	// concurrentCaptureSnapshots is a capture whose profile and trace
+	// ran together between its first two snapshots (capture.go).
+	concurrentCaptureSnapshots = 3
+)
+
 /*
 ================
 zoneTotal
@@ -57,6 +74,42 @@ type metricsSnapshot struct {
 	// cumulative since boot like the tick counters. Absent in
 	// captures from before the block existed.
 	MonsterLeg map[string]uint64 `json:"monster_leg"`
+	// The waits the tick's write window adds to a session's output:
+	// how long a writer was held, and how long a PONG waited from its
+	// PING's read to its write - the server's share of the ping a
+	// player reads. Absent in captures from before the server measured
+	// them.
+	TickWriteHoldMs *waitHistogram `json:"tick_write_hold_ms"`
+	PongWaitMs      *waitHistogram `json:"pong_wait_ms"`
+}
+
+/*
+================
+waitHistogram
+
+One served latency histogram: bucket counts cumulative since boot (the
+last count is above the last bound) and the largest sample since boot.
+================
+*/
+type waitHistogram struct {
+	BoundsMs []float64 `json:"bounds_ms"`
+	Buckets  []uint64  `json:"buckets"`
+	MaxMs    float64   `json:"max_ms"`
+}
+
+/*
+================
+waitWindow
+
+One wait histogram over a window: the samples the window added, and
+their percentiles read as their bucket's upper bound. MaxSinceBootMs is
+not the window's: the server keeps one maximum, since boot.
+================
+*/
+type waitWindow struct {
+	Samples        uint64
+	P50Ms, P99Ms   float64
+	MaxSinceBootMs float64
 }
 
 /*
@@ -80,23 +133,39 @@ type window struct {
 	// count/actors/steps/rechecked/cadence_arms/suspended, rest.<guard>,
 	// mode.<bucket>. Empty for pre-#3119 captures.
 	LegDeltas map[string]uint64
+	// Waits is the window's read of each wait histogram both snapshots
+	// carry, keyed by its metrics name. Empty for a capture from before
+	// the server measured them.
+	Waits map[string]waitWindow
 }
 
 /*
 ================
 loadSnapshot
+
+One metrics snapshot. ok is false for a JSON file that is not one: a
+snapshot is a document that carries the tick_count key. Its value can
+be 0 - a capture taken from the server's first tick reads 0 there -
+and was once the test, which dropped that first snapshot and scaled
+every source of a boot capture by the wrong window.
 ================
 */
-func loadSnapshot(path string) (metricsSnapshot, error) {
-	var snap metricsSnapshot
+func loadSnapshot(path string) (snap metricsSnapshot, ok bool, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return snap, err
+		return snap, false, err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return snap, false, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, ok := keys[tickCountKey]; !ok {
+		return snap, false, nil
 	}
 	if err := json.Unmarshal(raw, &snap); err != nil {
-		return snap, fmt.Errorf("%s: %w", path, err)
+		return snap, false, fmt.Errorf("%s: %w", path, err)
 	}
-	return snap, nil
+	return snap, true, nil
 }
 
 /*
@@ -104,8 +173,9 @@ func loadSnapshot(path string) (metricsSnapshot, error) {
 snapshotPaths
 
 The snapshot files of a capture directory, in capture order. The
-capture half writes metrics-1.json .. metrics-5.json; the coordinator's
-hand captures name them m0.json / m1.json. Any root *.json that decodes
+capture half writes metrics-1.json .. metrics-3.json (an older one
+.. metrics-5.json); the coordinator's hand captures name them
+m0.json / m1.json. Any root *.json that decodes
 with a tick_count is accepted, so a hand-assembled directory works too.
 ================
 */
@@ -131,8 +201,9 @@ func snapshotPaths(dir string) ([]string, error) {
 loadSnapshots
 
 Every decodable metrics snapshot in the directory, in capture order:
-the file order snapshotPaths returns (metrics-1.json .. metrics-5.json,
-or a hand capture's m0.json / m1.json). The order is load-bearing -
+the file order snapshotPaths returns (metrics-1.json .. metrics-3.json,
+an older capture's .. metrics-5.json, or a hand capture's m0.json /
+m1.json). The order is load-bearing -
 pickWindows pairs the profile and the trace by their bracketing
 snapshots - so snapshots are never re-sorted by tick counter and
 never deduplicated: two back-to-back pulls inside one tick share a
@@ -148,9 +219,9 @@ func loadSnapshots(dir string) ([]metricsSnapshot, error) {
 	}
 	var snaps []metricsSnapshot
 	for _, path := range paths {
-		snap, err := loadSnapshot(path)
-		if err != nil || snap.TickCount == 0 {
-			continue // not a metrics snapshot (budget.json, notes, ...)
+		snap, ok, err := loadSnapshot(path)
+		if err != nil || !ok {
+			continue // not a metrics snapshot (notes, ...)
 		}
 		snaps = append(snaps, snap)
 	}
@@ -205,7 +276,70 @@ func diffWindow(from, to metricsSnapshot) (window, error) {
 			w.LegDeltas[key] = delta
 		}
 	}
+	w.Waits = make(map[string]waitWindow)
+	if wait, ok := diffWait(from.TickWriteHoldMs, to.TickWriteHoldMs); ok {
+		w.Waits[waitTickWriteHold] = wait
+	}
+	if wait, ok := diffWait(from.PongWaitMs, to.PongWaitMs); ok {
+		w.Waits[waitPong] = wait
+	}
 	return w, nil
+}
+
+/*
+================
+diffWait
+
+One wait histogram's window: the bucket counts the later snapshot added.
+False when either snapshot lacks the histogram or their buckets do not
+line up (another server build between the two).
+================
+*/
+func diffWait(from, to *waitHistogram) (waitWindow, bool) {
+	var out waitWindow
+	if from == nil || to == nil || len(to.Buckets) == 0 || len(from.Buckets) != len(to.Buckets) || len(to.BoundsMs)+1 != len(to.Buckets) {
+		return out, false
+	}
+	delta := make([]uint64, len(to.Buckets))
+	for i := range delta {
+		if to.Buckets[i] < from.Buckets[i] {
+			return out, false
+		}
+		delta[i] = to.Buckets[i] - from.Buckets[i]
+		out.Samples += delta[i]
+	}
+	out.MaxSinceBootMs = to.MaxMs
+	out.P50Ms = waitPercentile(delta, to.BoundsMs, waitMedian, to.MaxMs)
+	out.P99Ms = waitPercentile(delta, to.BoundsMs, waitTail, to.MaxMs)
+	return out, true
+}
+
+/*
+================
+waitPercentile
+
+The upper bound of the bucket holding the q-th of the window's samples.
+A percentile in the open last bucket reads as the largest sample since
+boot, the only bound the server keeps for it.
+================
+*/
+func waitPercentile(delta []uint64, boundsMs []float64, q, maxMs float64) float64 {
+	var total uint64
+	for _, n := range delta {
+		total += n
+	}
+	if total == 0 {
+		return 0
+	}
+	rank := max(uint64(q*float64(total)+rankRoundUp), 1)
+	var seen uint64
+	for i, n := range delta[:len(boundsMs)] {
+		seen += n
+		if seen >= rank {
+			return boundsMs[i]
+		}
+	}
+	return maxMs
 }
 
 /*
@@ -213,12 +347,15 @@ func diffWindow(from, to metricsSnapshot) (window, error) {
 pickWindows
 
 Which snapshot pairs bracket the CPU profile and the trace, in
-capture (file) order: a capture directory holds five snapshots - the
-profile between the first pair (metrics-1, metrics-2), the trace
-between the second (metrics-3, metrics-4) - so each source scales by
-its own bracketing pair, never by the whole capture (#3103). A hand
-capture holds one pair for everything; the zone table always spans
-the full first-to-last window.
+capture (file) order. A capture holds three snapshots: the profile
+and the trace run together between the first pair (metrics-1,
+metrics-2), so both read one window (#4587) - before, the 30 s
+profile and a separate 5 s trace saw different load and their
+comparison failed on every capture of a moving player. An older
+capture holds five - the profile between metrics-1 and -2, the trace
+between metrics-3 and -4 (#3103). A hand capture holds one pair for
+everything; the zone table always spans the full first-to-last
+window.
 ================
 */
 func pickWindows(snaps []metricsSnapshot) (overall, cpuWin, traceWin window, err error) {
@@ -227,6 +364,12 @@ func pickWindows(snaps []metricsSnapshot) (overall, cpuWin, traceWin window, err
 		return
 	}
 	cpuWin, traceWin = overall, overall
+	if len(snaps) == concurrentCaptureSnapshots {
+		if cpuWin, err = diffWindow(snaps[0], snaps[1]); err != nil {
+			return
+		}
+		return overall, cpuWin, cpuWin, nil
+	}
 	if len(snaps) >= 5 {
 		if cpuWin, err = diffWindow(snaps[0], snaps[1]); err != nil {
 			return

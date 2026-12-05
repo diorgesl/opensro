@@ -30,6 +30,19 @@ export interface CharacterStatistics {
 	readonly liveOwnedCpuEvaluations?: number;
 	/** CPU pose evaluations since the renderer began, retired evaluators included: never decreases. */
 	readonly cpuEvaluations?: number;
+	/**
+	 * Pose work since the renderer began (held by the crowd gate, deferred by
+	 * the frame budget, forced by an input, and the forced evaluations' ms),
+	 * never decreasing; and the owned poses' sample age at the last frame.
+	 */
+	readonly poseWork?: {
+		readonly held: number;
+		readonly deferred: number;
+		readonly mandatory: number;
+		readonly mandatoryMs: number;
+		readonly ageMaxMs: number;
+		readonly ageMeanMs: number;
+	};
 	readonly gpuAnimation?: {
 		readonly poses: number;
 		readonly dispatches: number;
@@ -43,6 +56,10 @@ export interface CharacterStatistics {
 		readonly sharedPaletteSamples: number;
 		readonly clothSamples: number;
 		readonly gpuPaletteSamples: number;
+		/** Poses the GPU sampler refused, by its reason (layers, weight, body volume, bone rotation, ...). */
+		readonly cpuSampleReasons: Readonly<Record<string, number>>;
+		/** Models whose poses stay on the CPU, with how many actors and the first primitive that keeps them there. */
+		readonly cpuModels: readonly { readonly model: string; readonly actors: number; readonly reason: string; }[];
 	};
 	/**
 	 * The last main frame's admitted actors against their culling spheres:
@@ -80,6 +97,18 @@ Every runtime owner exposes its explicit startup, running and retirement phase.
 ================
 */
 export type RuntimePhase = "starting" | "running" | "failed" | "disposed";
+
+/*
+================
+ReleaseNotice
+
+The release-skew prompt (runtime/release/release-watch.ts releaseNotice):
+none; "updating" while the server refuses this page and no newer page is
+served yet; "newer" offers Refresh to a page still playing; "reload" is a
+refused page whose newer release is served.
+================
+*/
+export type ReleaseNotice = "none" | "updating" | "newer" | "reload";
 
 /*
 ================
@@ -165,11 +194,28 @@ export interface FrameTelemetry {
 	readonly overload?: {
 		readonly level: number;
 		readonly longFrames: number;
+		/** The rate RAF callbacks actually arrive at (smoothed); under overload, below displayHz. */
+		readonly callbackHz: number;
+		/** Display cadence; 60 until RAF spacing validates one. */
+		readonly displayHz: number;
+		readonly cadenceValidated: boolean;
+		/** The slower of the display cadence and the player's frame limit. */
+		readonly targetFps: number;
+		readonly cpuBudgetMs: number;
+		readonly optionalLimitMs: number;
+		/** Optional work the last frame admitted. */
+		readonly optionalSpentMs: number;
 		readonly recent: readonly { readonly atMs: number; readonly cpuMs: number; readonly level: number; }[];
 	};
 	readonly frameId?: number;
 	readonly stages?: Readonly<Record<string, number>>;
 	readonly gpu?: GpuTimingStats & { readonly enabled: boolean; };
+	/** Queue work per presented frame over the window (gpu-work counters, #4392). */
+	readonly work?: {
+		readonly submitsPerFrame: number;
+		readonly uploadsPerFrame: number;
+		readonly uploadKiBPerFrame: number;
+	};
 	/** Frames per second averaged over the sampling window. */
 	readonly fps: number;
 	readonly pingMs?: number | null;
@@ -198,11 +244,38 @@ export interface Platform extends Disposable {
 	saveVideoOptions( value: import("@/engine/foundation/rendering/video-options").VideoOptions ): void;
 	saveQuickslotOptions( value: import("@/engine/foundation/ui/extended-quickslot").ExtendedQuickslotOptions ): void;
 	saveWindowPositions( value: import("@/engine/foundation/ui/window-positions").WindowPositions ): void;
+	// Port-only, not native (v1.696 interface, #5118): per-character browser quickslots.
+	v1696Quickslots( scope: string ): unknown;
+	saveV1696Quickslots( scope: string, value: unknown ): void;
+	// Port-only, not native (v1.696 interface, #5118): reserve the second bar's Alt shortcuts.
+	claimAltDigits( on: boolean ): void;
 	saveInputOptions( value: import("@/engine/foundation/ui/input-options").InputOptions ): void;
 	saveSightMode( value: import("@/engine/foundation/rendering/camera-options").SightMode ): void;
 	saveAudioOptions( value: import("@/engine/foundation/audio/options").AudioOptions ): void;
 	saveChatBlocks( value: readonly string[] ): void;
+	// The chat lines the browser keeps per character across a reload
+	// (chat-history.ts; port-only, not native - default by owner decision
+	// 2026-11-26): one scope's record, and one scope's save.
+	chatHistory(
+		scope: string
+	): readonly import("@/engine/foundation/gameplay/chat-history").StoredChatLine[];
+	saveChatHistory(
+		scope: string,
+		lines: readonly import("@/engine/contracts/gameplay").ChatLine[]
+	): void;
+	// The character this tab last entered (sessionStorage, #5496):
+	// read once at boot for the session's restore gate, and kept on
+	// every entry. Absent when the tab never entered or cannot store.
+	tabCharacter(): string | undefined;
+	saveTabCharacter( name: string ): void;
 	saveExperimentalOptions( value: import("@/engine/foundation/ui/experimental-options").ExperimentalOptions ): void;
+	uniqueNotifyBook(): Readonly<
+		Record<string, import("@/engine/foundation/gameplay/unique-status").UniqueNotifySettings>
+	>;
+	saveUniqueNotify(
+		character: string,
+		value: import("@/engine/foundation/gameplay/unique-status").UniqueNotifySettings
+	): void;
 	/** /cwsave's browser form: download the waypoint store's text as cw.txt (#1716). */
 	saveCameraWaypoints( text: string ): void;
 	/** The crest register's image pick (#2282): the chosen file's bytes, or null on cancel. */
@@ -217,12 +290,12 @@ export interface Platform extends Disposable {
 	presentUi( state: import("./ui").UiSemantics ): void;
 	// Release skew (runtime/release/release-watch.ts): the entry bundle this page
 	// loaded (null outside a release build), a one-shot "tab visible again"
-	// trigger, and the refresh offer once a newer release is live.
+	// trigger, and the update prompt (ReleaseNotice).
 	runningEntry(): string | null;
 	visibilityReturned(): boolean;
 	/** Consumes a browser online event independently of tab visibility. */
 	connectionReturned(): boolean;
-	presentUpdate( newer: boolean ): void;
+	presentUpdate( notice: ReleaseNotice ): void;
 	presentTelemetry( sample: FrameTelemetry ): void;
 	diagnosticsActive(): boolean;
 	/** Holds the tab awake (no background freeze) while a world session is live. */
@@ -247,28 +320,25 @@ export interface Renderer extends Disposable {
 	setFrameWork?( work: FrameWork ): void;
 	scenery(): import("./scenery").SceneryPresentation | null;
 	gpuTiming(): GpuTimingStats & { readonly enabled: boolean; };
+	/** The device owner's queue-work totals so far (gpu-work counters, #4392). */
+	gpuWork(): import("@/engine/foundation/rendering/gpu-work").GpuWorkTotals;
+	/** The page's live GPU allocation totals so far (#4545, bug reports). */
+	gpuAllocations(): import("@/engine/foundation/rendering/gpu-allocations").GpuAllocationTotals;
 	/** The current device's adapter facts for bug reports, null before one. */
 	adapterFacts(): import("@/engine/foundation/rendering/gpu-facts").GpuFacts | null;
+	/** The renderer's own state for bug reports: the device's phase, start leg, count and age (#5174). */
+	startState(): import("@/engine/foundation/rendering/device-start").RendererStartState;
 	videoOptions( value: import("@/engine/foundation/rendering/video-options").VideoOptions ): void;
 	experimentalVideo( value: import("@/engine/foundation/ui/experimental-options").ExperimentalVideo ): void;
 	// Port-only, not native: whether the Experimental enchant sparks are on.
 	enchantSparks?(): boolean;
-	// Port-only, not native: whether characters and effects share one
-	// nearest-first actor room (Experimental; the original has no cap).
-	sharedActorRoom?(): boolean;
 	// Port-only, not native: whether holding V also hides other players'
 	// companions (Experimental, off by default).
 	vHidesCompanions?(): boolean;
-	// Port-only, not native (#3547): whether a wing dress's flight drops
-	// its fallback footsteps (Experimental, on by default).
-	silentWingFlight?(): boolean;
-	// Port-only, not native (Experimental "Dungeon character PVS", on by
-	// default): whether dungeon character PVS and floor admission are on.
-	dungeonCharacterPvs?(): boolean;
 	// Port-only, not native: whether a character in dungeon room `block` is
 	// hidden because the room the local player stands in (`activeBlock`, the
-	// same frame's navigation block) does not draw it (Experimental
-	// "Dungeon character PVS", on by default; off is the native frame).
+	// same frame's navigation block) does not draw it (owner 2026-11-21:
+	// the default, no row).
 	dungeonBlockHides?( block: number, activeBlock?: number ): boolean;
 	setSelectionDecal(
 		value: { readonly pose: import("./gameplay").Pose; readonly slot: 0 | 1 | 2 | 3; } | null
@@ -337,9 +407,12 @@ export interface Renderer extends Disposable {
 	 * frame (BUG-070). Optional so test stubs stay valid.
 	 */
 	maintenance?(): void;
+	/** clocks: the frame's clock entries of actors republished unchanged
+	 * but for their clocks (contracts/character.ts ActorClocks). */
 	setCharacterActors(
 		actors: readonly import("./character").CharacterActor[],
-		portraits?: readonly import("./character").CharacterActor[]
+		portraits?: readonly import("./character").CharacterActor[],
+		clocks?: import("./character").ActorClocks
 	): void;
 	/** The actor snapshots the last setCharacterActors retained (read-only). */
 	characterActors(): readonly import("./character").CharacterActor[];
@@ -384,6 +457,8 @@ export interface Renderer extends Disposable {
 	frame( viewport: Viewport, timeSeconds?: number, frameId?: number, probe?: RenderFrameProbe ): void | Promise<void>;
 	phase(): RuntimePhase;
 	error(): string | null;
+	/** The failure's stack when a frame threw it, else null (renderer_failed carries it, #4504). */
+	errorStack(): string | null;
 }
 
 /*
@@ -487,6 +562,8 @@ export interface RuntimeControl extends Disposable {
 	audioSnapshot(): import("./audio").AudioResidencySnapshot;
 	/** Bounded copied diagnostics; collecting them never waits for GPU readback. */
 	gpuTiming(): GpuTimingStats & { readonly enabled: boolean; };
+	/** The queue-work totals so far (gpu-work counters, #4392). */
+	gpuWork(): import("@/engine/foundation/rendering/gpu-work").GpuWorkTotals;
 	retryWorld(): void;
 	session( command: SessionCommand ): void;
 	sessionState(): SessionState | null;
@@ -500,6 +577,11 @@ export interface RuntimeControl extends Disposable {
 	characterActors(): readonly import("./character").CharacterActor[];
 	/** Copied counters and retained-pose eligibility; does not advance animation. */
 	characterStats(): CharacterStatistics;
+	/** The world's counters, the weather's among them. */
+	worldStats(): import("./scene").WorldRenderStats;
+	// The native graphic options' draw switches (GRAPHIC_OPTION_*), for a bench
+	// that weighs what each category costs the GPU.
+	setRenderMode( mode: number, enabled: boolean ): void;
 	/**
 	 * characterStats plus the posed culling ceiling. Reads displayed-pose
 	 * palettes, which can force CPU pose evaluation: diagnostics only, never

@@ -231,3 +231,58 @@ test("the reverse return runs from its type word", () => {
 	assert.equal( commandOfType( 0x36ec ), "resurrection" );
 	assert.equal( commandOfType( 0x72ec ), null );
 });
+
+/*
+================
+The Energy of Life buff (port-only, cap-110 Blue Berserk)
+================
+*/
+test("the Energy of Life buff's package window button sends its use", async () => {
+	const { rowAdmission } = await import( "../../src/engine/foundation/gameplay/count-job.ts" );
+	const HWAN_TYPE = (3 << 2) | (3 << 5) | (1 << 7) | (8 << 11);
+	assert.equal( commandOfType( HWAN_TYPE ), "hwan-charge" );
+	const row = { packageRefObjId: PACKAGE, itemRefObjId: 23937, uses: 1, remainingSec: 3600, receivedAtMs: 0 };
+	assert.deepEqual( rowAdmission( row, HWAN_TYPE, facts ), { row, command: "hwan-charge" } );
+	// A spent row is a disabled button; a dead player is refused with the client's own notice.
+	assert.equal( rowAdmission( { ...row, uses: 0 }, HWAN_TYPE, facts ), null );
+	assert.deepEqual( rowAdmission( row, HWAN_TYPE, { ...facts, alive: false } ), { code: COUNT_JOB_DEAD } );
+	// Another item of the same type family keeps its own meaning: the old types still resolve.
+	assert.equal( commandOfType( (3 << 2) | (3 << 5) | (3 << 7) | (1 << 11) ), "return" );
+});
+
+test("gameplay sends a count-job use to the server, from the window button and the chat command", async () => {
+	const { createGameplay } = await import(
+		"../../src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts"
+	);
+	const sent = [], g = createGameplay( frame => sent.push( frame ) );
+	// Only what the use reads; the full entity record is not needed.
+	const local = /** @type {import("../../src/engine/contracts/world").EntityState} */ (/** @type {unknown} */ ({
+		gid: 1,
+		countryByte9c: 1,
+		regionId: 257,
+		x: 0,
+		y: 0,
+		z: 0,
+		heading: 0,
+		appearanceState: [ 1, 0, 0 ]
+	}));
+	g.bootstrap( {
+		inventorySlotCount: 45,
+		equipmentSlotCount: 13,
+		refItemSnapshot: [],
+		equipItems: [],
+		character: { hp: 10, mp: 10, maxHp: 10, maxMp: 10 }
+	} );
+	g.worldReady();
+	g.seed( local );
+	g.references( [ { refObjId: 50134, typeFlags: 0x09ec, name: "Scroll" }, {
+		refObjId: 777,
+		typeFlags: 0x72ec,
+		name: "Pkg"
+	} ] );
+	g.receive( { opcode: 0x3021, payload: Uint8Array.of( ...u32( 777 ), ...u32( 3600 ), ...u32( 50134 ), 1 ) }, 0 );
+	g.command( { kind: "count-job-use", packageRefObjId: 777, itemRefObjId: 50134 }, 10, undefined, local );
+	assert.deepEqual( sent.filter( f => f.opcode === 0x76fd ).map( f => [ ...f.payload ] ), [
+		[ ...u32( 777 ), ...u32( 50134 ) ]
+	] );
+});

@@ -70,6 +70,15 @@ type MonsterDef struct {
 	MotionState uint8
 	// Zero preserves the existing live-row encoding. Retained corpses use DEAD.
 	LifeState uint8
+	// BodyStatus is the body mode byte after MotionState (monster.Instance
+	// BodyStatus); zero is no mode.
+	BodyStatus uint8
+	// NoAttack publishes the client's attack-flags mask word as zero: set
+	// only for inert scenery (the Magic POP summon flowers) so the client
+	// offers no attack cursor or engage, leaving existing monsters
+	// including protected body modes (like the Pandora box) on their native
+	// create row (port-only, not native).
+	NoAttack bool
 	// Structure selects the CICATStruct row (BuildStructureCreateRow) and
 	// carries its fields: hit points, event zone, state, TypeID4.
 	Structure      bool
@@ -77,6 +86,9 @@ type MonsterDef struct {
 	EventStructID  uint32
 	StructureState uint16
 	TypeID4        uint8
+	// OwnerGuildID and OwnerGuildName end a headquarters' or a guard's row.
+	OwnerGuildID   uint32
+	OwnerGuildName string
 	// TradeNpc rows end with TradeVariant (the native spawn-data
 	// writer).
 	TradeNpc     bool
@@ -138,7 +150,7 @@ func BuildMonsterCreateRow(def MonsterDef, gid uint32, spawn Spawn) []byte {
 		U16(spawn.Angle).
 		U8(def.LifeState).
 		U8(def.MotionState).
-		U8(0).
+		U8(def.BodyStatus).
 		F32(float32(def.WalkSpeed)).
 		F32(float32(def.RunSpeed)).
 		F32(float32(def.ScaleDenom))
@@ -172,9 +184,25 @@ func BuildMonsterCreateRow(def MonsterDef, gid uint32, spawn Spawn) []byte {
 	for effect := range def.LinkedEffects.Entries() {
 		w.U32(effect.SkillID).U32(effect.Token)
 	}
-	w.U8(1)
+	mask := uint8(1)
+	if def.NoAttack {
+		mask |= 2
+	}
+	w.U8(mask)
 	name := []byte(def.Name)
 	w.U16(uint16(len(name))).Bytes(name)
+	if def.NoAttack {
+		// The client's 859D40 attack-flags word: 0 keeps the attack cursor
+		// and the engage off the actor.
+		w.U32(0)
+	}
+	if monster.SiegeGuardTidGate(def.TidWord) {
+		// A guard (CICGuard, client 855F80) ends with its guild: the id,
+		// then the name, read whatever the id.
+		guild := []byte(def.OwnerGuildName)
+		w.U32(def.OwnerGuildID).U16(uint16(len(guild))).Bytes(guild)
+		return w.Payload()
+	}
 	w.U8(def.Rarity)
 	if def.TradeNpc {
 		w.U8(def.TradeVariant)
@@ -189,11 +217,17 @@ BuildStructureCreateRow
 A fortress structure's row, in CICATStruct_DeserializeSpawnData's order
 (client 4FA0B0): RefObjID, its hit points, its event zone (RefEventStructID),
 its state word (bit 2 the destroyed pose), the shared client 85FB20 object
-block, the client 859D40 name mask and name, and for a headquarters (TID4 5) the
-holding guild's id, zero here, with no name.
+block, the client 859D40 name mask and name, and for a headquarters (TID4 5) its
+guild: the id, then the name only when the id is not zero (client 4FA266 reads
+the name behind a nonzero id; the v1.188 siege object writer sends both). The
+coordinates take the monster row's frame (spawnFrameXZ): the outdoor unsigned
+range outdoors, a cave's signed F32 values indoors (client 852F80 reads the
+three F32 verbatim; client 853B20 adds only the region offset, zero in a dungeon).
 ================
 */
 func BuildStructureCreateRow(def MonsterDef, gid uint32, spawn Spawn) []byte {
+	x, z := spawnFrameXZ(spawn)
+
 	w := wire.NewWriter(64)
 	w.U32(def.RefObjID).
 		U32(def.CurrentHP).
@@ -201,9 +235,9 @@ func BuildStructureCreateRow(def MonsterDef, gid uint32, spawn Spawn) []byte {
 		U16(def.StructureState).
 		U32(gid).
 		U16(spawn.RegionID).
-		F32(float32(clampFloat(spawn.X, 0, 0xffff))).
+		F32(float32(x)).
 		F32(float32(spawn.Y)).
-		F32(float32(clampFloat(spawn.Z, 0, 0xffff))).
+		F32(float32(z)).
 		U16(spawn.Angle).
 		U8(0).
 		U8(MonsterSpawnSpeedChannel).
@@ -211,17 +245,30 @@ func BuildStructureCreateRow(def MonsterDef, gid uint32, spawn Spawn) []byte {
 		U16(spawn.Angle).
 		U8(def.LifeState).
 		U8(def.MotionState).
-		U8(0).
+		U8(def.BodyStatus).
 		F32(float32(def.WalkSpeed)).
 		F32(float32(def.RunSpeed)).
-		F32(float32(def.ScaleDenom)).
-		// A structure carries no buffs.
-		U8(0).
-		U8(1)
+		F32(float32(def.ScaleDenom))
+	// The shared block's skill list: the structure's standing skill
+	// rides it (fortress_structure_appearance.go installs it), as a
+	// monster's linked effects ride its own row.
+	count := def.LinkedEffects.Len()
+	if count > maxMonsterSpawnSkills {
+		panic("monster effect projection exceeds native spawn capacity")
+	}
+	w.U8(uint8(count))
+	for effect := range def.LinkedEffects.Entries() {
+		w.U32(effect.SkillID).U32(effect.Token)
+	}
+	w.U8(1)
 	name := []byte(def.Name)
 	w.U16(uint16(len(name))).Bytes(name)
 	if def.TypeID4 == structureHeadquarters {
-		w.U32(0)
+		w.U32(def.OwnerGuildID)
+		if def.OwnerGuildID != 0 {
+			guild := []byte(def.OwnerGuildName)
+			w.U16(uint16(len(guild))).Bytes(guild)
+		}
 	}
 	return w.Payload()
 }
@@ -264,7 +311,11 @@ func MonsterWireDefFromInstance(instance monster.Instance, nowMs int64) MonsterD
 		Structure:   ref.Structure, CurrentHP: instance.CurrentHP,
 		EventStructID: instance.Nest.EventStructID, TypeID4: ref.TypeID4,
 		TradeNpc: monster.TradeNpcMonster(ref), TradeVariant: instance.TradeVariant,
-		StructureState: instance.StructureState,
+		StructureState: instance.StructureState, BodyStatus: instance.BodyStatus,
+		NoAttack: instance.InertScenery,
+	}
+	if instance.Owner != nil {
+		def.OwnerGuildID, def.OwnerGuildName = instance.Owner.GuildID, instance.Owner.GuildName
 	}
 	if instance.CurrentHP == 0 {
 		def.LifeState = wire.LifeStateDead

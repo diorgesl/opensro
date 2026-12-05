@@ -8,6 +8,7 @@ Draft selection remains with the HUD, and never sends a message by itself.
 ===========================================================================
 */
 import { chatLineText, chatLineColor } from "./chat-presentation";
+import { staffChatColor, staffEntry, type StaffRosterEntry } from "@/engine/foundation/gameplay/staff-roster";
 import { chatLineTime } from "./chat-time";
 import { sealTier } from "../gameplay/item-seal";
 import type { GlyphStyle } from "@/engine/foundation/rendering/ui-glyphs";
@@ -15,10 +16,12 @@ import type { ChatLine } from "@/engine/contracts/gameplay";
 import type { UiQuad, UiRect, UiControl } from "@/engine/contracts/ui";
 import type { AuthoredLayout } from "./authored-layout";
 import { chatScrollbar } from "./chat-scrollbar";
+import { imageFace, nativeImage } from "@/engine/foundation/assets/native-image-path";
 import { textLines } from "./text-lines";
-import { STALL_CHAT_CHANNEL } from "@/engine/foundation/gameplay/stall";
+import { CHAT_TAB_LINES, chatTabShows } from "@/engine/foundation/gameplay/chat-tabs";
 import { type NoticeRowLink, noticeWrappedLinks, projectSpans } from "@/engine/foundation/gameplay/notice-links";
 import { CHAT_LINK_MARKER, chatLinkSpans, replaceChatMarkers } from "@/engine/foundation/gameplay/chat-item-links";
+import { titleLabel } from "@/engine/foundation/gameplay/title-format";
 import {
 	isSunDropNoticeText,
 	SEAL_NOTICE_COLOR_MOON,
@@ -26,6 +29,8 @@ import {
 	SEAL_NOTICE_COLOR_SUN,
 	sealNoticeColorArgb
 } from "@/engine/foundation/gameplay/system-notices";
+// Port-only, not native (v1.696 interface, #5118): CIFChatViewer 0x9cfcc0 input geometry.
+const LATER_INPUT_X = 38, LATER_INPUT_WIDTH = 360, LATER_MODE_X = 18, LATER_MODE_WIDTH = 20;
 // 6aeaa0 seeds two 56px rows; 6acd30 cycles 0..6. The bottom anchor is 52px.
 
 /*
@@ -56,60 +61,83 @@ apart from the line's own text.
 export const CONTRIBUTOR_TAG = "[Contributor] ";
 export const CONTRIBUTOR_TAG_COLOR = 0xffb000;
 const CONTRIBUTOR_TAG_STYLE = { fontStyle: 2 } as const;
+// A titled sender's chat label (the later client's
+// CIFChatViewer_FormatLinePrefix, #3502): the title prints in
+// yellow (native 0xFFFFFF00) directly against the name, no space.
+export const TITLE_CHAT_COLOR = 0xffff00;
 
 /*
 ================
-EVERY_TAB_CHAT_CHANNELS
+chatLeadSpans
 
-The chat types that land on every native chat tab, never only on All:
-the native viewer files each incoming line into the All block, and
-these types into the Party, Guild and Ally blocks as well
-(CIFChatViewer_AppendLineByType 6ad280: after the type table at 6ad5d8,
-the branch on type 2, 0xff, 0xa or 3 appends to this+0x44c/0x450/0x454;
-ClientChat_PresentChannelMessage 752800 presents by raw type). Type 2
-is the whisper (#3356) and type 3 the GM's chat (#3370), so switching
-tabs must not hide a conversation or a GM line. Types 10 and 0xff are
-filed the same way; this port's chat decoder does not produce them
-today, and the rule holds for them the moment it does. The channel
-tabs otherwise keep filtering to their own channel alone. The
-port-only Event tab stays notice-only, as it is for every other
-channel.
+The coloured tags that lead a chat line, in order: the Contributor tag,
+then a staff role's tag (staff-roster.ts). Both draw in the outline face
+and the one tag colour (CONTRIBUTOR_TAG_COLOR), and each ends in a space,
+so a line reads "[GM] Name:" as it reads "[Contributor] Name:" (owner,
+2026-11-27: "[GM]HarryBotter" ran the tag into the name, in a different
+gold from [Contributor]). The role's name colour stays on the overhead
+board (name-color.ts).
+Port-only, not native: the native client tags a GM only by a name that
+starts with [GM].
 ================
 */
-const EVERY_TAB_CHAT_CHANNELS: readonly number[] = [ 2, 3, 0xa, 0xff ] as const;
+export interface ChatLeadSpan {
+	readonly text: string;
+	// 0xRRGGBB.
+	readonly color: number;
+}
 
-// The channel each native tab files beside the every-tab types: All
-// (general chat), Party, Guild and Ally.
-const CHAT_TAB_CHANNELS: readonly number[] = [ 1, 4, 5, 11 ] as const;
+const noLeadSpans = [] as const;
+
+// A role tag is console data ("[GM]", "[MOD]"): its chat span gets the
+// separating space CONTRIBUTOR_TAG carries, unless the tag already has one.
+function chatTagText( tag: string ): string {
+	return tag.endsWith( " " ) ? tag : tag + " ";
+}
 
 /*
 ================
-chatTabShows
+chatTaggedName
 
-Whether a line of the given chat channel shows on the given tab. Stall
-lines belong to the stall window's own chat box. With the port-only
-Event tab offered (tab 4), it lists every channel-7 notice, and the
-port-only event notices (event: job kills, drops, plus results, breaks)
-live only there: All skips them and the native tabs never carried them.
-A native type-7 server notice, such as the operator's restart warning,
-is meant for every player, so All keeps it too (owner 2026-11-14).
-Port-only: a line marked everyTab (the consignment market's notices,
-#3529) shows on every native tab, as the native every-tab types do; a
-native notice stays on All.
+The sender's name as a line led by its staff tag shows it: a name that
+already starts with the tag ("[GM]Test2" under "[GM]") drops that copy,
+so the line reads "[GM] Test2:" and not "[GM] [GM]Test2:" (owner,
+2026-11-28). The whisper target keeps the full name.
 ================
 */
-export function chatTabShows(
-	channel: number,
-	tab: number,
-	eventTab: boolean,
-	event = false,
-	everyTab = false
-): boolean {
-	if ( channel === STALL_CHAT_CHANNEL ) return false;
-	if ( everyTab && !(eventTab && tab === 4) ) return true;
-	if ( eventTab && tab === 4 ) return channel === 7;
-	if ( tab === 0 ) return !eventTab || !event;
-	return channel === CHAT_TAB_CHANNELS[tab] || EVERY_TAB_CHAT_CHANNELS.includes( channel );
+export function chatTaggedName( name: string, tag: string ): string {
+	const bare = tag.trim();
+	if ( !bare || !name.startsWith( bare ) ) return name;
+	return name.slice( bare.length ).trimStart() || name;
+}
+
+export function chatLeadSpans(
+	contributor: boolean,
+	staff: { readonly tag: string; } | undefined
+): readonly ChatLeadSpan[] {
+	if ( !contributor && !staff?.tag ) return noLeadSpans;
+	const spans: ChatLeadSpan[] = [];
+	if ( contributor ) spans.push( { text: CONTRIBUTOR_TAG, color: CONTRIBUTOR_TAG_COLOR } );
+	if ( staff?.tag ) spans.push( { text: chatTagText( staff.tag ), color: CONTRIBUTOR_TAG_COLOR } );
+	return spans;
+}
+
+/*
+================
+titleLeadSpan
+
+A titled sender's lead span (#3502): the format's bracketed label
+("<Big Spender>") in the native yellow, riding closest to the name
+after the port-only tags - the later client prints "<Title>Name"
+(CIFChatViewer_FormatLinePrefix), no space. Notice lines carry no
+sender and are never titled; a sender the caller does not know,
+or a format with no label in it, prints the plain name.
+================
+*/
+function titleLeadSpan( state: ChatLayoutInput, line: ChatLine ): readonly ChatLeadSpan[] {
+	if ( line.channel === 7 || !line.name ) return noLeadSpans;
+	const label = titleLabel( state.titleFormats?.get( line.name ) ?? "" );
+	return label ? [ { text: label, color: TITLE_CHAT_COLOR } ] : noLeadSpans;
 }
 
 /*
@@ -177,11 +205,16 @@ sender supplied by the chat protocol, independently of displayed text.
 */
 export interface ChatLayoutInput {
 	layout: AuthoredLayout;
+	// Port-only, not native (v1.696 interface, #5118): command helper button.
+	modeButton?: string;
 	width: number;
 	height: number;
 	// Port-only adaptive layout; omitted retains the native desktop geometry.
 	// bottom reserves pixels below chat; maxRows caps the native 56px row groups.
 	compact?: { bottom: number; maxRows: number; };
+	// Port-only, not native (v1.696 interface, #5118): the desktop bar height under the
+	// later skin (chat sits on the bar, 0x80ab49); omitted keeps the native 52.
+	bottom?: number;
 	rows: number;
 	tab: number;
 	input: string;
@@ -190,6 +223,14 @@ export interface ChatLayoutInput {
 	// line whose sender is named here carries the contributor tag.
 	// Omitted or empty keeps every line untagged.
 	contributorTitles?: readonly string[];
+	// Port-only (staff-roster.ts): a rostered sender's public lines carry
+	// its role tag and chat colour. Omitted or empty keeps every line native.
+	staffRoster?: readonly StaffRosterEntry[];
+	// The shown title format by sender name (#3502): a titled sender's
+	// line leads with its bracketed label. The caller has already
+	// applied the own/other title options; a sender it does not know
+	// (not in view) prints the plain name, as natively.
+	titleFormats?: ReadonlyMap<string, string>;
 	chatTimestamps?: boolean;
 	// Port-only: link a drop/plus notice's player and item (Experimental
 	// "Links in notices"); omitted or false keeps every line plain.
@@ -232,9 +273,9 @@ export interface ChatLayoutInput {
 }
 // The kind prefix of an item-link span (chat-item-links.ts chatLinkSpans).
 const CHAT_ITEM_KIND = "chat-item:";
-// The wraps one cache holds at most (#3176): the log keeps 128 lines, so
-// this holds several widths' worth of the whole log before the oldest
-// wraps age out.
+// The wraps one cache holds at most (#3176): a tab draws at most
+// CHAT_TAB_LINES lines, so this holds several widths' worth of a whole
+// tab before the oldest wraps age out.
 const CHAT_WRAP_CACHE_MAX = 512;
 
 /*
@@ -312,13 +353,14 @@ export function chatLayout( state: ChatLayoutInput ) {
 		white = [ 1, 1, 1, 1 ] as const,
 		gold = [ 219 / 255, 201 / 255, 155 / 255, 1 ] as const,
 		full: UiRect = [ 0, 0, width, height ];
+	// Port-only, not native (v1.696 interface, #5118): the Academy tab is hidden because the server has no academy chat type.
 	// The Event tab (eventTab) is index 4; a saved selection past the tabs
 	// the row currently offers reads as the last offered tab.
 	const tabCount = state.eventTab ? 5 : 4,
 		activeTab = Math.min( Math.max( 0, tab ), tabCount - 1 );
 	// Only the displayed rows change: resizing must not overwrite the saved size.
 	const chatWidth = state.compact ? Math.max( 0, Math.min( 399, width ) ) : 399,
-		bottom = state.compact ? Math.max( 0, Math.min( height - 20, state.compact.bottom ) ) : 52,
+		bottom = state.compact ? Math.max( 0, Math.min( height - 20, state.compact.bottom ) ) : state.bottom ?? 52,
 		rows = state.compact ?
 			Math.max(
 				0,
@@ -350,7 +392,7 @@ button
 ================
 	*/
 	function button( id: string, label: string, path: string, r: UiRect ) {
-		const variants = [ "", "_focus", "_press" ].map( s => path.replace( ".png", s + ".png" ) );
+		const variants = [ "", "_focus", "_press" ].map( s => imageFace( path, s ) );
 		paths.push( ...variants );
 		image( variants[pressed === id ? 2 : hover === id ? 1 : 0]!, r );
 		controls.push( { id, label, rect: r, kind: "button" } );
@@ -376,7 +418,7 @@ button
 			keys.forEach( ( key, i ) => {
 				const label = key === null ? "Event" : copy( key );
 				const r: UiRect = [ 45 + i * tabPitch, y, tabPitch + 1, 20 ];
-				image( "/assets/images/Media_extracted/interface/chattingwnd/chat_tab.png", r );
+				image( nativeImage( "Media/interface/chattingwnd/chat_tab.ddj" ), r );
 				const caption: UiRect = [ r[0] + 5, r[1] + 4, Math.max( 0, r[2] - 5 ), 14 ];
 				quads.push(
 					...text(
@@ -417,7 +459,10 @@ button
 		}
 		const clip: UiRect = [ 27, y + 28, textWidth, rows * 56 + 7 ];
 		const all = [
-			...(activeTab === 0 && lines.length < 128 ?
+			// The welcome heads the All tab. Its old "log under 128 lines" gate
+			// dates from a 128-line log; the 100-line log always passed it, and
+			// a log that keeps every tab's lines must not hide it either.
+			...(activeTab === 0 ?
 				chatWrappedLines(
 					state.wrapCache,
 					welcome,
@@ -427,6 +472,7 @@ button
 				).map( value => ({
 					value,
 					tag: "",
+					lead: noLeadSpans,
 					color: gold,
 					style: undefined as GlyphStyle | undefined,
 					recipient: undefined as string | undefined,
@@ -437,21 +483,39 @@ button
 					sequence: undefined as number | undefined
 				}) ) :
 				[]),
+			// Each native tab list keeps its own last CHAT_TAB_LINES (6ac81e);
+			// the shared log may hold more for the other tabs (chatLogKept).
 			...lines.filter( l => chatTabShows( l.channel, activeTab, !!state.eventTab, !!l.event, !!l.everyTab ) )
+				.slice( -CHAT_TAB_LINES )
 				.flatMap(
 					l => {
 						const sun = isSunDropChatLine( l ),
-							color = sealNoticeChatColor( l ) ?? chatLineColor( l.channel ),
+							staff = l.channel !== 7 ? staffEntry( state.staffRoster, l.name ) : undefined,
+							color = sealNoticeChatColor( l ) ??
+								staffChatColor( state.staffRoster, l.channel, l.name ) ??
+								chatLineColor( l.channel ),
 							style: GlyphStyle | undefined = sun ? { fontStyle: 2 } : undefined,
 							// Port-only, not native (#3358): the contributor tag
 							// before a rostered sender, notices (channel 7)
 							// carry no sender and are never tagged.
-							tag = l.channel !== 7 && l.name !== "" && state.contributorTitles?.includes( l.name ) ?
-								CONTRIBUTOR_TAG :
-								"",
+							// Port-only, not native (#4415): a staff sender's role tag
+							// is a lead span too, drawn exactly as [Contributor] is
+							// (chatLeadSpans).
+							lead = [
+								...chatLeadSpans(
+									l.channel !== 7 && l.name !== "" && !!state.contributorTitles?.includes( l.name ),
+									staff && l.name ? staff : undefined
+								),
+								...titleLeadSpan( state, l )
+							],
+							tag = lead.map( span => span.text ).join( "" ),
 							// Port-only item links: each marker shows its item's label. A line
 							// without a marker takes none of this path (the per-frame budget).
-							raw = tag + chatLineText( l, copy ),
+							raw = tag +
+								chatLineText(
+									staff?.tag && l.name ? { ...l, name: chatTaggedName( l.name, staff.tag ) } : l,
+									copy
+								),
 							labelled = raw.includes( CHAT_LINK_MARKER ) ?
 								chatLinkSpans( raw, l.links, state.chatItemLinks === true ) :
 								null,
@@ -468,6 +532,7 @@ button
 						return wrapped.map( ( value, index ) => ({
 							value,
 							tag: index === 0 ? tag : "",
+							lead: index === 0 ? lead : noLeadSpans,
 							color,
 							style,
 							recipient: l.channel !== 7 ? l.name : undefined,
@@ -523,16 +588,19 @@ button
 			// Port-only, not native (#3358): a tagged row draws its tag
 			// in the tag colour and style, the rest in the line's own.
 			if ( line.tag && line.value.startsWith( line.tag ) ) {
-				const tagWidth = measure( line.tag, CONTRIBUTOR_TAG_STYLE );
-				quads.push(
-					...text(
-						line.tag,
-						r,
-						clip,
-						noticeColorQuad( 0xff000000 | CONTRIBUTOR_TAG_COLOR ),
-						CONTRIBUTOR_TAG_STYLE
-					)
-				);
+				let tagWidth = 0;
+				for ( const span of line.lead ) {
+					quads.push(
+						...text(
+							span.text,
+							[ r[0] + tagWidth, r[1], r[2] - tagWidth, r[3] ],
+							clip,
+							noticeColorQuad( 0xff000000 | span.color ),
+							CONTRIBUTOR_TAG_STYLE
+						)
+					);
+					tagWidth += measure( span.text, CONTRIBUTOR_TAG_STYLE );
+				}
 				quads.push(
 					...text(
 						line.value.slice( line.tag.length ),
@@ -608,8 +676,17 @@ button
 	}
 	const inputY = height - bottom - 20;
 	button( "chat-size", "Change chat size", layout.GDR_BTN_CHAT_SIZE!.texture, [ 0, inputY, 16, 20 ] );
-	image( layout.GDR_CHAT_INPUTBOX!.texture, [ 18, inputY, backgroundWidth, 20 ], layout.GDR_CHAT_INPUTBOX!.uv );
-	const edit: UiRect = [ 22, inputY + 3, Math.max( 0, chatWidth - 26 ), 14 ],
+	if ( state.modeButton ) {
+		button( "chat-mode", "Chat commands", state.modeButton, [ LATER_MODE_X, inputY, LATER_MODE_WIDTH, 20 ] );
+	}
+	image(
+		layout.GDR_CHAT_INPUTBOX!.texture,
+		state.modeButton ? [ LATER_INPUT_X, inputY, LATER_INPUT_WIDTH, 20 ] : [ 18, inputY, backgroundWidth, 20 ],
+		layout.GDR_CHAT_INPUTBOX!.uv
+	);
+	const edit: UiRect = state.modeButton ?
+			[ LATER_INPUT_X + 4, inputY + 3, LATER_INPUT_WIDTH - 8, 14 ] :
+			[ 22, inputY + 3, Math.max( 0, chatWidth - 26 ), 14 ],
 		start = Math.max( 0, Math.min( input.length, editState?.start ?? 0 ) ),
 		end = Math.max( start, Math.min( input.length, editState?.end ?? start ) );
 	// Port-only item links: a marker draws as its label (chat-link-hud.ts).

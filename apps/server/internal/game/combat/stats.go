@@ -42,15 +42,36 @@ type Stats struct {
 	// OneDamageHits is the defending monster's port-only rule: every hit
 	// lands for exactly 1 (OneDamageCap, monster.MonsterRef.OneDamageHits).
 	OneDamageHits bool
+	// Unique marks a defending unique monster (its instance rarity), and
+	// UniqueDamagePercent is the attacker's extra damage on one: the worn,
+	// awake Devil's Spirit's stone option (port-only, UniqueDamage).
+	Unique              bool
+	UniqueDamagePercent uint32
+	// Rarity is the attacking monster's rarity byte (population kind in
+	// the high nibble, base grade in the low): the damage lane scales a
+	// monster attacker's attack-power range by it. Only a monster
+	// instance's projection sets it; a player's snapshot keeps zero,
+	// which the scale reads as an ordinary monster anyway.
+	Rarity uint8
+	// Structure is the defending fortress structure: the hit-outcome
+	// routine's target-side group replaces the lane formula for hits on
+	// it (StructureHitDamage, monster.MonsterRef.Structure).
+	Structure bool
 	// Native B2..B5 final lane factors. Zero is the native no-modifier sentinel.
 	PhysicalOutgoing, MagicalOutgoing, PhysicalIncoming, MagicalIncoming float32
 	// Native AE..B1 received-damage factors by lane and attack kind (odar,
 	// dara), the defender's counterpart of 80..83. Zero means no modifier.
 	PhysicalBasicTaken, PhysicalSkillTaken, MagicalBasicTaken, MagicalSkillTaken float32
-	masteries                                                                    []domain.CharacterMastery       // private copied snapshot; never aliases live authority
-	MotionState                                                                  uint8                           // live authority snapshot; native state 8 is knocked down
-	AbnormalMask                                                                 uint32                          // character +0xD34, the published abnormal mask; the hit outcome's atca branch tests it
-	SkillParameters                                                              enterworld.SkillParameterValues // learned native dictionary; not displayed stats
+	// LevelClampAttackScale is the attacking monster's port-only attack
+	// factor (SRO_MOB_LEVEL_CLAMP, monster.MonsterRef.LevelClampAttackScale).
+	// Zero, every native monster and every player, leaves the range as is.
+	// A float32 here fills the padding before masteries: the struct keeps
+	// its size, and the tick's allocation budget with it.
+	LevelClampAttackScale float32
+	masteries             []domain.CharacterMastery       // private copied snapshot; never aliases live authority
+	MotionState           uint8                           // live authority snapshot; native state 8 is knocked down
+	AbnormalMask          uint32                          // character +0xD34, the published abnormal mask; the hit outcome's atca branch tests it
+	SkillParameters       enterworld.SkillParameterValues // learned native dictionary; not displayed stats
 	// StatusResistance is the learned status-resistance buckets real fills,
 	// indexed like abnormal.Source.Resist, as the server's resistance lookup is.
 	StatusResistance [17]abnormal.Resistance
@@ -64,6 +85,11 @@ type Stats struct {
 	graph    *paramkeeper.Graph
 	Level    uint8
 	MaxLevel uint8
+	// MaxHP is the snapshot's maximum hit points (keeper parameter 3
+	// for a player, the reference row's ceiling for a creature): the
+	// hit outcome's ratio arm measures its damage on it. A snapshot
+	// that carries no ceiling leaves it zero and the arm inert.
+	MaxHP int64
 
 	Strength  float64
 	Intellect float64
@@ -210,6 +236,9 @@ func playerStatsWithModifiers(
 		// per strike, which differs only for a command that outlives stealth.
 		StealthStrike: character.NativeBodyStatus == 6,
 	}
+	if character.AvatarInventory != nil && character.AvatarInventory.Spirit != nil {
+		out.UniqueDamagePercent = character.AvatarInventory.Spirit.UniqueDamagePercent
+	}
 	graph, writes, err := playerParameterGraph(level)
 	if err != nil {
 		return Stats{}, Loadout{}, err
@@ -348,6 +377,9 @@ func playerStatsWithModifiers(
 		return Stats{}, Loadout{}, err
 	}
 	writes = append(writes, avatarWrites...)
+	// The worn title's magic option rides as its own keeper source
+	// (titleoptions.go); untitled it writes nothing.
+	writes = append(writes, titleOptionWrites(character, catalogs.MagicOptions)...)
 	// Option 390's flat half rides the keeper like any other owner's
 	// writes, under each group's own source (setbonus.go).
 	for _, effect := range setEffects {
@@ -370,6 +402,9 @@ func playerStatsWithModifiers(
 	// Option 390's percent half lands in the same buckets the learned
 	// real projection filed, after both rank branches converge.
 	applySetStatusResistance(&out.StatusResistance, setEffects)
+	// The worn title's status resistances land in the same buckets
+	// (titleoptions.go).
+	applyTitleStatusResistance(&out.StatusResistance, character)
 	out.SkillParameters = power
 	writes = append(writes, passives...)
 	// Source identity belongs to an application, not a parameter number. A
@@ -397,6 +432,10 @@ func playerStatsWithModifiers(
 	out.graph = graph
 	if err = readParameterStats(graph, &out); err != nil {
 		return Stats{}, Loadout{}, err
+	}
+	// Keeper parameter 3 is the gauge ceiling the ratio arm measures on.
+	if hp, ok := out.Param(3); ok && hp > 0 {
+		out.MaxHP = int64(hp)
 	}
 	return out, loadout, nil
 }
@@ -514,6 +553,7 @@ func MonsterStats(ref monster.MonsterRef) (Stats, error) {
 	}
 	return Stats{
 		OneDamageHits:   ref.OneDamageHits,
+		Structure:       ref.Structure,
 		Level:           ref.Level,
 		MaxLevel:        ref.Level,
 		PhysicalDefense: ref.PhysicalDefense,
@@ -524,6 +564,8 @@ func MonsterStats(ref monster.MonsterRef) (Stats, error) {
 		BlockRate:       ref.BlockRate,
 		HitRate:         ref.HitRate,
 		CriticalRate:    ref.CriticalRate,
+		// Port-only, not native: zero unless SRO_MOB_LEVEL_CLAMP rewrote the row.
+		LevelClampAttackScale: ref.LevelClampAttackScale,
 	}, nil
 }
 

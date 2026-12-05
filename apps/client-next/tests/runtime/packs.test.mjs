@@ -13,7 +13,6 @@ tests/helpers/packs-fixture.mjs.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
 import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
@@ -23,18 +22,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { root } from "../../tools/project.mjs";
 import { defined } from "../helpers/defined.mjs";
-import { fixture, sha } from "../helpers/packs-fixture.mjs";
+import { disk, fixture, sha } from "../helpers/packs-fixture.mjs";
+import { readPublishedAssetJsonSync } from "../../../../scripts/lib/publishedAsset.mjs";
 async function load( file ) {
 	return import( sourceFileUrl( path.join( root, file ) ).href );
 }
 const { createPackIndex } = await load( "src/engine/runtime/assets/worker/packs/index/index.ts" );
 const { createPacks } = await load( "src/engine/runtime/assets/worker/packs/packs.ts" );
 test("published manifest is admitted without importing the old runtime", () => {
-	const manifest = JSON.parse(
-		fs.readFileSync( CLIENT_PUBLIC_ROOT + "/assets/packs/manifest.json", "utf8" )
-	);
+	const manifest = readPublishedAssetJsonSync( "/assets/packs/manifest.json" );
 	const index = createPackIndex().manifest( manifest );
-	assert.equal( index.assets.size, manifest.assets.length );
+	// Every served path: members and aliases (scripts/build/assetPackAliases.mjs).
+	assert.equal( index.assets.size, manifest.assets.length + (manifest.aliases?.length ?? 0) );
 	assert.equal( index.packs.size, manifest.groups.reduce( ( count, g ) => count + g.packs.length, 0 ) );
 });
 test("failed manifest admission is evicted; concurrent retries share fresh work", async () => {
@@ -215,56 +214,6 @@ test("URL encoded filenames resolve against literal published names", async () =
 	}
 });
 
-function disk( t ) {
-	const rows = new Map();
-	let denied = false, quota = false;
-	// A Cache takes a URL string or a Request (the store's inventory rebuild
-	// passes the Requests keys() returned).
-	const rowKey = request => request instanceof Request ? request.url : String( request );
-	const cache = {
-		async match( url ) {
-			return rows.get( rowKey( url ) )?.clone();
-		},
-		async keys() {
-			return [ ...rows.keys() ].map( url => new Request( url ) );
-		},
-		async delete( url ) {
-			return rows.delete( rowKey( url ) );
-		},
-		async put( url, response ) {
-			if ( denied ) throw Error( "denied" );
-			if ( quota ) {
-				quota = false;
-				throw new DOMException( "full", "QuotaExceededError" );
-			}
-			rows.set( rowKey( url ), new Response( await response.arrayBuffer(), { headers: response.headers } ) );
-		}
-	};
-	const old = Object.getOwnPropertyDescriptor( globalThis, "caches" );
-	Object.defineProperty( globalThis, "caches", {
-		configurable: true,
-		value: {
-			async open() {
-				if ( denied ) throw Error( "denied" );
-				return cache;
-			}
-		}
-	} );
-	t.after( () => {
-		if ( old ) Object.defineProperty( globalThis, "caches", old );
-		else delete globalThis.caches;
-	} );
-	return {
-		rows,
-		cache,
-		deny: () => {
-			denied = true;
-		},
-		quota: () => {
-			quota = true;
-		}
-	};
-}
 test("persistent cache survives owner replacement, validates current manifest and repairs corrupt payloads", async t => {
 	const d = disk( t ), f = fixture(), requests = [];
 	let current = f;
@@ -758,6 +707,8 @@ test("a verified range member is hashed once per admission including a warm pers
 	);
 	await packs.read( new URL( "http://localhost/assets/a.bin" ), 100, new AbortController().signal );
 	await packs.flush();
+	// A lone window admits only the member it demanded: its block's other
+	// member is stored only for another window queued on the block.
 	assert.equal( packs.stats().hashCalls, 1 );
 	assert.equal( packs.stats().hashBytes, 3 );
 	await packs.read( new URL( "http://localhost/assets/a.bin" ), 100, new AbortController().signal );
@@ -938,7 +889,12 @@ function variantFixture() {
 test("a device served a texture variant reads the variant's bytes, and the original otherwise", async () => {
 	const signal = new AbortController().signal, url = new URL( "http://localhost/assets/world/t.texture" );
 	for (
-		const [decision, want] of [ [ "etc2", [ 7, 8, 9 ] ], [ null, [ 1, 2, 3 ] ], [ "astc", [ 1, 2, 3 ] ] ]
+		const [decision, want] of [
+			[ "etc2", [ 7, 8, 9 ] ],
+			[ null, [ 1, 2, 3 ] ],
+			[ "astc", [ 1, 2, 3 ] ],
+			[ "bc7", [ 1, 2, 3 ] ]
+		]
 	) {
 		const packs = variantFixture();
 		packs.textureVariant( Promise.resolve( decision ) );
@@ -965,4 +921,51 @@ test("native texture reads wait for the variant decision", async () => {
 	decide( "etc2" );
 	assert.deepEqual( [ ...await texture ], [ 7, 8, 9 ] );
 	packs.dispose();
+});
+
+/*
+================
+an alias serves its member's verified bytes
+
+#5038: a group stores each content once; another path of the same bytes
+is an alias row naming the member (scripts/build/assetPackAliases.mjs).
+The reader serves the alias from the member's range under the member's
+digest, and admits no alias that names a missing member, another alias,
+or a path already served.
+================
+*/
+test("an alias serves its member's verified bytes, and a bad alias is refused", async () => {
+	const f = fixture();
+	const manifest = {
+		...f.manifest,
+		version: 3,
+		aliases: [ { path: "/assets/c.bin", of: "/assets/a.bin", group: "test" } ]
+	};
+	const index = createPackIndex().manifest( manifest );
+	assert.equal( index.assets.get( "/assets/c.bin" ).sha256, index.assets.get( "/assets/a.bin" ).sha256 );
+	assert.equal( index.packs.get( f.pack.path ).entries.length, 2, "an alias is no pack entry" );
+
+	const packs = createPacks( async url =>
+		url.endsWith( "manifest.json" ) ?
+			new TextEncoder().encode( JSON.stringify( manifest ) ) :
+			f.bytes
+	);
+	const bytes = await packs.read( new URL( "http://localhost/assets/c.bin" ), 100, new AbortController().signal );
+	assert.deepEqual( [ ...bytes ], [ 1, 2, 3 ] );
+	packs.dispose();
+
+	const refused = aliases => () => createPackIndex().manifest( { ...manifest, aliases } );
+	assert.throws(
+		refused( [ { path: "/assets/c.bin", of: "/assets/missing.bin" } ] ),
+		/Invalid or duplicate asset alias/
+	);
+	assert.throws(
+		refused( [ { path: "/assets/a.bin", of: "/assets/b.json.gz" } ] ),
+		/Invalid or duplicate asset alias/
+	);
+	assert.throws(
+		refused( [ { path: "/assets/c.bin", of: "/assets/a.bin" }, { path: "/assets/d.bin", of: "/assets/c.bin" } ] ),
+		/Invalid or duplicate asset alias/
+	);
+	assert.throws( () => createPackIndex().manifest( { ...manifest, version: 4 } ), /Unsupported pack manifest/ );
 });

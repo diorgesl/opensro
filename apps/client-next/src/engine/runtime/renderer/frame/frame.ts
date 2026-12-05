@@ -15,9 +15,14 @@ import type {
 	ImageDraw,
 	GeometryDraw,
 	UiDraw,
-	FlareDraw
+	FlareDraw,
+	PersistentWorld
 } from "@/engine/runtime/renderer/internal/gpu-contract";
+// Draws a static block bundle records (recordPersistent).
+const PERSISTENT_RUN = 64;
+
 import { BLOOM_BLEND_BYTE } from "@/engine/foundation/rendering/blend-state";
+import { issueIndexedDraw } from "@/engine/foundation/rendering/indexed-draw";
 /*
 ================
 drawList
@@ -32,7 +37,7 @@ function drawList( pass: GPURenderPassEncoder, draws: readonly GeometryDraw[] ) 
 		pass.setBindGroup( 0, draw.binding );
 		pass.setVertexBuffer( 0, draw.vertices );
 		pass.setIndexBuffer( draw.indices, "uint32" );
-		pass.drawIndexed( draw.indexCount, draw.instanceCount, draw.firstIndex ?? 0, draw.baseVertex ?? 0 );
+		issueIndexedDraw( pass, draw );
 	}
 }
 /*
@@ -62,6 +67,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			draws: readonly GeometryDraw[];
 			counts: readonly number[];
 			bindings: readonly GPUBindGroup[];
+			indirects: readonly (GPUBuffer | null)[];
 			bundle: GPURenderBundle;
 		}
 	>();
@@ -74,11 +80,17 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 	bundleCurrent
 
 	True when cached still records live[start..end): the same draws, with
-	the same counts and bindings.
+	the same counts, bindings and indirect arguments buffers (a culled
+	draw's counts live in its buffer, which may be regrown).
 	================
 	*/
 	function bundleCurrent(
-		cached: { draws: readonly GeometryDraw[]; counts: readonly number[]; bindings: readonly GPUBindGroup[]; },
+		cached: {
+			draws: readonly GeometryDraw[];
+			counts: readonly number[];
+			bindings: readonly GPUBindGroup[];
+			indirects: readonly (GPUBuffer | null)[];
+		},
 		start: number,
 		end: number
 	): boolean {
@@ -87,10 +99,75 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			const draw = live[start + i]!;
 			if (
 				draw !== cached.draws[i] || draw.binding !== cached.bindings[i] ||
+				draw.indirect !== cached.indirects[i] ||
 				draw.indexCount !== cached.counts[i * 2] || draw.instanceCount !== cached.counts[i * 2 + 1]
 			) return false;
 		}
 		return true;
+	}
+	/*
+	================
+	encodeRun
+
+	One bundle drawing run in order, each state set only when it changes.
+	================
+	*/
+	function encodeRun( run: readonly GeometryDraw[] ): GPURenderBundle {
+		const encoder = commands.createBundleEncoder( true, true );
+		let pipeline: GPURenderPipeline | undefined, binding: GPUBindGroup | undefined;
+		let vertices: GPUBuffer | undefined, indices: GPUBuffer | undefined;
+		for ( const draw of run ) {
+			if ( pipeline !== draw.pipeline ) {
+				encoder.setPipeline( draw.pipeline );
+				pipeline = draw.pipeline;
+			}
+			if ( binding !== draw.binding ) {
+				encoder.setBindGroup( 0, draw.binding );
+				binding = draw.binding;
+			}
+			if ( vertices !== draw.vertices ) {
+				encoder.setVertexBuffer( 0, draw.vertices );
+				vertices = draw.vertices;
+			}
+			if ( indices !== draw.indices ) {
+				encoder.setIndexBuffer( draw.indices, "uint32" );
+				indices = draw.indices;
+			}
+			issueIndexedDraw( encoder, draw );
+		}
+		return encoder.finish();
+	}
+	// Bundles recorded so far: the walked lists' runs and the static runs.
+	let geometryRecords = 0, persistentRecords = 0;
+	// Each static run's bundles (PersistentWorld), kept while the runs'
+	// revision and the watched draws' state revision hold.
+	const persistentBundles = new WeakMap<
+		readonly GeometryDraw[],
+		{ revision: number; drawRevision: number; bundles: GPURenderBundle[]; }
+	>();
+	/*
+	================
+	recordPersistent
+
+	Appends one static run's bundles, re-recorded only when the runs or a
+	watched draw's binding, pipeline or arguments buffer changed: the owning
+	cull chooses the counts (the GPU arguments buffer, or a CPU verdict
+	announced through DeviceDraw.countsSelected), so no per-draw comparison
+	is needed.
+	================
+	*/
+	function recordPersistent( bundles: GPURenderBundle[], block: readonly GeometryDraw[], world: PersistentWorld ) {
+		let cached = persistentBundles.get( block );
+		if ( !cached || cached.revision !== world.revision || cached.drawRevision !== world.drawRevision ) {
+			const recorded: GPURenderBundle[] = [];
+			for ( let start = 0; start < block.length; start += PERSISTENT_RUN ) {
+				recorded.push( encodeRun( block.slice( start, start + PERSISTENT_RUN ) ) );
+				persistentRecords++;
+			}
+			cached = { revision: world.revision, drawRevision: world.drawRevision, bundles: recorded };
+			persistentBundles.set( block, cached );
+		}
+		for ( const bundle of cached.bundles ) bundles.push( bundle );
 	}
 	/*
 	================
@@ -120,36 +197,15 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			let cached = geometryBundles.get( head );
 			if ( !cached || !bundleCurrent( cached, start, end ) ) {
 				const run = live.slice( start, end ), counts: number[] = [];
-				const encoder = commands.createBundleEncoder( true, true );
-				let pipeline: GPURenderPipeline | undefined, binding: GPUBindGroup | undefined;
-				let vertices: GPUBuffer | undefined, indices: GPUBuffer | undefined;
-				for ( const draw of run ) {
-					counts.push( draw.indexCount, draw.instanceCount );
-					if ( pipeline !== draw.pipeline ) {
-						encoder.setPipeline( draw.pipeline );
-						pipeline = draw.pipeline;
-					}
-					if ( binding !== draw.binding ) {
-						encoder.setBindGroup( 0, draw.binding );
-						binding = draw.binding;
-					}
-					if ( vertices !== draw.vertices ) {
-						encoder.setVertexBuffer( 0, draw.vertices );
-						vertices = draw.vertices;
-					}
-					if ( indices !== draw.indices ) {
-						encoder.setIndexBuffer( draw.indices, "uint32" );
-						indices = draw.indices;
-					}
-					encoder.drawIndexed(
-						draw.indexCount,
-						draw.instanceCount,
-						draw.firstIndex ?? 0,
-						draw.baseVertex ?? 0,
-						0
-					);
-				}
-				cached = { draws: run, counts, bindings: run.map( draw => draw.binding ), bundle: encoder.finish() };
+				for ( const draw of run ) counts.push( draw.indexCount, draw.instanceCount );
+				cached = {
+					draws: run,
+					counts,
+					bindings: run.map( draw => draw.binding ),
+					indirects: run.map( draw => draw.indirect ),
+					bundle: encodeRun( run )
+				};
+				geometryRecords++;
 				geometryBundles.set( head, cached );
 			}
 			bundles.push( cached.bundle );
@@ -158,6 +214,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 		}
 	}
 	return {
+		stats: () => ({ geometryRecords, persistentRecords }),
 		/*
 		================
 		draw
@@ -181,11 +238,18 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			bloom,
 			reflection,
 			experimental,
-			presentation
+			presentation,
+			persistent
 		) {
 			const sceneScale = experimental?.sceneScale;
 			const msaa = experimental?.msaa;
-			const sceneView = bloom?.view ?? experimental?.hdr?.view ?? sceneScale?.view ?? view;
+			// The brightness stage (#3908) is the outermost scene target:
+			// inner stages resolve into it, and while it is on the labels,
+			// the UI and everything else presented composes into it too -
+			// its gamma pass writes the presented frame last.
+			const brightness = experimental?.brightness;
+			const sceneView = bloom?.view ?? experimental?.hdr?.view ?? sceneScale?.view ?? brightness?.view ?? view;
+			const composedView = brightness ? brightness.view : view;
 			const uiDepth = sceneScale?.frameDepth ?? depth;
 			// The HDR stage resolves the world before UI. Its float target can
 			// then be reused for an independently composited character preview.
@@ -195,13 +259,14 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			// UI, read the resolved target single-sampled.
 			//
 			// resolvedScene: the stages whose scene must be resolved (tone
-			// mapped, upscaled or multisample-resolved) before the world labels
+			// mapped, upscaled, brightness-resolved or multisample-resolved)
+			// before the world labels
 			// draw, so the labels move to the full-resolution label pass.
 			// separateScene: every stage that renders the scene away from the
 			// frame target (those, plus the bloom capture), so the labels, the
 			// background and the UI wait for a later pass instead of the main
 			// pass or the deferred tail.
-			const resolvedScene = hdrScene || !!sceneScale || !!msaa;
+			const resolvedScene = hdrScene || !!sceneScale || !!msaa || !!brightness;
 			const separateScene = !!bloom || resolvedScene;
 			if ( ui !== recordedUi ) {
 				/*
@@ -250,7 +315,18 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			// A new set, not a cleared one: both anchor sets live for many
 			// frames, and a long-lived set's next table is old-generation garbage.
 			nextAnchors = new Set();
-			recordGeometry( bundles, world, geometry );
+			if ( persistent ) {
+				// Each static run between the walked draws ordered around it.
+				let next = 0, first = geometry;
+				for ( let k = 0; k < persistent.blocks.length; k++ ) {
+					const at = persistent.at[k]!;
+					recordGeometry( bundles, world.slice( next, at ), first );
+					first = undefined;
+					recordPersistent( bundles, persistent.blocks[k]!, persistent );
+					next = at;
+				}
+				recordGeometry( bundles, world.slice( next ), first );
+			} else recordGeometry( bundles, world, geometry );
 			const previousAnchors = anchors;
 			anchors = nextAnchors;
 			nextAnchors = previousAnchors;
@@ -448,12 +524,16 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 				// of every post chain; while off the owner is absent and
 				// the depth above was discarded as natively.
 				if ( experimental?.ao && depth ) experimental.ao.encode( encoder, depth );
-				bloom?.encode( encoder, view );
+				// The inner stages resolve into the brightness intermediate
+				// while it is on; what is presented after them composes into
+				// it as well, and the gamma pass writes the frame last.
+				const sceneTarget = brightness && sceneView !== brightness.view ? brightness.view : view;
+				bloom?.encode( encoder, sceneTarget );
 				if ( bloom ) blendFactor = bloomBlendFactor;
 				// Without bloom the HDR stage owns its tone-map pass; with it,
 				// the chain's copy-back step already tonemapped into the frame.
-				if ( !bloom && experimental?.hdr ) experimental.hdr.encode( encoder, view );
-				else if ( !bloom && sceneScale ) sceneScale.resolve( encoder, view );
+				if ( !bloom && experimental?.hdr ) experimental.hdr.encode( encoder, sceneTarget );
+				else if ( !bloom && sceneScale ) sceneScale.resolve( encoder, sceneTarget );
 				if ( flares ) {
 					const compute = encoder.beginComputePass( {
 						timestampWrites: timing?.pass( "flare-visibility" ),
@@ -466,7 +546,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 					const overlay = encoder.beginRenderPass( {
 						timestampWrites: timing?.pass( "flare-chain" ),
 						label: "flare-chain",
-						colorAttachments: [ { view, loadOp: "load", storeOp: "store" } ]
+						colorAttachments: [ { view: composedView, loadOp: "load", storeOp: "store" } ]
 					} );
 					overlay.setBlendConstant( blendFactor );
 					if ( flareBundle ) overlay.executeBundles( [ flareBundle ] );
@@ -497,7 +577,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 								}
 							} :
 							{}),
-						colorAttachments: [ { view, loadOp: "load", storeOp: "store" } ]
+						colorAttachments: [ { view: composedView, loadOp: "load", storeOp: "store" } ]
 					} );
 					if ( hudDrawsLabels ) hud.executeBundles( [ worldUiBundle! ] );
 					if ( backgroundBundle ) hud.executeBundles( [ backgroundBundle ] );
@@ -509,11 +589,11 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 						// Port-only, not native: preserve background -> preview ->
 						// foreground without sending authored UI through the curve.
 						previewPass( encoder, experimental.hdr.view );
-						experimental.hdr.encodePreview( encoder, view );
+						experimental.hdr.encodePreview( encoder, composedView );
 						if ( uiBundle ) {
 							const foreground = encoder.beginRenderPass( {
 								label: "hdr-preview-ui",
-								colorAttachments: [ { view, loadOp: "load", storeOp: "store" } ],
+								colorAttachments: [ { view: composedView, loadOp: "load", storeOp: "store" } ],
 								...(uiDepth ?
 									{
 										depthStencilAttachment: {
@@ -528,8 +608,14 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 							foreground.executeBundles( [ uiBundle ] );
 							foreground.end();
 						}
-					} else previewPass( encoder, view );
+					} else previewPass( encoder, composedView );
 				}
+				// The gamma ramp covers the whole presented image (the native
+				// SetDeviceGammaRamp is a display ramp): with a step chosen,
+				// the brightness pass is the frame's final colour pass, after
+				// the labels, the UI and the preview composed into its
+				// intermediate. At Normal there is no stage and no pass.
+				if ( brightness ) brightness.encode( encoder, view );
 				// Preserve every pass and depth operation above. Only append the
 				// final presentation here instead of submitting it separately.
 				presentation?.encodePresent( encoder );

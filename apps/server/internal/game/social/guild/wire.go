@@ -5,7 +5,9 @@
 // (0x766E -> 0xB66E + 0x3B29 subOp 1 dissolve), name grant (0x72BC ->
 // 0xB2BC + 0x3B29 subOp 6 &0x20), fortress-position grant (0x765F ->
 // 0xB65F + 0x3B29 subOp 6 &0x40) and GP donate (0x740F -> 0xB40F +
-// 0x3B29 subOp 5 &0x08 + subOp 6 &0x08) - plus the INVITE HANDSHAKE
+// 0x3B29 subOp 5 &0x08 + subOp 6 &0x08) - plus the v1.696 About Guild
+// edit (port-only 0x7FD8 -> 0x3FD8 + 0x3FD9 update) and GP history
+// read (0x7501 -> 0xB501) of #3917, and the INVITE HANDSHAKE
 // (0x73AD -> 0x3393 type-5 prompt -> consent -> 0x32C4/0x3B29 subOp-2
 // commit, invite.go) over the authority store's guild door.
 //
@@ -44,7 +46,9 @@
 // Deliberately-absent frontiers:
 //   - the 0x3B29 subOp-0x16 BATCH member delta (the multi-jid twin of
 //     subOp 6, client arm pinned in CPSMission_OnGuildUpdate0x3B29)
-//     has NO emit site here:
+//     is emitted only for permissions and for a fortress's war-end
+//     role reset (EncodeMemberFortressRoleReset3B29); otherwise it has
+//     NO emit site here:
 //     the v1.188 batch emitters (0x38F5 -
 //     permission batches; and a grade+perm+role batch) fire
 //     from doors that mutate masked fields on SEVERAL members at once,
@@ -88,6 +92,7 @@ import (
 	"errors"
 	"unicode/utf8"
 
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/item/wire"
 )
 
@@ -150,6 +155,17 @@ const (
 	// OpGuildNoticeEditRequest: {u16-len ANSI subject}{u16-len ANSI
 	// contents}.
 	OpGuildNoticeEditRequest uint16 = 0x777A
+	// OpGuildGpHistoryRequest: {u32 guild-manager gid}. The v1.696
+	// client's GP history read (#3917): the reference server takes the
+	// same 0x7501 at a guild NPC and answers 0xB501 below. The opcode
+	// pair is the later client's own, not a port invention.
+	OpGuildGpHistoryRequest uint16 = 0x7501
+	// OpGuildIntroduceEditRequest: {u16-len ANSI about text}. Port-only
+	// (the 0x7Fxx client->server band): the v1.696 About Guild edit has
+	// no opcode in the held references - the reference server predates
+	// the feature - so the port carries it on its own number and a
+	// client that predates it never sends it.
+	OpGuildIntroduceEditRequest uint16 = 0x7FD8
 )
 
 // OpGuildInfo is the S->C 0x32C4 guild-info frame (client fold
@@ -184,6 +200,20 @@ const (
 	// evidenced empty-field refusals (errors.go). Emitted to the acting
 	// editor.
 	OpGuildNoticeEditAck uint16 = 0xB77A
+	// OpGuildGpHistoryAck is the 0xB501 GP history answer (#3917):
+	// {u8 1}{u8 count}{count x [u32 unix time][u16-len ANSI spender]
+	// [u32 GP][u8 category]}, newest first - the reference server's own
+	// entry layout - or {u8 2}{u8 code} on refusal.
+	OpGuildGpHistoryAck uint16 = 0xB501
+	// OpGuildIntroduceEditAck is the port-only About edit answer:
+	// {u8 1}, or {u8 2}{u8 code} on the evidenced refusal codes.
+	OpGuildIntroduceEditAck uint16 = 0x3FD8
+	// OpGuildIntroduceUpdate is the port-only About text frame
+	// {u16-len ANSI about text}: fanned to every online member on a
+	// committed edit and seeded at entry, so a member's About page and
+	// fortress tooltip read the standing text. A client that predates
+	// it drops the unknown frame (the 0x3FD4 precedent).
+	OpGuildIntroduceUpdate uint16 = 0x3FD9
 	// OpGuildLeaveAck is the 0xB56E leave answer: {u8 1} with no
 	// payload beyond the result byte, emitted to the leaving actor ONLY
 	// on success (the client's 0xB56E handler, mission registry
@@ -191,10 +221,11 @@ const (
 	// CIFNPCTalk_RefreshActionMenu -
 	// the STATE reset rides the subOp-3 kind-1 push, not this frame).
 	// The handler also parses {u8 2}{u8 code} into the category-0x10
-	// error sink, but NO leave trigger->code pair is pinned for Legend
-	// (0x36 leader-refuse and 0x1E no-guild are classic-v1.188
-	// PROBABLE only), so result=2 is NEVER emitted here - every leave
-	// refusal stays silent (errors.go posture).
+	// error sink; the lane emits it for exactly the two refusal pairs
+	// the reference server words (the release vote's 0x38 and the
+	// warehouse holder's 0x48). The 0x36 leader-refuse and 0x1E
+	// no-guild codes have no pinned leave trigger pair, so those
+	// refusals stay silent (errors.go posture).
 	OpGuildLeaveAck uint16 = 0xB56E
 	// OpGuildKickAck is 0x74B1's answer
 	// (CPSMission_OnGuildKickResponse0xB4B1): only [2][code] is read.
@@ -206,9 +237,9 @@ const (
 	// CIFNPCTalk_RefreshActionMenu interaction refresh - the
 	// guild-state wipe rides the subOp-1 push, not this frame). The
 	// handler also parses {u8 2}{u8 code} into the category-0x10
-	// sink, but NO break
-	// trigger->code pair is pinned for Legend, so result=2 is NEVER
-	// emitted - every break refusal stays silent (the leave posture).
+	// sink; the lane emits it for the two refusal pairs the reference
+	// server words (a running guild war's 0x46 and the warehouse
+	// holder's 0x48) and stays silent on every other refusal.
 	OpGuildBreakAck uint16 = 0xB66E
 	// OpGuildNameGrantAck is the 0xB2BC name-grant answer to the
 	// GRANTING ACTOR - a SECOND-HOST frame (CNetProcessSecond
@@ -229,7 +260,8 @@ const (
 	// {u32 jid}{u8 role} - two dwords into one local, member by jid,
 	// role byte to member+0x5c + the UIIT_STT_FORT_GUILD_* title
 	// switch into member+0x60 (role 0 clears). result 2 {u8 2}
-	// {u8 code} - never emitted (same rationale).
+	// {u8 code} is a category-0x10 notice: the position-grant refusals
+	// 0x58-0x5D (errors.go).
 	OpGuildPositionGrantAck uint16 = 0xB65F
 	// OpGuildGpDonateAck is the 0xB40F GP-donate answer to the DONATING
 	// ACTOR - a second-host frame (CNetProcessSecond registrar
@@ -584,6 +616,78 @@ func EncodeNoticeUpdate3B29(subject, contents string) []byte {
 	return writer.Payload()
 }
 
+// IntroduceEditRequest is one decoded 0x7FD8 body.
+type IntroduceEditRequest struct {
+	Text string
+}
+
+// DecodeIntroduceEditRequest strict-decodes the port-only About edit
+// body: {u16-len ANSI about text}, nothing else.
+func DecodeIntroduceEditRequest(payload []byte) (IntroduceEditRequest, error) {
+	reader := wire.NewReader(payload)
+	text, err := readSizedString(reader)
+	if err != nil {
+		return IntroduceEditRequest{}, err
+	}
+	if err := reader.Done(); err != nil {
+		return IntroduceEditRequest{}, err
+	}
+	return IntroduceEditRequest{Text: text}, nil
+}
+
+// EncodeIntroduceEditAck composes the port-only edit answer: the
+// result byte 1 and nothing else; the text itself rides
+// EncodeIntroduceUpdate, as the notice ack rides its push.
+func EncodeIntroduceEditAck() []byte {
+	return []byte{1}
+}
+
+// EncodeIntroduceUpdate composes the port-only About text frame:
+// {u16-len ANSI about text}. Sent to every online member of the
+// guild including the acting editor, and seeded at entry.
+func EncodeIntroduceUpdate(text string) []byte {
+	writer := wire.NewWriter(2 + len(text))
+	writeGuildString(writer, text)
+	return writer.Payload()
+}
+
+// GpHistoryRequest is one decoded 0x7501 body: the guild manager the
+// member is standing at, as the reference server reads it.
+type GpHistoryRequest struct {
+	SelectedTargetGid uint32
+}
+
+// DecodeGpHistoryRequest strict-decodes the 0x7501 body {u32 gid}.
+func DecodeGpHistoryRequest(payload []byte) (GpHistoryRequest, error) {
+	reader := wire.NewReader(payload)
+	gid, err := reader.U32()
+	if err != nil {
+		return GpHistoryRequest{}, err
+	}
+	if err := reader.Done(); err != nil {
+		return GpHistoryRequest{}, err
+	}
+	return GpHistoryRequest{SelectedTargetGid: gid}, nil
+}
+
+// EncodeGpHistoryAck composes the 0xB501 history answer in the
+// reference server's own layout: {u8 1}{u8 count} then per spend,
+// newest first, {u32 unix time}{u16-len ANSI spender}{u32 GP}
+// {u8 category}. The recorded history is capped at GuildGPHistoryRows,
+// so the count always fits its byte.
+func EncodeGpHistoryAck(entries []domain.GuildGPHistoryEntry) []byte {
+	writer := wire.NewWriter(2)
+	writer.U8(1)
+	writer.U8(uint8(len(entries)))
+	for _, entry := range entries {
+		writer.U32(uint32(entry.AtMs / 1000))
+		writeGuildString(writer, entry.Name)
+		writer.U32(entry.Amount)
+		writer.U8(uint8(entry.Category))
+	}
+	return writer.Payload()
+}
+
 // EncodeMemberKick3B29 composes the 0x3B29 subOp-3 membership removal:
 // {u8 3}{u32 jid}{u8 2}. ONE frame serves every recipient - the client
 // branches its me-vs-not-me handling by looking the jid up in its own
@@ -776,4 +880,23 @@ func EncodeMemberFortressRole3B29(jid uint32, role uint8) []byte {
 	writer.U8(0x40)
 	writer.U8(role)
 	return writer.Payload()
+}
+
+/*
+================
+EncodeMemberFortressRoleReset3B29
+
+The 0x3B29 subOp-0x16 batch of the role leg with every listed member at
+no role: {u8 0x16}{u8 count}{u8 0x40} then count x {u32 jid}{u8 0}. The
+v1.188 server's guild siege-authority reset sends this one frame to the
+guild for all the members it took a staff position from.
+================
+*/
+func EncodeMemberFortressRoleReset3B29(jids []uint32) []byte {
+	w := wire.NewWriter(3 + 5*len(jids))
+	w.U8(guildUpdateMemberBatch).U8(uint8(len(jids))).U8(memberDeltaFortressRole)
+	for _, jid := range jids {
+		w.U32(jid).U8(FortressRoleNone)
+	}
+	return w.Payload()
 }

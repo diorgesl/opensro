@@ -47,26 +47,25 @@ before they can be translated into that version's execution vocabulary.
 // loader host can fill g_effectRecordMap and the REAL 917240 find resolves
 // shipped skills without the registerSkillRecord test stub.
 
-import fs from "node:fs";
-import path from "node:path";
 import { animationSetKeyForName } from "./native/animationSetNames.ts";
-import { SKILL_EFFECT_ANIMATION_ID_BY_NAME } from "./native/skillEffectAnimationRegistry.ts";
+import {
+	LATER_SKILL_EFFECT_ANIMATION_ID_BY_NAME,
+	SKILL_EFFECT_ANIMATION_ID_BY_NAME
+} from "./native/skillEffectAnimationRegistry.ts";
 import {
 	SKILL_EFFECT_ACTION_TYPE_ID_BY_NAME,
 	SKILL_EFFECT_MOVE_TYPE_ID_BY_NAME,
 	SKILL_EFFECT_PHASE_ID_BY_NAME
 } from "./native/skillEffectStage.ts";
 import { SkillEffectSet_ParseRow } from "./native/skillEffectSetParseRow.ts";
-import {
-	listTextDataShardNamesSync,
-	readTextDataLinesSync,
-	splitTextDataRow as tabCols
-} from "../shared/textDataIo.mjs";
+import { buildGameTree, TEXTDATA_FOLDER } from "../../lib/gameTree.mjs";
+import { listGameTextDataShards, readGameTextDataLines, splitTextDataRow as tabCols } from "../shared/textDataIo.mjs";
 import {
 	isQinShiTombSkillEffectName,
 	loadQinShiTombSkillRows,
 	qinshiTombCombatEnabled
 } from "../shared/qinshiTomb.mjs";
+import { cap110ExpansionEnabled } from "../shared/levelCap.mjs";
 
 const SKILLDATA_COL_ID = 1;
 const SKILLDATA_COL_LEVEL_NAME = 3;
@@ -76,6 +75,18 @@ const SKILLDATA_COL_ANIMSET_BASE = 5;
 // motion-metadata remap GlobalEffectManager_FindSkillMotionMetadata
 // (917240) follows.
 const SKILLDATA_COL_ORIGINAL = 6;
+// Port-only, not native: the Blue Berserk effect rows the later client marks Service == 0 and the
+// port draws: the second Hwan body, and the two quest traps (the Niya General spirit trap and the
+// level 100 trial's Annihilation Trap), whose ground model the player must see. They are the
+// cap-110 expansion's records and stand only while it runs (cap110ExpansionEnabled): the second
+// Hwan body names system_hwan2_*.efp, which the v1.150 Particles.pk2 does not ship, so admitting
+// it on a native shard failed every build without the VSRO particles (#4466).
+export const HWAN_EFFECTS_WITHOUT_SERVICE = new Set( [
+	"SYSTEM_CH_HWAN2MODE",
+	"SKILL_QNO_CH_HWAN_1_4_04_01",
+	"SKILL_QNO_CH_WHAN_2_1_01_01",
+	"SKILL_QNO_EU_WHAN_2_1_01_01"
+] );
 
 /**
  * Native data_ccdca8: the built-in effect-name/id pairs registered into the
@@ -156,8 +167,18 @@ readSkillEffectSourceText
  * production output remains derived from the retail textdata authority.
 ================
 */
-export function readSkillEffectSourceText( skillEffectPath ) {
-	const bytes = fs.readFileSync( skillEffectPath );
+export function readSkillEffectSourceText( gamePath ) {
+	return decodeSkillEffectSource( buildGameTree().read( gamePath ) );
+}
+
+/*
+================
+decodeSkillEffectSource
+
+The detection above, on bytes already read from the game tree.
+================
+*/
+function decodeSkillEffectSource( bytes ) {
 	const utf16Bom = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
 	const looksUtf16Le = bytes.length >= 4 &&
 		bytes[1] === 0 &&
@@ -207,7 +228,9 @@ must describe those admitted tokens, including repeated animation entries.
 */
 function animationNames( value ) {
 	if ( !value || value === "none" ) return [];
-	return value.split( "," ).filter( name => name && SKILL_EFFECT_ANIMATION_ID_BY_NAME.has( name ) );
+	return value.split( "," ).filter( name =>
+		name && (SKILL_EFFECT_ANIMATION_ID_BY_NAME.has( name ) || LATER_SKILL_EFFECT_ANIMATION_ID_BY_NAME.has( name ))
+	);
 }
 
 /*
@@ -251,8 +274,8 @@ parseSkillAniSet
  * its enabled rows through the same SkillAnimationSet_ParseRow function.
 ================
 */
-export function parseSkillAniSet( skillEffectPath ) {
-	const text = readSkillEffectSourceText( skillEffectPath );
+export function parseSkillAniSet( gamePath ) {
+	const text = readSkillEffectSourceText( gamePath );
 	const lines = text.split( /\r?\n/ );
 	const lights = parseSkillLights( lines );
 	const out = new Map();
@@ -273,7 +296,13 @@ export function parseSkillAniSet( skillEffectPath ) {
 			// Port-only, not native: retail v1.150 ships the Qin-Shi Emperor Tomb
 			// skillaniset2 rows with Service == 0 while their skilleffectset rows
 			// are already present. Admit them only when SRO_QINSHI_TOMB is on.
-			if ( !qinshiTombCombatEnabled() || !isQinShiTombSkillEffectName( baseName ) ) {
+			// Port-only, not native: the 2nd Hwan body record (hit_4_hwan2mode.efp) also has
+			// Service == 0. Only a Blue Berserk owner (level frame 0x3FCB, cap-110 server)
+			// selects it, so it stands only on a shard running the expansion.
+			if (
+				!(HWAN_EFFECTS_WITHOUT_SERVICE.has( baseName ) && cap110ExpansionEnabled()) &&
+				(!qinshiTombCombatEnabled() || !isQinShiTombSkillEffectName( baseName ))
+			) {
 				continue;
 			}
 		}
@@ -332,6 +361,21 @@ export function parseSkillAniSet( skillEffectPath ) {
 
 /*
 ================
+resolveSoundPublicPath
+
+Only publish sound handles backed by a native resource in the game tree.
+================
+*/
+function resolveSoundPublicPath( primitiveSoundFolder, soundPath ) {
+	if ( !soundPath ) return null;
+	const normalized = soundPath.replaceAll( "\\", "/" ).toLowerCase();
+	return buildGameTree().exists( `${primitiveSoundFolder}/${normalized}` ) ?
+		`/assets/audio/sfx/prim/snd/${normalized}` :
+		null;
+}
+
+/*
+================
 parseSkillEffectSet
 
  * Parse the native `skilleffectset` section through the folded CSkillEffectManager_ParseSkillEffectRecord
@@ -339,8 +383,8 @@ parseSkillEffectSet
  * SkillEffectID are ordered stages, not a last-write-wins table.
 ================
 */
-export function parseSkillEffectSet( skillEffectPath, primitiveSoundRoot = null ) {
-	const text = readSkillEffectSourceText( skillEffectPath );
+export function parseSkillEffectSet( gamePath, primitiveSoundFolder = null ) {
+	const text = readSkillEffectSourceText( gamePath );
 	const out = new Map();
 	let inSection = false;
 	for ( const line of text.split( /\r?\n/ ) ) {
@@ -355,23 +399,9 @@ export function parseSkillEffectSet( skillEffectPath, primitiveSoundRoot = null 
 		if ( columns.length < 28 || !columns[1] ) continue;
 		const record = SkillEffectSet_ParseRow( columns );
 		if ( !record.skillEffectId ) continue;
-		if ( primitiveSoundRoot ) {
-			/*
-		================
-		resolveSoundPublicPath
-
-		Only publish sound handles backed by an extracted native resource.
-		================
-		*/
-			const resolveSoundPublicPath = ( soundPath ) => {
-				if ( !soundPath ) return null;
-				const normalized = soundPath.replaceAll( "\\", "/" ).toLowerCase();
-				return fs.existsSync( path.join( primitiveSoundRoot, ...normalized.split( "/" ) ) ) ?
-					`/assets/audio/sfx/prim/snd/${normalized}` :
-					null;
-			};
-			record.soundBeginPublicPath = resolveSoundPublicPath( record.soundBegin );
-			record.soundEndPublicPath = resolveSoundPublicPath( record.soundEnd );
+		if ( primitiveSoundFolder ) {
+			record.soundBeginPublicPath = resolveSoundPublicPath( primitiveSoundFolder, record.soundBegin );
+			record.soundEndPublicPath = resolveSoundPublicPath( primitiveSoundFolder, record.soundEnd );
 		}
 		const rows = out.get( record.skillEffectId ) ?? [];
 		rows.push( record );
@@ -540,8 +570,8 @@ loadSkillDataRows
 Retain both authored names: player ranks and monster skills join differently.
 ================
 */
-export function loadSkillDataRows( textdataDir ) {
-	const files = listTextDataShardNamesSync( textdataDir, /^skilldata_\d+\.txt$/i );
+export function loadSkillDataRows( folder = TEXTDATA_FOLDER ) {
+	const files = listGameTextDataShards( folder, /^skilldata_\d+\.txt$/i );
 	const rows = [];
 	const pushCols = ( c ) => {
 		const name = c[SKILLDATA_COL_LEVEL_NAME];
@@ -557,7 +587,7 @@ export function loadSkillDataRows( textdataDir ) {
 		} );
 	};
 	for ( const file of files ) {
-		for ( const line of readTextDataLinesSync( path.join( textdataDir, file ) ) ) {
+		for ( const line of readGameTextDataLines( `${folder}/${file}` ) ) {
 			pushCols( tabCols( line ) );
 		}
 	}
@@ -617,20 +647,20 @@ buildEffectRecordTable
 ================
 */
 export function buildEffectRecordTable(
-	textdataDir,
-	skillEffectPath,
-	primitiveSoundRoot = null,
-	clientSkillEffectPath = null
+	folder = TEXTDATA_FOLDER,
+	skillEffectGamePath,
+	primitiveSoundFolder = null,
+	clientSkillEffectGamePath = null
 ) {
-	const aniSets = parseSkillAniSet( skillEffectPath );
-	const parsedEffectSets = parseSkillEffectSet( skillEffectPath, primitiveSoundRoot );
-	const effectSets = clientSkillEffectPath ?
+	const aniSets = parseSkillAniSet( skillEffectGamePath );
+	const parsedEffectSets = parseSkillEffectSet( skillEffectGamePath, primitiveSoundFolder );
+	const effectSets = clientSkillEffectGamePath ?
 		adaptSkillEffectSetsToClientNative(
 			parsedEffectSets,
-			parseSkillEffectSet( clientSkillEffectPath )
+			parseSkillEffectSet( clientSkillEffectGamePath )
 		) :
 		parsedEffectSets;
-	const rows = loadSkillDataRows( textdataDir );
+	const rows = loadSkillDataRows( folder );
 	const table = {};
 	let matched = 0;
 	let builtinRegistered = 0;

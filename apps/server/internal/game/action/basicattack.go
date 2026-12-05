@@ -129,9 +129,11 @@ type basicAttackIntent struct {
 	SupportCast    bool                  // a player-targeted heal, cure or resurrection waiting for reach
 	CaptureCast    bool                  // a Monster Mask waiting to reach its corpse
 	SingleCast     bool                  // executes the explicit sequence before any authored basic continuation
+	ItemSkill      bool                  // the single cast is an item's own skill, never learned (itemSkillCast)
 	ResumeBasic    bool                  // transition resolves the current weapon after the explicit action closes
 	ResumeNotified bool                  // the skill-to-basic count transition has reached the actor
 	ComboRootID    uint32                // nonzero only after a root stage commits; never supplied by the client
+	ChainPercent   float32               // action percent captured when the chain root committed; zero until then
 	DivisionID     string
 	CharacterName  string
 	TargetGid      uint32
@@ -424,7 +426,7 @@ func (rt *Runtime) beginBasicAttack(divisionID string, character *enterworld.Cha
 			return offensiveRefusal(code)
 		}
 	} else if target.monster != nil {
-		if code := rt.jobMonsterTargetRefusal(snapshot, *target.monster); code != 0 {
+		if code := rt.monsterTargetRefusal(divisionID, snapshot, *target.monster, nowMs); code != 0 {
 			return offensiveRefusal(code)
 		}
 	}
@@ -463,7 +465,7 @@ func (rt *Runtime) advanceBasicAttackIntent(character *enterworld.Character, int
 	intent.WaitUntilMs = 0
 	if intent.Deferred != nil {
 		rt.finishCombatIntent(intent.DivisionID, intent.CharacterName)
-		return rt.handleTargetInteractLocked(intent.DivisionID, character, intent.Deferred.payload, doors)
+		return rt.handleTargetInteractLocked(intent.DivisionID, character, intent.Deferred.payload, nowMs, doors)
 	}
 	if intent.FollowTarget {
 		return rt.advanceFollowIntent(character, intent, nowMs, doors)
@@ -524,7 +526,7 @@ func (rt *Runtime) advanceBasicAttackIntent(character *enterworld.Character, int
 	}
 	if intent.SingleCast {
 		if intent.ComboRootID == 0 {
-			skill, loadout, refusal = rt.resolveOffensiveSkill(snapshot, intent.SkillID)
+			skill, loadout, refusal = rt.resolveItemOffensiveSkill(snapshot, intent.SkillID, intent.ItemSkill)
 		} else {
 			skill, loadout, refusal = rt.resolveOffensiveStage(snapshot, intent.ComboRootID, intent.SkillID)
 		}
@@ -635,6 +637,12 @@ func (rt *Runtime) advanceBasicAttackIntent(character *enterworld.Character, int
 	if intent.SingleCast {
 		alive := rt.combatTargetExists(intent.DivisionID, snapshot, intent.TargetGid)
 		lifecycle, _ := skill.ActionLifecycleMs()
+		// The cast's motion plays at the caster's action rate, so the
+		// stage boundaries are the percent-scaled action times; an
+		// unscaled wait lets a sped cast's later stages flush at packet
+		// arrival, after the drawn swing (#5163).
+		percent := rt.chainActionPercent(intent.DivisionID, character, skill, intent)
+		lifecycle = scaledActionLifecycleMs(lifecycle, percent)
 		if intent.ComboRootID != 0 || skill.ChainNext != 0 {
 			// The root deco carries the chain's one authored clip, so the
 			// bracket closes only when the last performed stage's whole
@@ -646,6 +654,7 @@ func (rt *Runtime) advanceBasicAttackIntent(character *enterworld.Character, int
 		if skill.ChainNext != 0 && alive {
 			if intent.ComboRootID == 0 {
 				intent.ComboRootID = skill.ID
+				intent.ChainPercent = percent
 			}
 			intent.SkillID = skill.ChainNext
 			// Native stage pacing: the client sends the next stage when
@@ -708,6 +717,45 @@ func chainStageMark(intent basicAttackIntent, nowMs int64) int64 {
 
 /*
 ==================
+chainActionPercent
+
+The action percent pacing a cast's stage schedule. A running chain
+keeps the percent its root committed with: the client captures its
+animation rate once when the cast's motion starts, so a status change
+mid-chain must not pull the later stage boundaries off the drawn clip.
+Any other cast reads the caster's live percent.
+==================
+*/
+func (rt *Runtime) chainActionPercent(division string, character *enterworld.Character, skill enterworld.SkillRow, intent basicAttackIntent) float32 {
+	if intent.ComboRootID != 0 && intent.ChainPercent != 0 {
+		return intent.ChainPercent
+	}
+	stats, _, err := rt.playerCombatStats(division, character)
+	if err != nil {
+		return 100
+	}
+	percent, _ := stats.Param(actionSpeedParameter)
+	return rt.playerSkillActionPercent(division, character, skill, percent)
+}
+
+/*
+==================
+scaledActionLifecycleMs
+
+An authored action lifetime at an action percent, with the same
+float32 scaling the action-recovery path applies: percent is a time
+scale, so 125 runs the action a quarter longer and 80 a fifth shorter.
+==================
+*/
+func scaledActionLifecycleMs(lifecycle uint64, percent float32) uint64 {
+	if percent <= 0 || percent == 100 {
+		return lifecycle
+	}
+	return uint64(int64(float32(float64(lifecycle) * float64(percent) / 100)))
+}
+
+/*
+==================
 pursuitSteerDue
 
 Whether a pursuing intent may publish a new approach goal. Never replace a
@@ -722,7 +770,7 @@ func (rt *Runtime) pursuitSteerDue(intent basicAttackIntent, worldKey string, sn
 	if !intent.HasApproach {
 		return true
 	}
-	world := rt.Worlds.Snapshot(worldKey, func() simulation.WorldState { return simulation.SeedWorldState(snapshot) })
+	world := rt.liveWorld(worldKey, snapshot, nowMs)
 	approachInFlight := world.MovingAt(nowMs)
 	targetMoved := simulation.WorldDistance2D(intent.ApproachTargetSample, target) > 0.01
 	young := nowMs-intent.ApproachIssuedAtMs < attackPursuitResteerMinMs
@@ -865,7 +913,7 @@ func (rt *Runtime) enterBasicAttackRange(
 	nowMs int64,
 	doors characterDoors,
 ) (OpResult, bool) {
-	world := rt.Worlds.Snapshot(worldKey, func() simulation.WorldState { return simulation.SeedWorldState(snapshot) })
+	world := rt.liveWorld(worldKey, snapshot, nowMs)
 	live := world.LiveSpawnAt(nowMs)
 	heading, hasHeading := simulation.HeadingFromMovement(live, target)
 	needsCorrection := world.MoveSegment.Valid() || (hasHeading && live.Angle != heading)

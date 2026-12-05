@@ -57,7 +57,12 @@ type archivedMonster struct {
 	variant   uint8
 	gmSpawned bool
 	arena     bool
-	hp, maxHP uint32
+	inert     bool
+	// The pillar death latch rides the cold record: the resident row
+	// owns it (Instance no longer carries it), and freeze must not
+	// clear it, or a sleeping pillar corpse could summon twice.
+	templeDeathSummoned bool
+	hp, maxHP           uint32
 }
 
 /*
@@ -94,12 +99,12 @@ func (s *MonsterState) Close() error {
 put
 
 The cold form of row, or false when it would lose anything: a unique
-(rarity 3) never sleeps, and neither does a monster with state beyond its
+(grade 3 or 8) never sleeps, and neither does a monster with state beyond its
 reference, nest, spawn, heading and HP.
 ================
 */
 func (a *monsterArchive) put(row monster.Instance) (archivedMonster, bool) {
-	if row.Rarity()&15 == 3 {
+	if row.IsUnique() {
 		return archivedMonster{}, false
 	}
 	cold := archivedMonster{
@@ -111,6 +116,7 @@ func (a *monsterArchive) put(row monster.Instance) (archivedMonster, bool) {
 		variant:   row.TradeVariant,
 		gmSpawned: row.GMSpawned,
 		arena:     row.Arena,
+		inert:     row.InertScenery,
 		hp:        row.CurrentHP,
 		maxHP:     row.EffectiveMaxHP(),
 	}
@@ -137,6 +143,7 @@ func (a *monsterArchive) get(gid uint32, r archivedMonster) monster.Instance {
 		TradeVariant: r.variant,
 		GMSpawned:    r.gmSpawned,
 		Arena:        r.arena,
+		InertScenery: r.inert,
 		CurrentHP:    r.hp,
 	}
 }

@@ -20,13 +20,13 @@ one call.
 
 ===========================================================================
 */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { buildJobs } from "../shared/buildParallelism.mjs";
 import { createLimiter } from "../shared/asyncUtils.mjs";
-import { defineAction, outputPath } from "./action.mjs";
+import { defineAction, discoveredRead, inputPath, outputPath } from "./action.mjs";
 import { dropRecord, keyOf, materialize, readRecord, storeOutputs } from "./store.mjs";
-import { trackReads } from "./reads.mjs";
+import { replayReads, runDeclared, trackReads } from "./reads.mjs";
 
 /*
 ================
@@ -76,12 +76,49 @@ export function orderActions( specs ) {
 
 /*
 ================
+declaredReads
+
+What an action's run may read, for the scopes around it (reads.mjs
+runDeclared): its declared inputs and every file of its code closure,
+the Python a child process runs included. Its key covers exactly these
+(action.mjs), so a lane that ran the action depends on them whether it
+hit or ran. An action that discovers its reads does not contain its
+children: its record names only what its own readers saw.
+================
+*/
+async function declaredReads( store, action ) {
+	const code = [];
+	for ( const entry of action.code ) code.push( ...await store.codeFiles( entry ) );
+	return {
+		reads: [ ...action.inputs.map( name => inputPath( action, name ) ), ...code ],
+		contain: !action.discoverRoots
+	};
+}
+
+/*
+================
+hitReads
+
+The reads a hit's record holds, as the run that stored it noted them.
+Until 2026-12-05 a hit noted none: a lane that ran while its actions hit
+recorded no read they discovered (a model's meshes, a setting), and
+replayed later over a change to one of them.
+================
+*/
+function hitReads( action, record ) {
+	return (record.discovered ?? []).map( ( [root, name] ) => discoveredRead( action, root, name ) ).filter(
+		read => read !== undefined
+	);
+}
+
+/*
+================
 runGraph
 
 Runs every action. options:
 	store   an open store (store.mjs openStore)
 	jobs    how many actions run at once (default buildJobs())
-	env     the environment actions are keyed and run under
+	env     the environment actions run under (it keys nothing)
 	log     receives one line per action
 Returns { name: { key, hit, placed, result } }: result is what the run
 returned, or on a hit what the run that stored the record returned.
@@ -100,32 +137,38 @@ export async function runGraph( specs, options ) {
 	let failure;
 
 	const runOne = async ( action ) => {
-		const key = await keyOf( store, action, env );
+		const key = await keyOf( store, action );
 		// The same key twice in one build: the second waits on the first.
 		const earlier = byKey.get( key );
 		if ( earlier ) {
 			await earlier;
 			return reuse( action, key );
 		}
-		const done = (async () => {
+		const done = runDeclared( async () => {
 			const record = await readRecord( store, key, action );
 			if ( record ) {
+				// A hit read what its run read: the scopes around it (a lane)
+				// depend on those reads as they would on a run's.
+				replayReads( hitReads( action, record ) );
 				return { hit: true, placed: await materialize( store, action, record ), result: record.result };
 			}
 			await dropRecord( store, key );
 			// The action writes its declared outputs; their folders are the graph's.
+			// Each is removed first, so the run always writes a new file: a
+			// writer that writes in place can never write through a hard link
+			// into the stored object an earlier hit laid there (store.mjs).
 			for ( const name of action.outputs ) {
 				await mkdir( path.dirname( outputPath( action, name ) ), { recursive: true } );
+				await rm( outputPath( action, name ), { force: true } );
 			}
-			// A step that finds its inputs as it runs has them recorded
-			// (reads.mjs); any other step's reads are its declared inputs.
+			// What a step reads as it runs is recorded (reads.mjs): under its
+			// discover roots, and from the game tree in every step. Its other
+			// files are its declared inputs.
 			const context = { action, key, env, outputRoot: action.outputRoot };
-			const { reads, result } = action.discoverRoots ?
-				await trackReads( () => action.run( context ) ) :
-				{ reads: undefined, result: await action.run( context ) };
+			const { reads, result } = await trackReads( () => action.run( context ) );
 			await storeOutputs( store, action, key, { reads, result } );
 			return { hit: false, placed: action.outputs.length, result };
-		})();
+		}, await declaredReads( store, action ) );
 		byKey.set( key, done );
 		const outcome = await done;
 		return { key, ...outcome };

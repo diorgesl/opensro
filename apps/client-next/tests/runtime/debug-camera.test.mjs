@@ -255,6 +255,7 @@ function cameraWorldFixture( t ) {
 		health: unexpectedCameraWork,
 		textureFeatures: unexpectedCameraWork,
 		hdTextures: unexpectedCameraWork,
+		wholeGameInstall: unexpectedCameraWork,
 		install: unexpectedCameraWork,
 		dispose: unexpectedCameraWork,
 		request: unexpectedCameraWork,
@@ -270,7 +271,10 @@ function cameraWorldFixture( t ) {
 		dispose: unexpectedCameraWork,
 		scenery: unexpectedCameraWork,
 		gpuTiming: unexpectedCameraWork,
+		gpuWork: unexpectedCameraWork,
+		gpuAllocations: unexpectedCameraWork,
 		adapterFacts: unexpectedCameraWork,
+		startState: unexpectedCameraWork,
 		videoOptions: unexpectedCameraWork,
 		experimentalVideo: unexpectedCameraWork,
 		setSelectionDecal: unexpectedCameraWork,
@@ -320,6 +324,7 @@ function cameraWorldFixture( t ) {
 		frame: unexpectedCameraWork,
 		phase: unexpectedCameraWork,
 		error: unexpectedCameraWork,
+		errorStack: unexpectedCameraWork,
 		/*
 		================
 		cancelWorldUpdate

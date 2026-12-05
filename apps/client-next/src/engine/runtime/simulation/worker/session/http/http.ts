@@ -14,6 +14,7 @@ import { HUNTING_GUIDE_BYTES_LIMIT } from "@/engine/contracts/hunting-guide";
 import { isResponseByteLimitError, readBytes } from "@/engine/foundation/assets/read-bytes";
 import { sha256Hex } from "@/engine/foundation/assets/sha256";
 import { decodeReverseMapPoints } from "@/engine/foundation/gameplay/reverse-return-map";
+import { decodeGachaPool } from "@/engine/foundation/gameplay/gacha-pool";
 import {
 	RELEASE_OUTDATED_STATUS,
 	REFERENCES_CONTRACT,
@@ -37,7 +38,10 @@ const BROWSER_AUTH_ROUTES = new Set( [
 	"/title/session",
 	"/title/logout",
 	"/title/character-select",
-	"/auth/enterworld-token"
+	"/auth/enterworld-token",
+	// The bug report also presents the session token (report below); its
+	// cookie copy still rides along, as the login minted it (#4109).
+	"/title/bug-report"
 ] );
 
 type SessionResponse = { httpOk: boolean; status: number; body: unknown; };
@@ -47,6 +51,8 @@ type RequestOptions = {
 	route: string;
 	signal: AbortSignal;
 	body?: unknown;
+	/** A multipart body, sent as composed (the bug report's form). */
+	form?: FormData;
 	token?: string;
 	limit?: number;
 	keepalive?: boolean;
@@ -69,19 +75,19 @@ export function createSessionHttp() {
 	================
 	*/
 	async function request( options: RequestOptions ): Promise<SessionResponse> {
-		const { base, route, signal, body, token, limit = DEFAULT_RESPONSE_BYTES, keepalive = false } = options;
+		const { base, route, signal, body, form, token, limit = DEFAULT_RESPONSE_BYTES, keepalive = false } = options;
 		const headers: Record<string, string> = { [RELEASE_PROTOCOL_HEADER]: String( RELEASE_PROTOCOL ) };
 		if ( body !== undefined ) headers["Content-Type"] = "application/json";
 		if ( token ) headers.Authorization = `Bearer ${token}`;
-		const encoded = body !== undefined ? JSON.stringify( body ) : undefined;
+		const encoded = form !== undefined ? form : body !== undefined ? JSON.stringify( body ) : undefined;
 		const response = await fetch( `${base}${route}`, {
-			method: body === undefined ? "GET" : "POST",
+			method: body === undefined && form === undefined ? "GET" : "POST",
 			headers,
 			credentials: BROWSER_AUTH_ROUTES.has( route ) ? "include" : "omit",
 			redirect: "error",
 			cache: "no-store",
 			...(encoded !== undefined ? { body: encoded } : {}),
-			...(keepalive && encoded !== undefined && encoded.length <= KEEPALIVE_BODY_CHARS ?
+			...(keepalive && typeof encoded === "string" && encoded.length <= KEEPALIVE_BODY_CHARS ?
 				{ keepalive: true } :
 				{}),
 			signal
@@ -150,6 +156,12 @@ export function createSessionHttp() {
 			// instead of reaching the Agent cut short (#2149).
 			return request( { base, route: "/client/incident", signal, body, token, keepalive: true } );
 		},
+		report( base: string, token: string, form: FormData, signal: AbortSignal ) {
+			// The in-game bug report, filed with the session's own token
+			// (#4109): the credential the game session was admitted with,
+			// not only the login cookie's copy in the browser jar.
+			return request( { base, route: "/title/bug-report", signal, form, token } );
+		},
 		roster( base: string, token: string, signal: AbortSignal ) {
 			return request( { base, route: "/character/list", signal, token, limit: LIST_RESPONSE_BYTES } );
 		}
@@ -183,6 +195,8 @@ async function loadWorldReferences(
 	itemCommandReferences?: unknown[];
 	huntingGuide?: import("@/engine/contracts/hunting-guide").HuntingGuideSource;
 	reverseMapPoints?: unknown[];
+	gachaPool?: import("@/engine/foundation/gameplay/gacha-pool").GachaPool;
+	v1696Social?: true;
 }> {
 	const ref = value as { spawnAtlas?: unknown; huntingGuide?: unknown; } | null;
 	const source = referenceSource( value, base, REFERENCE_BYTES_LIMIT );
@@ -198,14 +212,19 @@ async function loadWorldReferences(
 		itemCommandReferences?: unknown;
 		// Port-only: present only when the server's SRO_REVERSE_RETURN_MAP is on.
 		reverseMapPoints?: unknown;
+		// Present only while the server's v1.696 Magic POP pool is active.
+		gachaPool?: unknown;
+		// Port-only: present only when the server's SRO_V1696_SOCIAL is on.
+		v1696Social?: unknown;
 	};
 	if (
 		!parsed ||
 		Object.keys( parsed ).some( key =>
 			key !== "referencesVersion" && key !== "skillLifecycleVersion" && key !== "refSkillSnapshot" &&
 			key !== "refItemSnapshot" && key !== "refObjSnapshot" && key !== "itemCommandReferences" &&
-			key !== "reverseMapPoints"
+			key !== "reverseMapPoints" && key !== "gachaPool" && key !== "v1696Social"
 		) ||
+		(parsed.v1696Social !== undefined && parsed.v1696Social !== true) ||
 		!Array.isArray( parsed.refSkillSnapshot ) || parsed.refSkillSnapshot.length > REFERENCE_ROWS_LIMIT
 	) throw Error( "Invalid world references" );
 	if ( parsed.skillLifecycleVersion !== 1 ) {
@@ -233,6 +252,7 @@ async function loadWorldReferences(
 	const atlas = huntingGuideSource( ref.spawnAtlas, base ) ?? overlay;
 	const guide = atlas ? { ...atlas, ...(overlay ? { overlay: true } : {}) } : undefined;
 	const reverseMapPoints = decodeReverseMapPoints( parsed.reverseMapPoints );
+	const gachaPool = decodeGachaPool( parsed.gachaPool );
 	return {
 		...(guide ? { huntingGuide: guide } : {}),
 		refSkillSnapshot: parsed.refSkillSnapshot,
@@ -241,7 +261,9 @@ async function loadWorldReferences(
 		...(parsed.itemCommandReferences === undefined ?
 			{} :
 			{ itemCommandReferences: parsed.itemCommandReferences as unknown[] }),
-		...(reverseMapPoints.length ? { reverseMapPoints: [ ...reverseMapPoints ] } : {})
+		...(reverseMapPoints.length ? { reverseMapPoints: [ ...reverseMapPoints ] } : {}),
+		...(gachaPool ? { gachaPool } : {}),
+		...(parsed.v1696Social === true ? { v1696Social: true as const } : {})
 	};
 }
 

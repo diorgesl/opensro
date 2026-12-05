@@ -171,3 +171,55 @@ func TestNpcLookRefRidesTheSnapshot(t *testing.T) {
 		t.Fatal("no look: the native snapshot and roster")
 	}
 }
+
+/*
+================
+TestRuntimeGateKindRidesTheSnapshot
+
+A runtime gate kind stands in no roster, yet its row rides the client's
+reference mirror as a teleport with its bounds: the browser seeds that
+mirror once per session and drops a spawn whose reference it lacks, which
+left every quest-instance exit and Forgotten World Hole gate invisible.
+================
+*/
+func TestRuntimeGateKindRidesTheSnapshot(t *testing.T) {
+	gate := simulation.NpcDef{RefObjID: 19076, TidWord: 0x0150, Codename: "INS_QUEST_TELEPORT",
+		Teleport: &simulation.TeleportGateBounds{Radius: 10, Height: 16}}
+	config := NpcSpawnConfig{Enabled: true, Roster: simulation.DefaultNpcRoster(), GateKinds: []simulation.NpcDef{gate}}
+	var found *RefObjRow
+	for _, row := range config.NpcRefObjSnapshot() {
+		if row.RefObjID == gate.RefObjID {
+			found = &row
+		}
+	}
+	if found == nil || found.Kind != "teleport" || found.Teleport == nil || found.Teleport.Radius != 10 ||
+		found.Teleport.Height != 16 || found.Codename != "INS_QUEST_TELEPORT" {
+		t.Fatalf("runtime gate row = %+v", found)
+	}
+	if rows := config.NpcObjectListRows(&LocalPlayerEntry{}); len(rows) != len(config.Roster) {
+		t.Fatalf("a runtime gate kind spawned: %d object-list rows for %d roster NPCs", len(rows), len(config.Roster))
+	}
+}
+
+/*
+================
+TestNpcRefObjSnapshotNamesTheBoundFortress
+
+A merchant bound to a fortress names it on its reference row, which the
+client reads the select grant's tax word by; a gate keeps its own in
+Teleport and an unbound NPC names none.
+================
+*/
+func TestNpcRefObjSnapshotNamesTheBoundFortress(t *testing.T) {
+	gate := &simulation.TeleportGateBounds{Radius: 10, Height: 25, FortressID: 3}
+	config := NpcSpawnConfig{Enabled: true, Roster: []simulation.NpcDef{
+		{ObjectID: 1, RefObjID: 2003, Codename: "NPC_CH_SMITH", FortressID: 1},
+		{ObjectID: 2, RefObjID: 2094, Codename: "STORE_CH", FortressID: 3, Teleport: gate},
+		{ObjectID: 3, RefObjID: 7495, Codename: "NPC_EU_SMITH"},
+	}}
+	rows := config.NpcRefObjSnapshot()
+	if len(rows) != 3 || rows[0].FortressID != 1 || rows[1].FortressID != 0 || rows[1].Teleport.FortressID != 3 ||
+		rows[2].FortressID != 0 {
+		t.Fatalf("refObj snapshot = %+v", rows)
+	}
+}

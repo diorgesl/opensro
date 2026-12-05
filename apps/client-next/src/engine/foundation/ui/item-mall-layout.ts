@@ -5,14 +5,19 @@ item-mall-layout.ts - native Item Mall page composition
 
 Authored resources own geometry, textures and fonts. This module selects the
 sections created by each native owner and describes the programmatic menu.
+Premium tab captions use the server's labels, including carried v1.696 tabs.
 
 ===========================================================================
 */
 
 import type { AuthoredControl, AuthoredLayout } from "./authored-layout";
+import { nativeImage, nativeImageState } from "@/engine/foundation/assets/native-image-path";
 
 export const MALL_MENU_COUNT = 8;
 export const MALL_ROWS_PER_PAGE = 6;
+// The largest page any mall window shows: the renewal window's 2x5 goods
+// grid (port-only, foundation/ui/renewal-mall.ts RENEWAL_GOODS_PER_PAGE).
+export const MALL_PAGE_SIZE_LIMIT = 10;
 /*
 ================
 compactMallBagLayout
@@ -56,7 +61,7 @@ const MENU_Y = 84;
 const MENU_STEP = 30;
 const MENU_WIDTH = 116;
 const MENU_HEIGHT = 28;
-const ART = "/assets/images/Media_extracted/interface/mall/";
+const ART = "Media/interface/mall/";
 
 // The two rails are fixed readonly tables, one copy each, so the frame
 // that reads a rail allocates nothing for it.
@@ -148,9 +153,11 @@ export function mallMenuControl(
 		text: "UIIT_STT_SILKMALL_" + categories[index]!.text,
 		rect: [ MENU_X, MENU_Y + index * MENU_STEP, MENU_WIDTH, MENU_HEIGHT ],
 		texture: disabled ?
-			ART + "mall_tab_disable.png" :
-			ART + (index === categories.length - 1 ? "mall_tab2_" : "mall_tab_") +
-			(selected ? "on" : "off") + ".png"
+			nativeImage( ART + "mall_tab_disable.ddj" ) :
+			nativeImageState(
+				ART + (index === categories.length - 1 ? "mall_tab2" : "mall_tab") + ".ddj",
+				selected ? "_on" : "_off"
+			)
 	};
 }
 
@@ -195,15 +202,13 @@ names its sub-categories, and v1.150 carries no string for them, so the
 captions are the port's literals. category and position are the tab's
 shop codename and its index within it; a tab the later mall does not
 rename answers undefined and the renderer falls back to the server's
-label.
+label. Premium always uses the server's labels: its optional v1.696
+Awakening Item and Others tabs keep their own names and order.
 ================
 */
 export function mallTabCaptionLater( category: string, position: number ): string | undefined {
 	if ( category === "MALL_HOT" ) {
 		return [ "Halloween Exclusive", "Halloween Models", "Recommended" ][position];
-	}
-	if ( category === "MALL_PREMIUM" ) {
-		return [ undefined, "Gears", "Others" ][position];
 	}
 	if ( category === "MALL_ARCHEMY" ) {
 		return [ undefined, undefined, "Others" ][position];
@@ -244,13 +249,15 @@ mallMenuArtwork
 export function mallMenuArtwork(): readonly string[] {
 	return [
 		...mallCategories().flatMap( category => [
-			ART + "mall_" + category.icon + "_icon.png",
-			...(category.key === "basket" ? [] : [ ART + "mall_" + category.icon + "_icon_disable.png" ])
+			nativeImage( ART + "mall_" + category.icon + "_icon.ddj" ),
+			...(category.key === "basket" ?
+				[] :
+				[ nativeImageState( ART + "mall_" + category.icon + "_icon.ddj", "_disable" ) ])
 		] ),
-		...[ "mall_tab_", "mall_tab2_" ].flatMap( family =>
-			[ "on", "off" ].map( state => ART + family + state + ".png" )
+		...[ "mall_tab", "mall_tab2" ].flatMap( family =>
+			[ "_on", "_off" ].map( state => nativeImageState( ART + family + ".ddj", state ) )
 		),
-		ART + "mall_tab_disable.png"
+		nativeImage( ART + "mall_tab_disable.ddj" )
 	];
 }
 
@@ -285,7 +292,7 @@ export function mallTabControl( template: AuthoredControl, index: number, select
 		client: [ 4, 7, 6, 0 ],
 		hAlign: 1,
 		vAlign: 0,
-		texture: "/assets/images/Media_extracted/interface/ifcommon/com_tab_" + (selected ? "on" : "off") + ".png"
+		texture: nativeImageState( "Media/interface/ifcommon/com_tab.ddj", selected ? "_on" : "_off" )
 	};
 }
 
@@ -305,7 +312,10 @@ export function mallCategoryIcon(
 		...template,
 		type: "CIFStatic",
 		rect: [ template.rect[0] + ICON_X, template.rect[1] + ICON_Y, ICON_SIZE, ICON_SIZE ],
-		texture: ART + "mall_" + categories[index]!.icon + "_icon" + (disabled ? "_disable" : "") + ".png"
+		texture: nativeImageState(
+			ART + "mall_" + categories[index]!.icon + "_icon.ddj",
+			disabled ? "_disable" : ""
+		)
 	};
 }
 
@@ -378,8 +388,13 @@ export function mallPageNumberPresentation( page: number, current: number ): {
 mallCurrencyRows
 
 6BF320 starts y at 80, advances 22 before each mall row and grows the
-window by 22 for Silk/points, but by 20 for Gift Silk (6BF625).
-Zero-cost rows are still present when their authored currency bit is set.
+window by 22 for Silk/points, but by 20 for Gift Silk (6BF625). The
+window takes its final height from the accumulated growth (6BF8DA) and
+the buttons sit at height - 40 (6BF92A/6BF956). Zero-cost rows are
+still present when their authored currency bit is set. The port-only
+outcome line (#4133) takes one more such step under the last currency
+row and the window grows for it too, so the notice never lands on a
+currency row and the buttons stay below it (#4424).
 ================
 */
 export function mallCurrencyRows(
@@ -409,7 +424,57 @@ export function mallCurrencyRows(
 			points: currency === 16
 		} );
 	}
-	return { rows, height, growth: height - BASE_HEIGHT };
+	y += ROW_STEP;
+	height += ROW_STEP;
+	return { rows, height, growth: height - BASE_HEIGHT, noticeY: y };
+}
+
+/*
+================
+mallPurchaseTradable
+
+Whether a purchase with these totals comes out tradable (#4133): the
+shard allows it (SRO_EARNED_SILK_TRADABLE), silk is the only currency
+spent, and the earned balance alone covers it - the store draws earned
+first, so the whole purchase is earned-paid. Anything else is
+account-bound. The confirm dialogs print this before the player buys;
+the server's bound flag at delivery is the authority.
+================
+*/
+export function mallPurchaseTradable(
+	state: import("@/engine/contracts/item-mall").MallState,
+	silkTotal: number,
+	giftSilkTotal: number,
+	points: number
+): boolean {
+	return state.earnedTradable && silkTotal > 0 && giftSilkTotal === 0 && points === 0 &&
+		silkTotal <= state.earnedSilk;
+}
+
+/*
+================
+mallPurchaseOutcomeText
+
+The one confirm sentence (#4133): what mallPurchaseTradable decides,
+stated before the player buys. Every confirm dialog prints this and
+nothing else words the outcome, so the sentence cannot drift from the
+rule it reports.
+================
+*/
+export function mallPurchaseOutcomeText(
+	state: import("@/engine/contracts/item-mall").MallState,
+	silkTotal: number,
+	giftSilkTotal: number,
+	points: number,
+	many: boolean
+): string {
+	const tradable = mallPurchaseTradable( state, silkTotal, giftSilkTotal, points );
+	if ( many ) {
+		return tradable ?
+			"Paid with Earned Silk: these items will be tradable" :
+			"These items will be account-bound";
+	}
+	return tradable ? "Paid with Earned Silk: this item will be tradable" : "This item will be account-bound";
 }
 
 /*
@@ -420,16 +485,24 @@ mallQuestionLayout
 name/cost pairs at y=100 with a 16-pixel pitch; the sentinel row anchors the
 native total, points, buttons and final height. On the two boxes that draw
 a total row (worn 529846, basket 529BE7) the total control (+0x89C) is
-captioned UIIT_MSG_QUESTION_SILKMALL_ZZIM_LUMP_BUY_TOTAL.
+captioned UIIT_MSG_QUESTION_SILKMALL_ZZIM_LUMP_BUY_TOTAL. The worn and
+basket boxes grow one more band (NOTICE_GROWTH over the native height and
+button row) for the port-only outcome line (#4133) on noticeY, between the
+points row and the buttons (#4424); the reservation and removal boxes print
+no outcome line and keep their native heights.
 ================
 */
 export function mallQuestionLayout( kind: "reserve" | "remove" | "worn" | "basket", count: number ) {
-	const WIDTH = 300, ROW_START = 100, ROW_PITCH = 16;
+	const WIDTH = 300, ROW_START = 100, ROW_PITCH = 16, NOTICE_GROWTH = 20;
 	const totalY = ROW_START + count * ROW_PITCH;
 	return {
 		width: WIDTH,
-		height: kind === "reserve" ? 203 : kind === "remove" ? 183 : kind === "basket" ? 150 : totalY + 100,
-		buttonY: kind === "reserve" ? 167 : kind === "remove" ? 147 : kind === "basket" ? 116 : totalY + 50,
+		height: kind === "reserve" ? 203 : kind === "remove" ? 183 : kind === "basket" ?
+			150 + NOTICE_GROWTH :
+			totalY + 100 + NOTICE_GROWTH,
+		buttonY: kind === "reserve" ? 167 : kind === "remove" ? 147 : kind === "basket" ?
+			116 + NOTICE_GROWTH :
+			totalY + 50 + NOTICE_GROWTH,
 		buttonX: kind === "reserve" || kind === "remove" ? 72 : 70,
 		caption: kind === "reserve" ? "UIIT_STT_SILKMALL_DO_ZZIM" : kind === "remove" ?
 			"UIIT_STT_CONFIRM_BOX" :
@@ -453,6 +526,9 @@ export function mallQuestionLayout( kind: "reserve" | "remove" | "worn" | "baske
 		rowPitch: ROW_PITCH,
 		totalY: kind === "basket" ? 74 : totalY + 4,
 		pointY: kind === "basket" ? 92 : totalY + 22,
+		// The port-only outcome line's own row (#4133), one step under the
+		// points row; 0 where no outcome line prints (reserve/remove).
+		noticeY: kind === "basket" ? 114 : kind === "worn" ? totalY + 44 : 0,
 		totalCaption: kind === "worn" || kind === "basket" ?
 			"UIIT_MSG_QUESTION_SILKMALL_ZZIM_LUMP_BUY_TOTAL" :
 			undefined

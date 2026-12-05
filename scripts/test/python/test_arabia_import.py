@@ -3,7 +3,11 @@
 test_arabia_import.py - the Arabia import's admission and build rules.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+import later_fixtures
+from content import later_sectors
+from content import later_tables
 import json
 import os
 import tempfile
@@ -11,14 +15,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import arabia_gates as gates
-import arabia_import as arabia
-import cap110_item_import
-import import_vsro_alexandria as tables
-import skytemple_import
-import sro_pk2
+from content import arabia_gates
+from content import arabia_gates as gates
+from content import arabia_import as arabia
+from content import arabia_people
+from content import arabia_quest_items as quest_items
+from content import arabia_quest_tables as quest_tables
+from cap110 import cap110_item_import
+from cap110 import cap110_items
+from vsro import import_vsro_alexandria as tables
+from content import skytemple_import
+from core import sro_pk2
+from variant import variant_files
+from test_arabia_gates import ENTRY_ANCHOR_ROWS, NATIVE_GATE_DATA, gate_tables
 from test_skytemple_import import (
 	FakeClosure,
+	chained_folder,
 	character,
 	data_archive,
 	map_archive,
@@ -39,6 +51,9 @@ from test_skytemple_import import (
 TOWN_REGION = 22106
 TOWN_OBJECT = 777
 MOVED_OBJECT = 901
+# The coast valley the source's regioncode omits but its refregion places
+# in Arabia: the fixture builds its sector as it builds the code rows'.
+COAST_VALLEY = 21851
 REGIONS = [(22106, "TOWN"), (19792, "FIELD_01"), (20048, "FIELD_02"),
 	(20559, "FIELD_03"), (21325, "PETRA"), (23378, "DUNGEON"), (31734, "GARDEN")]
 REGION_IDS = {region for region, _family in REGIONS}
@@ -86,52 +101,9 @@ def extraction():
 			hive={"OverwriteMaxTotalCount": 1, "KeepMonsterCountType": 0}),
 		nest(15, "NPC_AR_TEST", 22106, continent="ARABIA_TOWN"),
 	]
-	return {"source": "fake.bak", "sourceSha256": "ab" * 32,
+	return {"source": "fake.bak", "sourceSha256": "ab" * 32, "nestTable": "Tab_RefNest_Back",
 		"worlds": {"112": {"CodeName": "GROUP_ARABIA_DUNGEON", "Type": 0, "Regions": [23378]}},
 		"rows": rows}
-
-
-# Jangan's native gate, which lists Baghdad among its destinations.
-NATIVE_GATE_DATA = [["1", "1", "GATE_CH", "2094", "SN_ZONE_CH", "25000", "969", "0", "1369", "0", "0", "0", "1"]]
-
-
-# Baghdad's own Portals: (teleport id, code, building id, name key).
-CITY_GATES = [
-	("239", "GATE_AR_M", "40790", "SN_NPC_AR_GATE_04"),
-	("240", "GATE_AR_N", "40791", "SN_NPC_AR_GATE_02"),
-	("241", "GATE_AR_W", "40792", "SN_NPC_AR_GATE_01"),
-	("242", "GATE_AR_S", "40793", "SN_NPC_AR_GATE_03"),
-]
-
-
-# ================
-# gate_tables
-# ================
-def gate_tables():
-	def building(identity, code, name, region, x, y, z):
-		row = ["0"] * 58
-		row[0], row[1], row[2], row[5] = "1", identity, code, name
-		row[41], row[43], row[44], row[45] = region, x, y, z
-		return row
-
-	data = [
-		["1", "246", "GATE_ARABIA_DUNGEON_START", "40797", "SN_NPC_AR_DSTARTPORTAL", "23378", "1577", "-430", "1105", "0", "0", "0", "112"],
-		["1", "247", "GATE_ARABIA_DUNGEON_END", "40798", "SN_NPC_AR_DSTARTPORTAL", "23891", "959", "-236", "527", "0", "0", "0", "112"],
-		["1", "249", "GATE_BAGH_TO_ARABIA_DUNGEON", "40489", "SN_NPC_AR_KAREMPORTAL", "22106", "443", "-432", "1529", "0", "0", "0", "1"],
-		["1", "353", "GATE_TO_LAST_FIELD_IN_BAGHDAD", "43990", "SN_ZONE_22010", "22106", "1579", "-433", "1738", "0", "0", "0", "1"],
-	] + [["1", identity, code, building_id, name, "22106", "1316", "-432", "832", "0", "0", "0", "1"]
-		for identity, code, building_id, name in CITY_GATES]
-	buildings = [
-		building("40797", "STORE_ARABIA_DUNGEON_START_GATE", "SN_STORE_ARABIA_DUNGEON_START_GATE", "23378", "1589", "-430", "1200"),
-		building("40798", "STORE_ARABIA_DUNGEON_END_GATE", "SN_STORE_ARABIA_DUNGEON_END_GATE", "23891", "1012", "-236", "606"),
-	] + [building(building_id, "STORE_AR_GATE" + code[7:], "SN_STORE_AR_GATE" + code[7:], "22106", "1224", "-432", "767")
-		for _identity, code, building_id, _name in CITY_GATES]
-	link = ["1", "249", "246", "0", "1", "1", "121", "999"] + ["0"] * 15
-	links = [link, ["1", "246", "249"] + link[3:], ["1", "247", "249"] + link[3:]]
-	# The city network: every Portal to the other three, condition-free.
-	city_ids = [identity for identity, _code, _building, _name in CITY_GATES]
-	links += [["1", a, b] + ["0"] * 20 for a in city_ids for b in city_ids if a != b]
-	return data, buildings, links
 
 
 class ArabiaHelpersTest(unittest.TestCase):
@@ -142,11 +114,45 @@ class ArabiaHelpersTest(unittest.TestCase):
 		rows = [["1", str(region), f"RN_ARABIA_{family}", ""] for region, family in REGIONS]
 		rows.append(["1", "25000", "RN_CH_JANGAN", ""])
 		regions = arabia.continent_regions(rows)
-		self.assertEqual(regions, {region: family for region, family in REGIONS})
+		self.assertEqual(regions, {**{region: family for region, family in REGIONS},
+			**arabia.EXTRA_REGIONS})
 		with self.assertRaisesRegex(ValueError, "unknown Arabia family"):
 			arabia.continent_regions(rows + [["1", "9999", "RN_ARABIA_NOWHERE", ""]])
 		with self.assertRaisesRegex(ValueError, "lacks Arabia families"):
 			arabia.continent_regions([row for row in rows if row[2] != "RN_ARABIA_GARDEN"])
+
+	# ================
+	# test_the_coast_valley_is_authored
+	#
+	# Region 21851 (x91 y85, the valley below Baghdad's south gate) is an
+	# ARABIA_FIELD_03 row of the later refregion that its regioncode omits:
+	# continent_regions takes it, the authored code row copies a family
+	# neighbour's with its id replaced, and the refregion guard refuses a
+	# source that stops naming it.
+	# ================
+	def test_the_coast_valley_is_authored(self):
+		self.assertEqual(arabia.EXTRA_REGIONS, {21851: "FIELD_03"})
+		rows = [["1", str(region), f"RN_ARABIA_{family}", ""] for region, family in REGIONS]
+		self.assertEqual(arabia.continent_regions(rows)[21851], "FIELD_03")
+		# An absent or placeholder current row is authored; a real one and
+		# a later row of its own are left to the ordinary import.
+		self.assertEqual(arabia.authored_region_rows(rows, {}),
+			[["1", "21851", "RN_ARABIA_FIELD_03", ""]])
+		self.assertEqual(arabia.authored_region_rows(rows, {"21851": ["1", "21851", "xxx", ""]}),
+			[["1", "21851", "RN_ARABIA_FIELD_03", ""]])
+		self.assertEqual(arabia.authored_region_rows(rows,
+			{"21851": ["1", "21851", "RN_ARABIA_FIELD_03", ""]}), [])
+		self.assertEqual(arabia.authored_region_rows(rows + [["1", "21851", "RN_ARABIA_FIELD_03", ""]], {}), [])
+		with self.assertRaisesRegex(ValueError, "RN_ARABIA_FIELD_03"):
+			arabia.authored_region_rows([row for row in rows if row[2] != "RN_ARABIA_FIELD_03"], {})
+		refregion = [[str(region), "0", "0", f"ARABIA_{family}", "SERVER_GROUP_A", ""]
+			for region, family in REGIONS]
+		arabia.require_refregion(refregion + [["21851", "91", "85", "ARABIA_FIELD_03",
+			"SERVER_GROUP_F", "Coast of Arabia"]])
+		with self.assertRaisesRegex(ValueError, "21851 ARABIA_FIELD_03"):
+			arabia.require_refregion(refregion)
+		with self.assertRaisesRegex(ValueError, "21851 ARABIA_FIELD_03"):
+			arabia.require_refregion([["21851", "91", "85", "ARABIA_FIELD_02"]])
 
 	# ================
 	# test_load_nests_projects_the_envelope
@@ -196,12 +202,44 @@ class ArabiaHelpersTest(unittest.TestCase):
 				with self.assertRaises(ValueError):
 					arabia.load_nests(path, REGION_IDS)
 
-		broken(lambda rows: rows[0].update({"WorldID": 113}))
+		broken(lambda rows: rows[0].update({"WorldID": 114}))
+		# An extraction from ISRO-R's active Tab_RefNest, its operator's
+		# tuning (#4149), or one that names no table.
+		for table in ("Tab_RefNest", None):
+			data = extraction()
+			data["nestTable"] = table
+			with tempfile.TemporaryDirectory() as tmp:
+				path = Path(tmp) / "nests.json"
+				path.write_text(json.dumps(data))
+				with self.assertRaisesRegex(ValueError, "Tab_RefNest_Back"):
+					arabia.load_nests(path, REGION_IDS)
 		broken(lambda rows: rows[0].update({"RegionID": 25000}))
 		broken(lambda rows: rows[0].update({"NestFlag": 1}))
 		broken(lambda rows: rows[0].update({"Codename": "MOB_SD_BASTET"}))
 		broken(lambda rows: rows[0]["Controls"].update({"Bogus": 1}))
 		broken(lambda rows: rows[0].update({"Hive": {"OverwriteMaxTotalCount": 0, "KeepMonsterCountType": 1}}))
+
+	# ================
+	# test_load_nests_projects_the_hideout_world
+	#
+	# World 113 (the Kalia hideout, region 32793) projects like the
+	# dungeon's world; a world with no nests in either source (114,
+	# Petra) still refuses.
+	# ================
+	def test_load_nests_projects_the_hideout_world(self):
+		data = extraction()
+		data["rows"].append(nest(16, "MOB_AR_TEST", 32793, world=113, continent="ARABIA_FIELD_02_BOSS"))
+		data["rows"].append(nest(17, "MOB_AR_TEST", 21325, world=114, continent="ARABIA_PETRA"))
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / "nests.json"
+			path.write_text(json.dumps(data))
+			with self.assertRaisesRegex(ValueError, "names world 114"):
+				arabia.load_nests(path, REGION_IDS | {32793})
+			data["rows"].pop()
+			path.write_text(json.dumps(data))
+			loaded = arabia.load_nests(path, REGION_IDS | {32793})
+		hideout = [row for row in loaded["monsters"] if row["NestID"] == 16]
+		self.assertEqual([(row["WorldID"], row["RegionID"]) for row in hideout], [(113, 32793)])
 
 	# ================
 	# test_npc_placements_union
@@ -219,100 +257,102 @@ class ArabiaHelpersTest(unittest.TestCase):
 			("NPC_AR_TEST", 22106, 100.5, 0.0, 200.25),
 		])
 
-	# ================
-	# test_prepare_gates_authors_the_chain
-	# ================
-	def test_prepare_gates_authors_the_chain(self):
-		data, buildings, links = gate_tables()
-		later = {"teleportdata.txt": data, "teleportbuilding.txt": buildings,
-			"teleportlink.txt": links, "text": b""}
-		encoded, codes = gates.prepare_gates(later, NATIVE_GATE_DATA, {"1"}, {"2094"})
-		self.assertEqual(codes, gates.GATE_CODES)
-		rows = {row[2]: row for row in tables.table_rows(encoded["teleportdata.txt"])}
-		# Baghdad is a destination of Jangan's own gate: no second
-		# gate or building stands in Jangan to cover it.
-		self.assertNotIn("GATE_CH", codes)
-		jangan = rows["GATE_CH"]
-		self.assertEqual(jangan, NATIVE_GATE_DATA[0])
-		self.assertEqual(rows["GATE_ARABIA_DUNGEON_START"][12], "112")
-		self.assertEqual(rows["GATE_ARABIA_DUNGEON_END"][12], "112")
-		self.assertEqual(rows["GATE_BAGH_TO_ARABIA_DUNGEON"][12], "1")
-		built = {row[2]: row for row in tables.table_rows(encoded["teleportbuilding.txt"])}
-		self.assertFalse({row[41] for row in built.values()} & {"25000"})
-		# The two town arrivals stand without a building: the ones
-		# the source names were never shipped, and an authored one
-		# had no model (an invisible click target, #3877).
-		self.assertEqual(rows["GATE_TO_LAST_FIELD_IN_BAGHDAD"][3], "0")
-		self.assertEqual(rows["GATE_BAGH_TO_ARABIA_DUNGEON"][3], "0")
-		self.assertEqual(set(built), {"STORE_ARABIA_DUNGEON_START_GATE", "STORE_ARABIA_DUNGEON_END_GATE",
-			"STORE_AR_GATE_M", "STORE_AR_GATE_N", "STORE_AR_GATE_W", "STORE_AR_GATE_S"})
-		self.assertEqual(built["STORE_ARABIA_DUNGEON_START_GATE"][1], "40797")
-		for _identity, code, building_id, _name in CITY_GATES:
-			self.assertEqual(rows[code][3], building_id)
-			self.assertEqual(built["STORE_AR_GATE" + code[7:]][1], building_id)
-		link_rows = tables.table_rows(encoded["teleportlink.txt"])
-		self.assertEqual({len(row) for row in link_rows}, {21})
-		links = {(row[1], row[2]): row for row in link_rows}
-		town = rows["GATE_TO_LAST_FIELD_IN_BAGHDAD"][1]
-		arrival = rows["GATE_BAGH_TO_ARABIA_DUNGEON"][1]
-		start = rows["GATE_ARABIA_DUNGEON_START"][1]
-		# Jangan lists Baghdad; nothing leaves from an arrival.
-		self.assertIn((jangan[1], town), links)
-		self.assertFalse({pair for pair in links if pair[0] in (town, arrival)})
-		# The dungeon's gates still lead back to the town arrival.
-		self.assertIn((start, arrival), links)
-		self.assertIn((rows["GATE_ARABIA_DUNGEON_END"][1], arrival), links)
-		# Every Portal lists the other three, Jangan and the dungeon,
-		# the last two on the source's level-121 entry link.
-		city = [rows[code][1] for _identity, code, _building, _name in CITY_GATES]
-		for source in city:
-			self.assertEqual({pair[1] for pair in links if pair[0] == source},
-				{other for other in city if other != source} | {jangan[1], start})
-			self.assertEqual(links[(source, start)][6], "121")
-			self.assertEqual(links[(source, jangan[1])][6], "121")
-		self.assertEqual(links[(city[0], city[1])][6], "0")
-
-	# ================
-	# test_prepare_gates_refuses_unshipped_city_buildings
-	# ================
-	def test_prepare_gates_refuses_unshipped_city_buildings(self):
-		data, buildings, links = gate_tables()
-		later = {"teleportdata.txt": data, "teleportbuilding.txt": [row for row in buildings if row[1] != "40793"],
-			"teleportlink.txt": links, "text": b""}
-		with self.assertRaisesRegex(ValueError, "GATE_AR_S"):
-			gates.prepare_gates(later, NATIVE_GATE_DATA, {"1"}, {"2094"})
-
-	# ================
-	# test_prepare_gates_renumbers_on_collision
-	# ================
-	def test_prepare_gates_renumbers_on_collision(self):
-		data, buildings, links = gate_tables()
-		later = {"teleportdata.txt": data, "teleportbuilding.txt": buildings,
-			"teleportlink.txt": links, "text": b""}
-		encoded, _ = gates.prepare_gates(later, NATIVE_GATE_DATA, {"246"}, {"40797"})
-		rows = tables.table_rows(encoded["teleportdata.txt"])
-		self.assertNotIn("246", {row[1] for row in rows})
-		self.assertNotIn("40797", {row[3] for row in rows})
-
 
 # ================
 # build_trees
 #
+# ================
+# quest_item
+#
+# One itemdata row of the quest-item kind (3/3/9/0), the Arabia items'
+# shape in both clients.
+# ================
+def quest_item(code, identity, name_symbol="xxx"):
+	row = ["0"] * cap110_items.ITEM_COLUMNS
+	row[cap110_items.SERVICE] = "1"
+	row[cap110_items.IDENTITY] = str(identity)
+	row[cap110_items.CODENAME] = code
+	row[cap110_items.PLACEHOLDER_NAME] = "korean"
+	row[cap110_items.NAME_KEY] = name_symbol
+	row[cap110_items.DESCRIPTION_KEY] = "xxx"
+	row[cap110_items.TYPE_FIRST:cap110_items.TYPE_FOURTH + 1] = ["3", "3", "9", "0"]
+	for column in range(cap110_items.PARAM_FIRST, cap110_items.PARAM_LAST, cap110_items.PARAM_STRIDE):
+		row[column], row[column + 1] = "-1", "xxx"
+	row[cap110_items.DROP_MODEL] = "item\\quest_drop.bsr"
+	row[cap110_items.ICON] = "item_quest.ddj"
+	return row
+
+
+# ================
+# data_archive_nested
+#
+# The shared data_archive lays one folder level; the hideout's
+# dungeon tree nests three. The same builder, chained per folder.
+# ================
+def data_archive_nested(files):
+	from test_client_preparation import ArchiveBuilder
+	builder = ArchiveBuilder()
+	root = builder.folder([])
+	chains = {}
+	folders = {"": {}}
+	for name, raw in files.items():
+		parts = name.split("/")
+		for depth in range(1, len(parts)):
+			folders.setdefault("/".join(parts[:depth]), {})
+		folders["/".join(parts[:-1])][parts[-1]] = raw
+
+	def entries(path):
+		items = []
+		for name in sorted(folders[path]):
+			raw = folders[path][name]
+			if isinstance(raw, bytes):
+				items.append((2, name.encode("ascii"), *builder.add_payload(raw)))
+		for child in sorted(folders):
+			if child and child.rpartition("/")[0] == path:
+				items.append((1, child.rpartition("/")[2].encode("ascii"), offsets[child], 0))
+		return items
+
+	offsets = {}
+	for path in sorted(folders, key=lambda candidate: -candidate.count("/")):
+		if path:
+			offsets[path] = chained_folder(builder, entries(path), chains)
+	builder.blocks[root] = entries("")
+	return builder.build(chains)
+
+
 # A native extracted root, a variant output root and a v1.696 source
 # root in tmp, small but complete. Returns (native, output, source, nests).
+# hideout=True adds the Kalia hideout (region 32793, world 113) to the
+# regioncode and the nest extraction; its archive ground (the DOF and
+# the AINavData) stands in the source either way, so a plain build
+# proves the presence-only staging posture.
 # ================
-def build_trees(base):
+# lay_native
+#
+# One native textdata table, as the native client's archive holds it.
+# ================
+def lay_native(files, name, rows):
+	files[pk2_fixture.text_path(name)] = utf16(rows)
+
+
+# ================
+def build_trees(base, hideout=False):
 	native, output, source = base / "native", base / "output", base / "source"
-	text = arabia.TEXT_ROOT
+	text = pk2_fixture.VARIANT_TEXT
+	native_files = {}
 	native_buildings = [["1", "2094", "STORE_CH_GATE"] + ["0"] * 38 + ["25000", "0", "1254", "-6", "1374"] + ["0"] * 12]
-	write_table(native / text, "teleportbuilding.txt", native_buildings)
-	write_table(native / text, "teleportdata.txt", NATIVE_GATE_DATA)
-	write_table(native / text, "textdataname.txt", [
+	lay_native(native_files, "teleportbuilding.txt", native_buildings)
+	lay_native(native_files, "teleportdata.txt", NATIVE_GATE_DATA)
+	lay_native(native_files, "textdataname.txt", [
 		["1", "SN_NATIVE", "x", "", "", "Native", "", "", "", "", ""],
 		["1", "SN_NPC_NATIVE_NAMED", "x", "", "", "Native Named", "", "", "", "", ""],
 	])
-	write_table(native / text, "textquest.txt", [["1", "SN_NATIVE_QUEST", "x", "", "", "", "", "", "Quest", "", ""]])
-	write_table(native / text, "npcchat.txt", [["1", "NPC_NATIVE_NAMED", "SN_NATIVE_CHAT", "0"]])
+	# The quest item's drop model and icon, native-held (the item
+	# closure copies native files first).
+	native_files["Data/res/item/quest_drop.bsr"] = b"drop"
+	native_files["Media/icon/item_quest.ddj"] = b"icon"
+	lay_native(native_files, "textquest.txt", [["1", "SN_NATIVE_QUEST", "x", "", "", "", "", "", "Quest", "", ""]])
+	lay_native(native_files, "npcchat.txt", [["1", "NPC_NATIVE_NAMED", "SN_NATIVE_CHAT", "0"]])
 
 	native_char = ["0"] * 120
 	native_char[0], native_char[1], native_char[2] = "1", "100", "MOB_NATIVE_TEST"
@@ -320,22 +360,39 @@ def build_trees(base):
 	# (NPC_CH_GACHA_MACHINE's shape): it keeps this row and id 101.
 	native_npc = ["0"] * 120
 	native_npc[0], native_npc[1], native_npc[2] = "1", "101", "NPC_CH_NATIVE_SHOP"
+	write_table(output / text, "characterdata.txt", [["characterdata_5000.txt"]])
 	write_table(output / text, "characterdata_5000.txt", [native_char, native_npc])
+	write_table(output / text, "itemdata.txt", [["itemdata_5000.txt"]])
+	write_table(output / text, "itemdata_5000.txt", [quest_item("ITEM_NATIVE_TEST", 200)])
 	write_table(output / text, "skilldata.txt", [["skilldata_5000.txt"]])
 	write_table(output / text, "skilldata_5000.txt", [skill(50, "SKILL_NATIVE")])
 	write_table(output / text, "textdataname.txt", [
 		["1", "SN_NATIVE", "x", "", "", "Native", "", "", "", "", ""],
 		["1", "SN_NPC_NATIVE_NAMED", "x", "", "", "Native Named", "", "", "", "", ""],
+		# The shipped world's own gate names, as a variant with Alexandria on
+		# carries them: this layer appends no row for them and owns none.
+		["1", "SN_ZONE_22003", "x", "", "", "Hotan", "", "", "", "", ""],
+		["1", "SN_ZONE_21836_15", "x", "", "", "Alexandria South", "", "", "", "", ""],
+		["1", "SN_ZONE_21836_16", "x", "", "", "Alexandria North", "", "", "", "", ""],
 	])
 	(output / text / "skilleffect.txt").write_bytes(b"\xff\xfe" + (
 		"#section\tcharacterinfo\r\nMOB_NATIVE\t0\r\n#section\tskillaniset2\r\n1\tname\tSKILL_NATIVE\tANI_TEST\r\n"
 	).encode("utf-16-le"))
-	write_table(output / text, "teleportdata.txt", NATIVE_GATE_DATA)
+	# The shipped world's gates that list Baghdad stand in the current
+	# tables, as the native tree and the Alexandria layer leave them.
+	write_table(output / text, "teleportdata.txt",
+		NATIVE_GATE_DATA + [list(row) for row in ENTRY_ANCHOR_ROWS])
 	write_table(output / text, "teleportbuilding.txt", native_buildings)
 	write_table(output / text, "teleportlink.txt", [["1", "1", "1"] + ["0"] * 18])
 	write_table(output / text, "regioncode.txt", [["1", "25000", "RN_CH_JANGAN", ""], ["1", "22106", "xxx", ""]])
 	write_table(output / text, "textzonename.txt", [["1", "25000", "x", "", "", "Jangan", "", "", "", "", ""]])
 	write_table(output / text, "textquest.txt", [["1", "SN_NATIVE_QUEST", "x", "", "", "", "", "", "Quest", "", ""]])
+	write_table(output / text, "questdata.txt", [["1", "27", "QNO_KT_SMITH_1", "10", "desc", "SN_QNO_KT_SMITH_1",
+		"SN_PAY_QNO_KT_SMITH_1", "xxx", "SN_PAYCON_QNO_KT_SMITH_1", "SN_NN_QNO_KT_SMITH_1", "SN_NC_QNO_KT_SMITH_1"]])
+	write_table(output / text, "questcontentsdata.txt", [["QNO_KT_SMITH_1", "name", "3", "xxx", "1",
+		"SN_CON_QNO_KT_SMITH_1", "xxx", "xxx", "xxx", "xxx", "xxx", "xxx", "xxx"]])
+	write_table(output / text, "gameguidedata.txt", [["1", "140013", "name", "1", "140000",
+		"SN_PAYCON_QNO_KT_SMITH_1", "SN_QNO_KT_SMITH_1", "0"]])
 	write_table(output / text, "npcpos.txt", [["100", "25000", "1", "1", "1"], ["101", "25000", "2", "1", "2"]])
 	write_table(output / text, "npcchat.txt", [["1", "NPC_NATIVE", "SN_NATIVE", "0"],
 		["1", "NPC_NATIVE_NAMED", "SN_NATIVE_CHAT", "0"]])
@@ -354,7 +411,7 @@ def build_trees(base):
 		return ["1", "11880", key, "Korean", "0", "0", "0", "0", "0", english, "0", "0", "0", english, english, english, english]
 
 	media_files = {
-		"characterdata.txt": utf16([["characterdata_5000.txt"]]),
+		"characterdata.txt": later_fixtures.index("characterdata_5000.txt"),
 		"characterdata_5000.txt": utf16([
 			character(50001, "MOB_AR_TEST", level=125),
 			character(50002, "MOB_ARABIA_UNIQUE", level=130),
@@ -363,14 +420,23 @@ def build_trees(base):
 			character(50005, "NPC_NATIVE_NAMED", level=1),
 			character(50006, "NPC_CH_NATIVE_SHOP", level=1),
 		]),
-		"skilldata.txt": utf16([["skilldata_5000.txt"]]),
-		"skilldata_5000.txt": utf16([skill(70, "SKILL_LATER")]),
+		**later_fixtures.sharded("skilldata.txt", {"skilldata_5000.txt": [skill(70, "SKILL_LATER")]}),
+		**later_fixtures.sharded("itemdata.txt", {"itemdata_20000.txt": [quest_item("ITEM_QNO_AR_001_01", 40329, "SN_ITEM_QNO_AR_001_01")]}),
+		# The later name files are sharded: the base file names its
+		# shards, and textdata_new.txt does not exist later at all.
+		**later_fixtures.sharded("textdata_equip&skill.txt", {"textdata_equip&skill_100.txt": [object_row("SN_ITEM_QNO_AR_001_01", "Weapon Chest")]}),
 		"npcpos.txt": utf16([["50003", "21325", "10", "1", "20"], ["50001", "19792", "1", "1", "1"],
 			["50004", "22106", "11", "1", "21"], ["50005", "21325", "12", "1", "22"],
 			["50006", "21325", "13", "1", "23"]]),
 		"npcchat.txt": utf16([["1", "NPC_AR_TEST", "SN_NPC_AR_TEST_CHAT", "SN_NPC_AR_TEST_PS"],
 			["1", "NPC_NATIVE_NAMED", "SN_NATIVE_CHAT", "0"]]),
-		"regioncode.txt": utf16([["1", str(region), f"RN_ARABIA_{family}", ""] for region, family in REGIONS]),
+		"regioncode.txt": utf16([["1", str(region), f"RN_ARABIA_{family}", ""]
+			for region, family in REGIONS + ([(32793, "FIELD_02_BOSS")] if hideout else [])]),
+		# The later client's own region binding: the code rows' Arabia
+		# families, plus the coast valley its regioncode omits.
+		"refregion.txt": utf16([[str(region), "0", "0", f"ARABIA_{family}"]
+			for region, family in REGIONS + ([(32793, "FIELD_02_BOSS")] if hideout else [])]
+			+ [[str(COAST_VALLEY), "91", "85", "ARABIA_FIELD_03", "SERVER_GROUP_F", "Coast of Arabia"]]),
 		# v1.696 shape: an index of shards, rows with a text id after the service cell.
 		"textzonename.txt": utf16([["TextZoneName_3000.txt"]]),
 		"textzonename_3000.txt": utf16([
@@ -384,12 +450,23 @@ def build_trees(base):
 			object_row("SN_MOB_ARABIA_UNIQUE", "Test Unique"),
 			object_row("SN_NPC_AR_TEST", "Test Arab"),
 			object_row("SN_NPC_AR_DSTARTPORTAL", "Baghdad Dungeon"),
+			object_row("SN_STORE_MONGPORTAL", "Boss Portal"),
+			object_row("SN_STORE_BOSSPORTAL", "Field Portal"),
+			object_row("SN_STORE_MONG_TO_BOSS_GATE", "Boss Portal"),
+			object_row("SN_STORE_BOSS_TO_MONG_GATE", "Field Portal"),
 		]),
 		"textquest_speech&name.txt": utf16([["TextQuest_Speech&Name_100.txt"]]),
 		"textquest_speech&name_100.txt": utf16([
 			["1", "500", "SN_NPC_AR_TEST_CHAT", "Korean", "0", "0", "0", "0", "0", "Greetings",
 				"0", "0", "0", "Greetings", "Greetings", "Greetings", "Greetings"],
 		]),
+		"questdata.txt": utf16([["QuestData_250.txt"]]),
+		"questdata_250.txt": utf16([["1", "1448", "QNO_AR_001", "121", "desc", "SN_QNO_AR_001",
+			"SN_PAY_QNO_AR_001", "xxx", "SN_PAYCON_QNO_AR_001", "SN_NN_QNO_AR_001", "SN_NC_QNO_AR_001"]]),
+		"questcontentsdata.txt": utf16([["QNO_AR_001", "name", "3", "xxx", "1", "SN_CON_QNO_AR_001_1"] + ["xxx"] * 13]),
+		"gameguidedata.txt": utf16([["1", "140015", "name", "1", "140000", "SN_PAYCON_QNO_AR_001", "SN_QNO_AR_001", "0"]]),
+		**later_fixtures.sharded("textquest_queststring.txt", {"textquest_queststring_100.txt": [object_row("SN_QNO_AR_001", "Quest Name")]}),
+		**later_fixtures.sharded("textquest_otherstring.txt", {"textquest_otherstring_100.txt": [object_row("SN_PAYCON_QNO_AR_001", "Reward text")]}),
 		"skilleffect.txt": b"\xff\xfe" + (
 			"#section\tcharacterinfo\r\n" + "\t".join(["MOB_AR_TEST"] + ["0"] * 12) + "\r\n"
 			"#section\tskillaniset2\r\n1\tname\tSKILL_LATER\tANI_TEST\r\n"
@@ -403,7 +480,9 @@ def build_trees(base):
 	map_files = {"tile2d.ifo": 'sig\n1\n00000 0 "nature" "tile00.ddj"\n'.encode("cp949"),
 		"object.ifo": 'sig\n1\n00777 0 "res\\arabia\\obj777.bsr"\n'.encode("cp949"),
 		"tile2d/tile00.ddj": b"texture"}
-	for region, _family in REGIONS:
+	# The coast valley's sector stands in the archives though its code
+	# row does not (the later client built it all the same).
+	for region, _family in REGIONS + [(COAST_VALLEY, "FIELD_03")]:
 		x, y = region & 0xFF, (region >> 8) & 0xFF
 		map_files[f"{y}/{x}.m"] = terrain_m()
 		map_files[f"{y}/{x}.t"] = b"t"
@@ -418,12 +497,21 @@ def build_trees(base):
 		del map_files[f"{garden_y}/{garden_x}{extension}"]
 	(source / "Map.pk2").write_bytes(map_archive(map_files))
 	data_files = {f"navmesh/nv_{region:04x}.nvm": region_navmesh(*([TOWN_OBJECT] if region == TOWN_REGION else []))
-		for region, _family in REGIONS}
+		for region, _family in REGIONS + [(COAST_VALLEY, "FIELD_03")]}
 	del data_files[f"navmesh/nv_{31734:04x}.nvm"]
-	(source / "Data.pk2").write_bytes(data_archive(data_files))
+	# The hideout's ground stands in the source archive whether or
+	# not the extraction carries its nests.
+	data_files["dungeon/arabia/bagh_mong/bagh_mong_boss.dof"] = b"dof-bytes"
+	data_files["navmesh/ainavdata_32793.dat"] = b"ainav-bytes"
+	(source / "Data.pk2").write_bytes(data_archive_nested(data_files))
 	(source / "Particles.pk2").write_bytes(data_archive({}))
+	nests_data = extraction()
+	if hideout:
+		nests_data["rows"].append(nest(16, "MOB_AR_TEST", 32793, world=113, continent="ARABIA_FIELD_02_BOSS"))
+		nests_data["worlds"]["113"] = {"CodeName": "GROUP_ARABIA_FIELD_02_BOSS", "Type": 0, "Regions": [32793]}
 	nests = base / "nests.json"
-	nests.write_text(json.dumps(extraction()))
+	nests.write_text(json.dumps(nests_data))
+	pk2_fixture.native_client(native, native_files)
 	return native, output, source, nests
 
 
@@ -446,9 +534,11 @@ class ArabiaImportTest(unittest.TestCase):
 	def test_on_then_off(self):
 		with tempfile.TemporaryDirectory() as tmp:
 			native, output, source, nests = build_trees(Path(tmp))
-			text = output / arabia.TEXT_ROOT
+			text = pk2_fixture.variant_text(output)
 			closure = FakeClosure()
-			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}):
+			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}), \
+					mock.patch.object(cap110_item_import, "resource_dependencies",
+						side_effect=lambda requests: [[] for _ in requests]):
 				summary = arabia.add_arabia(native, output, source, nests, closure)
 			self.assertTrue(summary["enabled"])
 			self.assertEqual((summary["kinds"], summary["npcs"], summary["nests"]), (2, 2, 4))
@@ -457,9 +547,39 @@ class ArabiaImportTest(unittest.TestCase):
 			self.assertIn("res/npc/arabia/test_2.bsr", closure.seeds)
 			self.assertNotIn("res/npc/arabia/test_1.bsr,npc/arabia/test_2.bsr", closure.seeds)
 			self.assertEqual(summary["hiveCapped"], [13, 14])
+			# The source archive carries the hideout's ground, but
+			# this extraction carries no world-113 nests: nothing of
+			# the lair stages and nothing of it is owned.
+			self.assertEqual(summary["hideoutNests"], 0)
+			self.assertNotIn(arabia.HIDEOUT_BLOCK_SEED, closure.seeds)
+			self.assertFalse((output / arabia.HIDEOUT_DOF_PATH).exists())
+			self.assertFalse((output / arabia.HIDEOUT_NAV_PATH).exists())
+			self.assertFalse({arabia.HIDEOUT_DOF_PATH, arabia.HIDEOUT_NAV_PATH} & set(summary["files"]))
+			# ...and its gates do not stand either: the source rows
+			# ride only with the lair's nests.
+			self.assertEqual(summary["gateCodes"], list(arabia_gates.GATE_CODES))
+			self.assertNotIn("GATE_MONG_TO_BOSS",
+				{row[2] for row in read_rows(text / "teleportdata.txt")})
+			# The coast valley imports as a region although its code row is
+			# authored from refregion: its sector builds and is enabled.
+			self.assertIn(COAST_VALLEY, summary["regions"])
 			self.assertEqual(summary["sectors"],
-				sorted([region & 0xFF, (region >> 8) & 0xFF] for region, _f in REGIONS if region != 31734))
+				sorted([region & 0xFF, (region >> 8) & 0xFF]
+					for region, _f in REGIONS + [(COAST_VALLEY, "FIELD_03")] if region != 31734))
+			valley_x, valley_y = COAST_VALLEY & 0xFF, COAST_VALLEY >> 8
+			self.assertTrue((output / "Map_extracted" / str(valley_y) / f"{valley_x}.m").exists())
+			self.assertTrue((output / "Data_extracted" / "navmesh" / f"nv_{COAST_VALLEY:04x}.nvm").exists())
+			mfo = (output / "Data_extracted" / "navmesh" / "mapinfo.mfo").read_bytes()
+			region_id = (valley_y << 8) | valley_x
+			self.assertTrue(mfo[variant_files.MFO_HEADER_BYTES + (region_id >> 3)] & (0x80 >> (region_id & 7)))
+			# The gate buildings' models seed the closure: the Kirk
+			# portal's quest\teleport01.bsr ships only in v1.696.
+			self.assertIn("res/quest/teleport01.bsr", closure.seeds)
 
+			# Its shards are listed in the tree's index, the view every later
+			# layer's standing read follows (#4843).
+			self.assertIn(arabia.CHARACTER_SHARD, later_tables.Archive.tree(text).files("characterdata.txt"))
+			self.assertIn(arabia.SKILL_SHARD, later_tables.Archive.tree(text).files("skilldata.txt"))
 			shard = read_rows(text / arabia.CHARACTER_SHARD)
 			self.assertEqual([row[2] for row in shard],
 				["MOB_ARABIA_UNIQUE", "MOB_AR_TEST", "NPC_AR_TEST", "NPC_NATIVE_NAMED"])
@@ -493,11 +613,24 @@ class ArabiaImportTest(unittest.TestCase):
 			pairs = {(row[1], row[2]) for row in read_rows(text / "teleportlink.txt") if len(row) > 2}
 			self.assertIn(("1", baghdad), pairs)
 			self.assertIn((gates["GATE_AR_S"][1], "1"), pairs)
+			# The native entries join the town Portal: Hotan's own row
+			# (already native) stays one and lists it, in both directions.
+			self.assertEqual([row[2] for row in read_rows(text / "teleportdata.txt")].count("GATE_KT"), 1)
+			entry = gates["GATE_KT"][1]
+			portal = gates["GATE_AR"][1]
+			self.assertIn((entry, portal), pairs)
+			self.assertIn((portal, entry), pairs)
+			# ...and the shipped world's gate names are not this layer's
+			# to own: a strip would remove them.
+			self.assertFalse({"SN_ZONE_22003", "SN_ZONE_21836_15", "SN_ZONE_21836_16"}
+				& set(summary["gateTextSymbols"]))
 			self.assertFalse({row[41] for row in read_rows(text / "teleportbuilding.txt")
 				if len(row) > 41 and row[2] != "STORE_CH_GATE"} & {"25000"})
 			self.assertEqual(gates["GATE_ARABIA_DUNGEON_START"][12], "112")
 			regions = read_rows(text / "regioncode.txt")
-			self.assertEqual(sum(1 for row in regions if row[2].startswith("RN_ARABIA")), 7)
+			# The seven code rows and the coast valley's authored row.
+			self.assertEqual(sum(1 for row in regions if row[2].startswith("RN_ARABIA")), 8)
+			self.assertEqual(sorted(row[2] for row in regions if row[1] == "21851"), ["RN_ARABIA_FIELD_03"])
 			# The minimap title reads the zone row of the region id; the
 			# banner the code's _01 row (both from the sharded v1.696 table).
 			zones = {row[1]: row[8] for row in read_rows(text / "textzonename.txt") if len(row) > 8}
@@ -511,9 +644,9 @@ class ArabiaImportTest(unittest.TestCase):
 			# unpatched navmesh failed Baghdad ("Missing navigation BSR").
 			self.assertEqual(summary["objectRemap"], {str(TOWN_OBJECT): MOVED_OBJECT})
 			town_x, town_y = TOWN_REGION & 0xFF, (TOWN_REGION >> 8) & 0xFF
-			self.assertEqual(skytemple_import.o2_object_ids(
+			self.assertEqual(later_sectors.o2_object_ids(
 				(output / "Map_extracted" / str(town_y) / f"{town_x}.o2").read_bytes()), {MOVED_OBJECT})
-			self.assertEqual(skytemple_import.nvm_object_ids(
+			self.assertEqual(later_sectors.nvm_object_ids(
 				(output / "Data_extracted" / "navmesh" / f"nv_{TOWN_REGION:04x}.nvm").read_bytes()), {MOVED_OBJECT})
 			names = {row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1}
 			self.assertIn("SN_MOB_AR_TEST", names)
@@ -525,14 +658,29 @@ class ArabiaImportTest(unittest.TestCase):
 			# table, with its English at the native column 8.
 			quest = {row[1]: row for row in read_rows(text / "textquest.txt") if len(row) > 8}
 			self.assertEqual(quest["SN_NPC_AR_TEST_CHAT"][8], "Greetings")
+			# The quests land with the layer: rows in the variant's
+			# tables, strings with English at the native column.
+			self.assertEqual(summary["quests"]["quests"], ["QNO_AR_001"])
+			self.assertEqual([row[2] for row in read_rows(text / "questdata.txt")], ["QNO_KT_SMITH_1", "QNO_AR_001"])
+			self.assertEqual(quest["SN_QNO_AR_001"][8], "Quest Name")
+			self.assertEqual(quest["SN_PAYCON_QNO_AR_001"][8], "Reward text")
 			# The dangling _PS twin is recorded, never demanded.
 			self.assertEqual(summary["speechUnresolved"], ["SN_NPC_AR_TEST_PS"])
 			self.assertNotIn("SN_NPC_AR_TEST_PS", quest)
+			# The quest items land with the layer: their shard joins
+			# the item manifest and the item's name the name table.
+			self.assertEqual(summary["questItems"]["codenames"], ["ITEM_QNO_AR_001_01"])
+			self.assertTrue((text / quest_items.OUTPUT_SHARD).exists())
+			self.assertIn(quest_items.OUTPUT_SHARD, [row[0] for row in read_rows(text / "itemdata.txt")])
+			self.assertIn("SN_ITEM_QNO_AR_001_01",
+				{row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1})
 
 			# A rebuild must keep owning the gate texts the first
 			# run wrote (ownership is measured against the native
 			# tables, not the current ones).
-			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}):
+			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}), \
+					mock.patch.object(cap110_item_import, "resource_dependencies",
+						side_effect=lambda requests: [[] for _ in requests]):
 				rebuilt = arabia.add_arabia(native, output, source, nests, closure)
 			self.assertIn("SN_NPC_AR_DSTARTPORTAL", rebuilt["gateTextSymbols"])
 			# ...and the rebuild re-derives the same gate identities
@@ -540,16 +688,26 @@ class ArabiaImportTest(unittest.TestCase):
 			# orphaning the first set.
 			rebuilt_gates = [row for row in read_rows(text / "teleportdata.txt")
 				if len(row) > 2 and row[2] in rebuilt["gateCodes"]]
-			self.assertEqual(len(rebuilt_gates), 8)
+			self.assertEqual(len(rebuilt_gates), len(arabia_gates.GATE_CODES))
 			self.assertEqual({row[2]: row[1] for row in rebuilt_gates},
 				{row[2]: row[1] for row in gates.values() if row[2] in rebuilt["gateCodes"]})
 
 			with mock.patch.dict(os.environ, {arabia.FLAG: "off"}):
 				off = arabia.add_arabia(native, output, source, nests, closure)
 			self.assertEqual(off, {"enabled": False})
+			# Switched off, the index lines go with the shards.
+			self.assertNotIn(arabia.CHARACTER_SHARD, later_tables.Archive.tree(text).files("characterdata.txt"))
+			self.assertNotIn(arabia.SKILL_SHARD, later_tables.Archive.tree(text).files("skilldata.txt"))
 			for name in (arabia.CHARACTER_SHARD, arabia.SKILL_SHARD, arabia.POPULATION_FILE):
 				self.assertFalse((text / name).exists(), name)
 			self.assertFalse((output / arabia.MARKER).exists())
+			# Off reaps the quest item shard, its manifest line and
+			# its name against their own marker.
+			self.assertFalse((output / quest_items.MARKER).exists())
+			self.assertFalse((text / quest_items.OUTPUT_SHARD).exists())
+			self.assertEqual([row[0] for row in read_rows(text / "itemdata.txt")], ["itemdata_5000.txt"])
+			self.assertNotIn("SN_ITEM_QNO_AR_001_01",
+				{row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1})
 			self.assertEqual([row[0] for row in read_rows(text / "skilldata.txt")], ["skilldata_5000.txt"])
 			# Off removes the Arabia standing of the native kind by its
 			# exact row and keeps the native standing under the same id.
@@ -559,6 +717,12 @@ class ArabiaImportTest(unittest.TestCase):
 			# The native talk row rides through the whole cycle.
 			self.assertTrue(any(row[1] == "NPC_NATIVE_NAMED" for row in read_rows(text / "npcchat.txt")))
 			self.assertFalse(any(len(row) > 1 and row[1] == "SN_NPC_AR_TEST_CHAT"
+				for row in read_rows(text / "textquest.txt")))
+			# Off reaps the quest rows and strings against their own
+			# marker; the native quest keeps its row.
+			self.assertFalse((output / quest_tables.MARKER).exists())
+			self.assertEqual([row[2] for row in read_rows(text / "questdata.txt")], ["QNO_KT_SMITH_1"])
+			self.assertFalse(any(len(row) > 1 and row[1].startswith("SN_QNO_AR_")
 				for row in read_rows(text / "textquest.txt")))
 			gates = {row[2] for row in read_rows(text / "teleportdata.txt")}
 			self.assertNotIn("GATE_TO_LAST_FIELD_IN_BAGHDAD", gates)
@@ -570,8 +734,89 @@ class ArabiaImportTest(unittest.TestCase):
 			# the strip leaves it standing.
 			self.assertIn("SN_NPC_NATIVE_NAMED",
 				{row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1})
+			# The shipped world's gate names ride through the whole cycle
+			# untouched: this layer never claimed them.
+			self.assertTrue({"SN_ZONE_22003", "SN_ZONE_21836_15", "SN_ZONE_21836_16"}
+				<= {row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1})
 			regions = read_rows(text / "regioncode.txt")
 			self.assertFalse(any(row[2].startswith("RN_ARABIA") for row in regions))
+
+	# ================
+	# test_earlier_layer_name_row_survives_the_strip
+	#
+	# A name row an earlier layer added already stands in the table
+	# and an Arabia kind names its symbol: this build appends no row
+	# for it, so it owns nothing of it, and the flag-off strip leaves
+	# the earlier layer's row standing (#3767).
+	# ================
+	def test_earlier_layer_name_row_survives_the_strip(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			native, output, source, nests = build_trees(Path(tmp))
+			text = pk2_fixture.variant_text(output)
+			rows = read_rows(text / "textdataname.txt")
+			rows.append(["1", "SN_MOB_AR_TEST", "x", "", "", "Earlier Beast", "", "", "", "", ""])
+			write_table(text, "textdataname.txt", rows)
+			closure = FakeClosure()
+			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}), \
+					mock.patch.object(cap110_item_import, "resource_dependencies",
+						side_effect=lambda requests: [[] for _ in requests]):
+				arabia.add_arabia(native, output, source, nests, closure)
+			marker = json.loads((output / arabia.MARKER).read_text(encoding="utf-8"))
+			self.assertNotIn("SN_MOB_AR_TEST", marker["nameSymbols"])
+			with mock.patch.dict(os.environ, {arabia.FLAG: "off"}):
+				arabia.add_arabia(native, output, source, nests, closure)
+			names = {row[1] for row in read_rows(text / "textdataname.txt") if len(row) > 1}
+			self.assertIn("SN_MOB_AR_TEST", names)
+
+	# ================
+	# test_hideout_ground_follows_its_nests
+	#
+	# The Kalia hideout (#4134): an extraction carrying world-113
+	# nests stages the lair's ground (DOF template, AINavData, the
+	# template's block as a closure seed) and owns it in the marker;
+	# the flag-off run reaps it; a build whose archive holds the
+	# files but whose nests do not (test_on_then_off) stages nothing.
+	# ================
+	def test_hideout_ground_follows_its_nests(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			native, output, source, nests = build_trees(Path(tmp), hideout=True)
+			text = pk2_fixture.variant_text(output)
+			closure = FakeClosure()
+			with mock.patch.dict(os.environ, {arabia.FLAG: "1"}), \
+					mock.patch.object(cap110_item_import, "resource_dependencies",
+						side_effect=lambda requests: [[] for _ in requests]):
+				summary = arabia.add_arabia(native, output, source, nests, closure)
+			self.assertEqual((summary["nests"], summary["hideoutNests"]), (5, 1))
+			self.assertIn("res/dun/arabia/bagh_mong/bagh_mong_boss.bsr", closure.seeds)
+			dof = output / "Data_extracted" / "dungeon" / "Arabia" / "Bagh_mong" / "bagh_mong_boss.dof"
+			nav = output / "Data_extracted" / "navmesh" / "ainavdata_32793.dat"
+			self.assertEqual(dof.read_bytes(), b"dof-bytes")
+			self.assertEqual(nav.read_bytes(), b"ainav-bytes")
+			self.assertIn(arabia.HIDEOUT_DOF_PATH, summary["files"])
+			self.assertIn(arabia.HIDEOUT_NAV_PATH, summary["files"])
+			# A dungeon-bit region takes no sector: no terrain was
+			# built for it, and the population projects its world.
+			self.assertNotIn([25, 128], summary["sectors"])
+			population = json.loads((text / arabia.POPULATION_FILE).read_text())
+			self.assertEqual({row["NestID"]: row["WorldID"] for row in population["Rows"]}[16], 113)
+			# The lair's own gates stand with its ground: the exit
+			# in world 113, the entry out in the field, owned by
+			# the marker like the rest of the chain.
+			merged = {row[2]: row for row in read_rows(text / "teleportdata.txt")}
+			self.assertEqual(merged["GATE_BOSS_TO_MONG"][12], "113")
+			self.assertEqual(merged["GATE_MONG_TO_BOSS"][5], "18769")
+			self.assertTrue(set(gates.HIDEOUT_GATES) <= set(summary["gateCodes"]))
+			pairs = {(row[1], row[2]) for row in read_rows(text / "teleportlink.txt") if len(row) > 2}
+			self.assertIn((merged["GATE_MONG_TO_BOSS"][1], merged["GATE_BOSS_TO_MONG"][1]), pairs)
+			self.assertIn((merged["GATE_BOSS_TO_MONG"][1], merged["GATE_MONG_TO_BOSS"][1]), pairs)
+
+			with mock.patch.dict(os.environ, {arabia.FLAG: "off"}):
+				self.assertEqual(arabia.add_arabia(native, output, source, nests, closure),
+					{"enabled": False})
+			self.assertFalse(dof.exists())
+			self.assertFalse(nav.exists())
+			self.assertFalse({"GATE_MONG_TO_BOSS", "GATE_BOSS_TO_MONG"}
+				& {row[2] for row in read_rows(text / "teleportdata.txt")})
 
 	# ================
 	# test_later_speech_texts_keeps_untranslated_rows
@@ -585,7 +830,7 @@ class ArabiaImportTest(unittest.TestCase):
 					"0", "0", "0", "Hello", "Hello", "Hello", "Hello"],
 			]),
 		}
-		rows = {row[1]: row for row in arabia.later_speech_texts(lambda name: files[name])}
+		rows = {row[1]: row for row in arabia.later_speech_texts(later_tables.Archive.of(files))}
 		self.assertEqual(rows["SN_NPC_SHORT"][8], "")
 		self.assertEqual(rows["SN_NPC_FULL"][8], "Hello")
 
@@ -598,46 +843,43 @@ class ArabiaImportTest(unittest.TestCase):
 	# ================
 	def test_korean_only_talk_takes_the_authored_english(self):
 		key = "SN_LAST_FIELD_PRIEST_BS"
-		korean, english = arabia.SPEECH_ENGLISH[key]
+		korean, english = arabia_people.SPEECH_ENGLISH[key]
 		files = {
-			"textquest_speech&name.txt": utf16([["TextQuest_Speech&Name_100.txt"]]),
-			"textquest_speech&name_100.txt": utf16([["1", "502", key, korean]]),
+			**later_fixtures.sharded("textquest_speech&name.txt", {"textquest_speech&name_100.txt": [["1", "502", key, korean]]}),
 		}
-		rows = {row[1]: row for row in arabia.later_speech_texts(lambda name: files[name])}
+		rows = {row[1]: row for row in arabia.later_speech_texts(later_tables.Archive.of(files))}
 		self.assertEqual(rows[key][8], english)
 		files["textquest_speech&name_100.txt"] = utf16([["1", "502", key, "changed Korean"]])
 		with self.assertRaisesRegex(ValueError, "stale Arabia talk English"):
-			arabia.later_speech_texts(lambda name: files[name])
+			arabia.later_speech_texts(later_tables.Archive.of(files))
 
 	# ================
 	# test_authored_english_never_replaces_the_sources_own
 	# ================
 	def test_authored_english_never_replaces_the_sources_own(self):
-		self.assertEqual(arabia.speech_english("SN_LAST_FIELD_PRIEST_BS", "other", "Shipped"), "Shipped")
-		self.assertEqual(arabia.speech_english("SN_NPC_UNLISTED", "Korean", ""), "")
+		self.assertEqual(arabia_people.speech_english("SN_LAST_FIELD_PRIEST_BS", "other", "Shipped"), "Shipped")
+		self.assertEqual(arabia_people.speech_english("SN_NPC_UNLISTED", "Korean", ""), "")
 
 	# ================
 	# test_resource_closure_gap_posture
 	# ================
 	def test_resource_closure_gap_posture(self):
-		with tempfile.TemporaryDirectory() as tmp:
-			native, output = Path(tmp) / "native", Path(tmp) / "output"
-			(output / "Data_extracted").mkdir(parents=True)
-			archives = {"Data": (None, {"res/test.bsr": object()}), "Particles": (None, {})}
-			seeds = {"res/test.bsr", "res/absent.bsr"}
-			payload = mock.patch.object(sro_pk2, "payload", return_value=b"bsr-bytes")
-			audit = mock.patch.object(cap110_item_import, "resource_dependencies",
-				side_effect=ValueError("audit cannot read it"))
-			with payload, audit:
-				# The strict default (Sky Temple's) still stops.
-				with self.assertRaisesRegex(ValueError, "missing Data resource"):
-					skytemple_import.copy_resource_closure(seeds, archives, native, output)
-				result = skytemple_import.copy_resource_closure(
-					seeds, archives, native, output, tolerate_gaps=True)
-			self.assertEqual(result["missingFiles"], ["Data:res/absent.bsr"])
-			self.assertEqual(result["unparsedFiles"], ["res/test.bsr"])
-			self.assertEqual(result["files"], ["Data_extracted/res/test.bsr"])
-			self.assertTrue((output / "Data_extracted" / "res" / "test.bsr").is_file())
+		variant = pk2_fixture.scratch_variant(self)
+		data = pk2_fixture.archive_bytes({"res/test.bsr": b"bsr-bytes"})
+		index = {entry.path.lower(): entry for entry in sro_pk2.read_directory(data)}
+		archives = {"Data": (data, index), "Particles": (b"", {})}
+		seeds = {"res/test.bsr", "res/absent.bsr"}
+		audit = mock.patch.object(cap110_item_import, "resource_dependencies",
+			side_effect=ValueError("audit cannot read it"))
+		with audit:
+			# The strict default (Sky Temple's) still stops.
+			with self.assertRaisesRegex(ValueError, "missing Data resource"):
+				skytemple_import.copy_resource_closure(seeds, archives, variant)
+			result = skytemple_import.copy_resource_closure(seeds, archives, variant, tolerate_gaps=True)
+		self.assertEqual(result["missingFiles"], ["Data:res/absent.bsr"])
+		self.assertEqual(result["unparsedFiles"], ["res/test.bsr"])
+		self.assertEqual(result["files"], ["Data/res/test.bsr"])
+		self.assertEqual(variant.read("Data/res/test.bsr"), b"bsr-bytes")
 
 	# ================
 	# test_off_without_marker_is_a_noop
@@ -662,7 +904,8 @@ class ArabiaImportTest(unittest.TestCase):
 			native, output, _source, _nests = build_trees(Path(tmp))
 			env = {key: value for key, value in os.environ.items() if key != arabia.NESTS_ENV}
 			env[arabia.FLAG] = "on"
-			with mock.patch.dict(os.environ, env, clear=True), 					mock.patch.object(arabia, "verify_archives") as archives:
+			with mock.patch.dict(os.environ, env, clear=True), \
+					mock.patch.object(arabia.sky, "verify_archives") as archives:
 				with self.assertRaises(SystemExit) as refusal:
 					arabia.add_arabia(native, output, Path(tmp) / "absent", None, FakeClosure())
 			archives.assert_not_called()

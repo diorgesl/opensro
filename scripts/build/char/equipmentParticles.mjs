@@ -13,15 +13,17 @@ equipment owner, with the port-only enchant sparks beside the rare glows.
 
 import fs from "node:fs";
 import path from "node:path";
-import { clientV150ResinfoRoot, retailTextdataRoot } from "../world/paths.mjs";
+import { buildGameTree, RESINFO_FOLDER } from "../../lib/gameTree.mjs";
+import { extractedRoot } from "../world/paths.mjs";
 import { loadEquipmentRecords } from "./equipmentVisualRecords.mjs";
 import { vsroItemGlowRoot } from "./equipmentGlowMetadata.mjs";
-import { dataAssetPath, loadDataAsset } from "../shared/jmxAssetIO.mjs";
+import { dataAssetExists, loadDataAsset, readDataAssetSync } from "../shared/jmxAssetIO.mjs";
 import { parseCharacterBsr, parseBsk } from "./formats.mjs";
+import { AMBIENT_MODIFIER_KIND, equipmentSources, HARP_TYPE, WEAPON_TYPE } from "./equipmentSources.mjs";
 
-const WEAPON_TYPE = 6;
-const DUAL_WEAPON_TYPES = new Set( [ 9, 13 ] );
-const HARP_TYPE = 14;
+// Game path of the native rare-item table, read in place (#5294).
+const ITEMRARE_GAME_PATH = `${RESINFO_FOLDER}/itemrare.txt`;
+
 const SHIELD_TYPE = 4;
 // Weapon TypeID4 classes that carry their own enchant spark program.
 const BOW_TYPES = new Set( [ 6, 12 ] );
@@ -36,8 +38,13 @@ const SPARK_ROOT = "system/system_enchant";
 const ENCHANT_SPARK_PLUS = 8;
 // The item data's rarity column: 2 is sealed, 6 is a sealed set piece (`_SET_A_RARE` / `_SET_B_RARE`).
 const SEALED_STATES = new Set( [ 2, 6 ] );
-// ModDataParticle set kind of the always-on ambient set (model-particles.ts).
-export const AMBIENT_MODIFIER_KIND = 2;
+
+// The mall avatar import's per-source markers (mall_avatar_import.py SOURCES).
+const MALL_AVATAR_MARKERS = [
+	".opensro-mall-avatars.json",
+	".opensro-mall-avatars-v1696.json",
+	".opensro-mall-avatars-archive.json"
+];
 
 /*
 ================
@@ -50,7 +57,7 @@ authored effect, its bone and its scale.
 function itemRareRows( byCode ) {
 	const out = new Map();
 	for (
-		const line of fs.readFileSync( path.join( clientV150ResinfoRoot, "itemrare.txt" ), "utf8" ).split( /\r?\n/ )
+		const line of buildGameTree().read( ITEMRARE_GAME_PATH ).toString( "utf8" ).split( /\r?\n/ )
 	) {
 		if ( !line.trim() || line.trim().startsWith( "//" ) ) continue;
 		const c = line.trim().split( /\s+/ ), item = byCode.get( c[0] );
@@ -77,7 +84,7 @@ equipmentParticleCatalog
 Only the sealed special states (2 and 6) activate itemrare's authored particle descriptors.
 ================
 */
-export function equipmentParticleCatalog( records = loadEquipmentRecords( retailTextdataRoot ) ) {
+export function equipmentParticleCatalog( records = loadEquipmentRecords() ) {
 	const byCode = new Map( [ ...records.values() ].map( r => [ r.code, r ] ) ), out = {};
 	for ( const [code, rows] of itemRareRows( byCode ) ) {
 		out[byCode.get( code ).id] = rows.map( row => ({ ...row, offset: [ 0, 0, 0 ], root: false }) );
@@ -107,7 +114,7 @@ function enchantSparkEffect( record ) {
 officialEnchantSparks
 
 Port-only, not native: the later client's per-item spark table
-(resinfo/itemoptionefp.txt, imported by scripts/import_vsro_item_glow.py):
+(resinfo/itemoptionefp.txt, imported by scripts/vsro/import_vsro_item_glow.py):
 item codename, effect, scale percent, bone, offset ("none"), and the
 lowest reinforcement that draws it. Null when the table is not imported.
 ================
@@ -162,7 +169,7 @@ gets none, and the threshold is ENCHANT_SPARK_PLUS.
 ================
 */
 export function equipmentEnchantSparks(
-	records = loadEquipmentRecords( retailTextdataRoot ),
+	records = loadEquipmentRecords(),
 	vsroRoot = vsroItemGlowRoot
 ) {
 	const byCode = new Map( [ ...records.values() ].map( r => [ r.code, r ] ) );
@@ -195,35 +202,74 @@ export function equipmentEnchantSparks(
 
 /*
 ================
-equipmentSources
+avatarWornEffects
 
-The native resources of one item on one body: 870040 pairs EU axes and
-daggers, and a female harp uses its authored _f resource.
+Port-only, not native: the worn auras of the later clients' mall avatars
+(mall_avatar_import.py avatar_effects), by item id. Each import source's
+marker lists its avatars' skilleffectset loops by codename; an off or
+absent source lists none, so a v1.150 build publishes an empty table.
 ================
 */
-export function equipmentSources( record, female ) {
-	const model = record.resolvedModel;
-	if ( !model ) return [];
-	if ( record.tid[2] === WEAPON_TYPE && DUAL_WEAPON_TYPES.has( record.tid[3] ) ) {
-		return [ model.replace( /\.bsr$/, "_r.bsr" ), model.replace( /\.bsr$/, "_l.bsr" ) ];
+export function avatarWornEffects( records = loadEquipmentRecords(), root = extractedRoot ) {
+	const byCode = new Map( [ ...records.values() ].map( r => [ r.code, r ] ) ), out = {};
+	for ( const name of MALL_AVATAR_MARKERS ) {
+		const file = path.join( root, name );
+		if ( !fs.existsSync( file ) ) continue;
+		const marker = JSON.parse( fs.readFileSync( file, "utf8" ) );
+		if ( !marker.enabled ) continue;
+		for ( const [code, rows] of Object.entries( marker.effects ?? {} ) ) {
+			const record = byCode.get( code );
+			if ( !record || !Array.isArray( rows ) ) throw Error( "Avatar effect for an unknown item " + code );
+			// The equipment records own what an avatar is (buildEquipmentVisuals
+			// avatarSlot comes from the same flag), so a marker naming a
+			// worn item that is not one refuses here, whichever dress asks.
+			if ( !record.avatar ) throw Error( "Avatar effect for a non-avatar item " + code );
+			out[record.id] = wornEffectRows( code, rows );
+		}
 	}
-	if ( record.tid[2] === WEAPON_TYPE && record.tid[3] === HARP_TYPE && female ) {
-		return [ model.replace( /\.bsr$/, "_f.bsr" ) ];
-	}
-	return [ model ];
+	return out;
+}
+
+/*
+================
+wornEffectRows
+
+One marker's aura rows (avatar_effects.py loop_effect) as published worn
+particles. An authored scale replaces the wearer's model scale
+(modelParticleAttachment); without one the aura follows the wearer, as
+the body's own ambient set does. The offset takes the BSR particle's Z
+flip (model-particles.ts).
+================
+*/
+export function wornEffectRows( code, rows ) {
+	return rows.map( row => {
+		const effectPath = String( row.effectPath ).replaceAll( "\\", "/" ).toLowerCase();
+		const offset = row.offset ?? [ 0, 0, 0 ];
+		if (
+			!effectPath.endsWith( ".efp" ) || effectPath.includes( ".." ) || typeof row.root !== "boolean" ||
+			typeof row.bone !== "string" || (!row.root && !row.bone) || !(row.scale > 0) ||
+			!Array.isArray( offset ) || offset.length !== 3 || !offset.every( Number.isFinite )
+		) throw Error( "Invalid avatar effect " + code + ": " + JSON.stringify( row ) );
+		return {
+			effectPath,
+			bone: row.bone,
+			root: row.root,
+			...(row.scale !== 1 ? { scale: Math.fround( row.scale ) } : {}),
+			offset: [ Math.fround( offset[0] ), Math.fround( offset[1] ), Math.fround( -offset[2] ) || 0 ]
+		};
+	} );
 }
 
 /*
 ================
 readEquipmentModel
 
-A worn resource's parsed BSR from the extracted tree, or null when the
-tree does not hold it.
+A worn resource's parsed BSR from the game, or null when the game does
+not hold it.
 ================
 */
 function readEquipmentModel( source ) {
-	const file = dataAssetPath( source );
-	return fs.existsSync( file ) ? parseCharacterBsr( fs.readFileSync( file ), source ) : null;
+	return dataAssetExists( source ) ? parseCharacterBsr( readDataAssetSync( source ), source ) : null;
 }
 
 /*
@@ -246,7 +292,7 @@ those programs have no other owner in the data.
 ================
 */
 export function equipmentAmbientParticles(
-	records = loadEquipmentRecords( retailTextdataRoot ),
+	records = loadEquipmentRecords(),
 	readModel = readEquipmentModel
 ) {
 	const out = new Map();
@@ -266,6 +312,27 @@ export function equipmentAmbientParticles(
 
 /*
 ================
+requireAmbientSockets
+
+A branch must hold every bone its resource's ambient set names. A worn
+avatar resource with no attach bone is no branch (branch null): the v1.696
+Saytan attachment is a whole animated Bip02 rig with its own tail bones,
+which no branch here can hold, so its set is published (equipmentAmbient
+Particles) and placed by no branch, as before #3936. Any other resource
+without the bone refuses: a garment's set names its own private bones.
+================
+*/
+export function requireAmbientSockets( source, branch, modifiers, avatar ) {
+	if ( branch === null && avatar ) return;
+	for ( const entry of modifiers.flatMap( m => m.entries ) ) {
+		if ( !branch?.nodes.some( n => n.name === entry.boneName ) ) {
+			throw Error( "Missing native ambient particle socket " + source + ":" + entry.boneName );
+		}
+	}
+}
+
+/*
+================
 publishEquipmentParticleMetadata
 
 ABC680 links the private hierarchy; A981A0 searches its markers for skill
@@ -277,13 +344,17 @@ instead and carries the set itself.
 ================
 */
 export async function publishEquipmentParticleMetadata( dress, vsroRoot = vsroItemGlowRoot ) {
-	const records = loadEquipmentRecords( retailTextdataRoot ),
+	const records = loadEquipmentRecords(),
 		particles = equipmentParticleCatalog( records ),
 		sparks = equipmentEnchantSparks( records, vsroRoot ),
 		ambient = equipmentAmbientParticles( records ),
 		cache = new Map();
 	dress.specialGlows = particles;
 	dress.enchantSparks = sparks;
+	// Port-only, not native: avatarWornEffects. Their bones are the wearer's
+	// own, so no private branch is needed.
+	const avatarEffects = avatarWornEffects( records );
+	dress.avatarEffects = avatarEffects;
 	for ( const [id, record] of records ) {
 		// A shield needs its private branch for its sparks' bones too.
 		const effects = [ ...(particles[id] ?? []), ...(sparks[id] ?? []) ], visual = dress.equipment[id];
@@ -323,19 +394,8 @@ export async function publishEquipmentParticleMetadata( dress, vsroRoot = vsroIt
 							...(ambient.has( source ) ? { particleModifiers: ambient.get( source ) } : {})
 						};
 					}
-					// An animated resource with no attach bone (a later client's
-					// avatar in the variant root, none in v1.150) is an
-					// auxiliary handle: its ambient set rides its own bones, not
-					// a branch here, so it has no socket to check.
-					const auxiliary = !bsr.skeletonAttachBone && bsr.animationPaths.length > 0;
-					if ( ambient.has( source ) && !auxiliary ) {
-						for ( const entry of ambient.get( source ).flatMap( m => m.entries ) ) {
-							if ( !branch?.nodes.some( n => n.name === entry.boneName ) ) {
-								throw Error(
-									"Missing native ambient particle socket " + source + ":" + entry.boneName
-								);
-							}
-						}
+					if ( ambient.has( source ) ) {
+						requireAmbientSockets( source, branch, ambient.get( source ), record.avatar );
 					}
 					cache.set( source, branch );
 				}
@@ -357,6 +417,7 @@ export async function publishEquipmentParticleMetadata( dress, vsroRoot = vsroIt
 	return {
 		items: Object.keys( particles ).length,
 		sparks: Object.keys( sparks ).length,
+		avatarEffects: Object.keys( avatarEffects ).length,
 		ambient: ambient.size,
 		sources: cache.size
 	};

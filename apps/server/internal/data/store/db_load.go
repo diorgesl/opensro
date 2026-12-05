@@ -22,8 +22,9 @@ import (
 StoreReadHeadroom
 
 How many store versions past its own this binary opens (#3091, part 2
-of #3082). 0 until part 4 (#3093) turns it on, which keeps today's
-rule: exactly CurrentVersion. A store inside the window may only carry
+of #3082), turned on at 2 by part 4 (#3093): a release window may hold
+two additive steps, so a misclassified step reaches at most two
+releases back. A store inside the window may only carry
 additive steps (#3092); its newer top-level record fields survive this
 binary's writes (json.go, #3090), its meta stamps never go down
 (Store.schemaStamp, stampVersionTx), and the tables its newer layout
@@ -35,7 +36,7 @@ so far rode on a schema step (layouts 8 through 12 came with schemas
 21, 22, 25, 33 and 39), so K schema steps hold at most K layout bumps.
 ================
 */
-const StoreReadHeadroom = 0
+const StoreReadHeadroom = 2
 
 // StoreReadMaxVersion is the newest schema this binary opens: the top of
 // the read window, as the release contract publishes it.
@@ -109,6 +110,9 @@ func loadDB(db *sql.DB, current int, currentLayout int, headroom int) (*loadedDB
 		if err := validateEconomyLedger(db); err != nil {
 			return nil, fmt.Errorf("validating economy ledger: %w", err)
 		}
+		if err := validateItemLedger(db); err != nil {
+			return nil, fmt.Errorf("validating item ledger: %w", err)
+		}
 	}
 	if currentLayout >= 11 {
 		if err := validateNameReservations(db); err != nil {
@@ -125,6 +129,16 @@ func loadDB(db *sql.DB, current int, currentLayout int, headroom int) (*loadedDB
 			return nil, fmt.Errorf("validating trade history: %w", err)
 		}
 	}
+	// Each validator runs from the layout that creates its tables: the
+	// offline upgrader loads an older source at its own layout.
+	if currentLayout >= 15 {
+		if err := validateEarnedSilk(db); err != nil {
+			return nil, fmt.Errorf("validating earned silk: %w", err)
+		}
+		if err := validateSilkHistoryEarned(db); err != nil {
+			return nil, fmt.Errorf("validating silk history: %w", err)
+		}
+	}
 	out := &loadedDB{
 		characters:   map[string][]*domain.Character{},
 		deleted:      map[string][]json.RawMessage{},
@@ -132,8 +146,10 @@ func loadDB(db *sql.DB, current int, currentLayout int, headroom int) (*loadedDB
 		mailboxes:    map[string]map[int64][]domain.LetterRecord{},
 		guilds:       map[string]map[int64]domain.GuildRecord{},
 		guildMembers: map[string]map[int64][]domain.GuildMemberRecord{},
-		camps:        map[string]map[int64]domain.TrainingCampRecord{},
-		campMembers:  map[string]map[int64][]domain.TrainingCampMemberRecord{},
+		// Filled from layout 20 on; an older offline load keeps it empty.
+		guildGPHistory: map[guildKey][]domain.GuildGPHistoryEntry{},
+		camps:          map[string]map[int64]domain.TrainingCampRecord{},
+		campMembers:    map[string]map[int64][]domain.TrainingCampMemberRecord{},
 		// Filled from layout 11 on; an older offline load keeps it empty.
 		nameReservations: map[string]map[string]NameReservation{},
 		meta:             Meta{NextCharID: map[string]int64{}, NextGuildID: map[string]int64{}},
@@ -298,11 +314,12 @@ func loadDB(db *sql.DB, current int, currentLayout int, headroom int) (*loadedDB
 		if err := guildRows.Scan(&division, &guildID, &record); err != nil {
 			return nil, err
 		}
-		guild := domain.GuildRecord{}
-		unknown, err := decodeRecordFields([]byte(record), &guild)
+		stored := guildRecordStored{}
+		unknown, err := decodeRecordFields([]byte(record), &stored)
 		if err != nil {
 			return nil, fmt.Errorf("division %s guild %d record: %w", division, guildID, err)
 		}
+		guild := unpackGuildRecord(stored)
 		keepResidue(&out.residues.guilds, groupResidueKey{division: division, id: guildID}, unknown)
 		if guild.ID != guildID {
 			return nil, fmt.Errorf("division %s guild table id %d disagrees with record id %d", division, guildID, guild.ID)
@@ -343,6 +360,33 @@ func loadDB(db *sql.DB, current int, currentLayout int, headroom int) (*loadedDB
 	}
 	if err := memberRows.Err(); err != nil {
 		return nil, err
+	}
+
+	// Guild GP history (the guild_gp_history table, layout 20): one
+	// row per guild holding its spends as one JSON list, newest first.
+	// Below the layout the plane stays empty, as the offline upgrade
+	// leaves it for the boot's additive step to create.
+	if currentLayout >= 20 {
+		historyRows, err := db.Query("SELECT division, guild_id, record FROM guild_gp_history ORDER BY division, guild_id")
+		if err != nil {
+			return nil, err
+		}
+		defer historyRows.Close()
+		for historyRows.Next() {
+			var division, record string
+			var guildID int64
+			if err := historyRows.Scan(&division, &guildID, &record); err != nil {
+				return nil, err
+			}
+			entries := []domain.GuildGPHistoryEntry{}
+			if err := json.Unmarshal([]byte(record), &entries); err != nil {
+				return nil, fmt.Errorf("division %s guild %d gp history record: %w", division, guildID, err)
+			}
+			out.guildGPHistory[guildKey{division: division, guildID: guildID}] = entries
+		}
+		if err := historyRows.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Training camps (the training_camps + training_camp_members tables).

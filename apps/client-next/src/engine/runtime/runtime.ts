@@ -18,8 +18,11 @@ import { createPresentationRandom } from "./random/random";
 import { worldCursor } from "@/engine/foundation/ui/world-cursor";
 import { experimentalGameplay, experimentalVideo } from "@/engine/foundation/ui/experimental-options";
 import { blindableCharacter, blindableCompanion } from "@/engine/foundation/ui/name-visibility";
+import { createNativeCadence } from "@/engine/foundation/rendering/native-cadence";
+import { isDeviceCreationRefusal } from "@/engine/foundation/rendering/device-recovery";
 import { sampleWorldClock } from "@/engine/foundation/gameplay/world-clock";
 import { createWorldDoubleClick } from "@/engine/foundation/gameplay/world-double-click";
+import type { UniqueNotifySettings } from "@/engine/foundation/gameplay/unique-status";
 import type { RawInput, WorldClickInput } from "@/engine/contracts/input";
 import { createNavigationStream } from "./navigation/navigation";
 import { createFrontend } from "./frontend/frontend";
@@ -31,18 +34,19 @@ import { createWorldStream } from "./world/world";
 import { createPresentation } from "./presentation/presentation";
 import type { SessionState } from "@/engine/contracts/session";
 import { createAssets } from "./assets/assets";
-import { createReleaseWatch } from "./release/release-watch";
+import { createReleaseWatch, releaseNotice } from "./release/release-watch";
 import { createInput } from "./input/input";
 import { createPlatform } from "./platform/platform";
+import { chatHistoryScope } from "@/engine/foundation/gameplay/chat-history";
 import { createBuildInfo } from "./build-info/build-info";
-import { createBugReport, diagnosticActors } from "./bug-report/bug-report";
+import { createBugReport, diagnosticActors, type ReportParts } from "./bug-report/bug-report";
+import { uncaughtIncidentCode } from "@/engine/contracts/network";
 import type { BugReportField } from "@/engine/contracts/bug-report";
 import { frameProbe } from "./frame-probes";
 import { createFrameWork } from "./frame-work";
 import { hiddenFrameRenders } from "@/engine/foundation/rendering/hidden-render";
 import { createFramePacing } from "./frame-pacing";
 import { createRenderer } from "./renderer/renderer";
-import { createViewer } from "./viewer/viewer";
 import { createSimulationHost } from "./simulation/host";
 import { ARROW_TURN_WORDS_PER_MS } from "@/engine/foundation/gameplay/direction-movement";
 import type { FreeCameraKeys } from "@/engine/foundation/rendering/free-camera";
@@ -130,6 +134,11 @@ export function startRuntime(
 		if ( errors.length ) throw new AggregateError( errors, "Runtime cleanup failed" );
 	}
 	try {
+		// The interface steps at the native frame rate, or at once after an
+		// interface event or a viewport or phase change (native-cadence.ts).
+		// Declared first: an interface event may arrive during setup.
+		const uiCadence = createNativeCadence();
+		let uiStepKey = "";
 		const random = createPresentationRandom( presentationSeed );
 		// Fetch-shaped failures of the last second, for the offline
 		// burst rule in reportRuntimeIncident (#2559), and when the
@@ -139,6 +148,12 @@ export function startRuntime(
 		// One asset_offline per outage window; the window's other fetch
 		// failures are the same outage, never asset failures (#2559).
 		const OFFLINE_REPORT_GAP_MS = 5000;
+		// The Interface source's standing error is an image retry in
+		// progress, whose backoff ladder tops out at 30 s (the image
+		// owner's own cap): its report is held until one failure has
+		// stood that long without recovering, so a retry the owner
+		// heals inside its ladder files nothing (#4508).
+		const INTERFACE_FAILURE_STANDING_MS = 30_000;
 		// When the current fetch-failure streak armed its offline
 		// report and when its latest failure arrived (#2869): a burst
 		// only arms the report, and fetch failures still arriving a
@@ -161,6 +176,10 @@ export function startRuntime(
 		} );
 		const presentation = own( createPresentation() );
 		let sessionState: SessionState | null = null;
+		// The chat record last written to the browser's store
+		// (chat-history.ts), as the scope and tail it was written from:
+		// an unchanged tail writes nothing.
+		let savedChatSignature = "";
 		const assets = own( createAssets() );
 		const audio = own(
 			createAudio( assets, new URL( "/", import.meta.url ).href, random, Math.trunc( performance.now() ) >>> 0 )
@@ -172,14 +191,19 @@ export function startRuntime(
 		const frameWork = createFrameWork();
 		const framePacing = createFramePacing();
 		const simulation = own( createSimulationHost() );
-		// Port-only (#1440): the local player's ground-click walk stepped on the
-		// main thread, behind the Experimental "Instant own movement" row.
+		// Port-only, not native (#1440; owner 2026-11-21: the default, no
+		// row): the local player's ground-click walk stepped on the main thread.
 		const localMover = createLocalMover();
-		let mainThreadOwnWalk = false;
 		// Simulation time zero on the frame clock, from the latest snapshot:
 		// the mover places a worker publication's pose on the frame clock with
 		// it (#1441b).
 		let simulationOriginMs: number | undefined;
+		// Port-only, not native: a Magic POP summon flower waits for its
+		// ground click. The worker owns the arm and double-click guard and
+		// publishes the arm in the gameplay state; this owner only draws the
+		// placement cursor, forwards clicks (never selecting an entity), and
+		// cancels on Escape or the secondary button.
+		const summonFlowerArmed = () => presentation.gameplay()?.summonFlowerPlacement != null;
 		const renderer = own(
 			createRenderer( canvas, random, audio.enqueue, diagnostics )
 		);
@@ -202,7 +226,23 @@ export function startRuntime(
 		*/
 		function sessionCommand( command: import("@/engine/contracts/session").SessionCommand ) {
 			if ( frontend && command.kind === "enter-world" ) {
-				if ( frontend.start() ) simulation.session( command );
+				if ( frontend.start() ) {
+					// The lines the browser kept for this character go
+					// ahead of the entry (chat-history.ts; port-only, not
+					// native - default by owner decision 2026-11-26), so
+					// the worker can spend them at its bootstrap.
+					simulation.session( {
+						kind: "chat-history",
+						name: command.character,
+						lines: platform.chatHistory(
+							chatHistoryScope( sessionState?.divisionId ?? "", command.character )
+						)
+					} );
+					// This tab entered this character: keep the mark
+					// the restore gate reads after a reload (#5496).
+					platform.saveTabCharacter( command.character );
+					simulation.session( command );
+				}
 				return;
 			}
 			if ( command.kind === "gameplay" && command.command.kind === "skill" && worldPointer ) {
@@ -224,7 +264,7 @@ export function startRuntime(
 			// goal keeps the presenter: the mover's navigation view covers
 			// one region, and the worker walks those exactly as today.
 			if (
-				seq !== undefined && mainThreadOwnWalk &&
+				seq !== undefined &&
 				command.kind === "gameplay" && command.command.kind === "move"
 			) {
 				const game = presentation.gameplay();
@@ -256,7 +296,7 @@ export function startRuntime(
 		*/
 		function reportAssetIncident(
 			code: string,
-			failure: { error: string; path?: string; transient: boolean; attempts: number; } | undefined
+			failure: { error: string; path?: string; transient: boolean; attempts: number; stack?: string; } | undefined
 		) {
 			if ( !failure ) return;
 			sessionCommand( {
@@ -265,7 +305,8 @@ export function startRuntime(
 				code,
 				message: `asset=${
 					failure.path ?? "-"
-				} transient=${failure.transient} attempts=${failure.attempts} error=${failure.error}`
+				} transient=${failure.transient} attempts=${failure.attempts} error=${failure.error}`,
+				...(failure.stack ? { stack: failure.stack } : {})
 			} );
 		}
 		// What one owner knows about its standing failure beyond the
@@ -395,6 +436,7 @@ export function startRuntime(
 		function uiEvent( event: import("@/engine/contracts/ui").UiEvent ) {
 			if ( event.kind === "video-preferences" ) {
 				framePacing.setFrameLimit( event.value.frameLimit );
+				frameWork.setFrameLimit( framePacing.frameLimit() );
 				renderer.videoOptions( event.value );
 				effectDetail = event.value.records[event.value.active][13] ?? 2;
 				normalFortressClothes = event.value.records[event.value.active][15] === 1;
@@ -406,10 +448,14 @@ export function startRuntime(
 			}
 			if ( event.kind === "camera-preferences" ) input.sight( event.value );
 			if ( event.kind === "experimental-preferences" ) {
-				mainThreadOwnWalk = event.value.mainThreadOwnWalk === true;
-				if ( !mainThreadOwnWalk ) localMover.reset();
 				renderer.experimentalVideo( experimentalVideo( event.value ) );
 				assets.hdTextures( event.value.hdTextures );
+				// Port-only, not native: off keeps the native 150-unit rail.
+				input.zoomRail( !event.value.unlimitedZoom );
+				assets.wholeGameInstall( event.value.wholeGameInstall );
+				// Port-only, not native (#3921): the crowd step for other
+				// players' skill effects, live from this save.
+				characters.otherPlayerEffects( event.value.otherPlayerEffects );
 				simulation.session( { kind: "experimental-gameplay", value: experimentalGameplay( event.value ) } );
 			}
 			if ( event.kind === "audio-preferences" ) audio.options( event.value );
@@ -421,6 +467,15 @@ export function startRuntime(
 			if ( event.kind === "activate" && event.id === "world-load-retry" ) {
 				world.retry();
 				navigation.retry();
+				return;
+			}
+			// Port-only: the platform's secondary button cancels an armed
+			// flower placement (see the pointer handler in platform.ts). The
+			// worker owns the arm, so the cancel is always safe.
+			if ( event.kind === "activate" && event.id === "summon-flower-cancel" ) {
+				if ( summonFlowerArmed() ) {
+					simulation.session( { kind: "gameplay", command: { kind: "summon-flower-cancel" } } );
+				}
 				return;
 			}
 			if ( frontend && event.kind === "activate" ) {
@@ -470,7 +525,16 @@ export function startRuntime(
 					return;
 				}
 			}
-			if ( event.kind === "key" && event.code === "Escape" ) frontend.dialogAction( "dock:warning-cancel" );
+			if ( event.kind === "key" && event.code === "Escape" ) {
+				// Port-only, not native: Escape while a flower is armed is the
+				// placement's cancel alone. The key event does not reach the
+				// UI handler, so no window closes and no menu opens.
+				if ( summonFlowerArmed() ) {
+					simulation.session( { kind: "gameplay", command: { kind: "summon-flower-cancel" } } );
+					return;
+				}
+				frontend.dialogAction( "dock:warning-cancel" );
+			}
 			if ( event.kind === "hover" && event.id?.startsWith( "create:" ) ) {
 				frontend.creationAction( "create:explain", event.id.split( ":" )[1] );
 			}
@@ -481,6 +545,7 @@ export function startRuntime(
 				}
 			}
 			ui.event( event );
+			uiCadence.reset();
 		}
 		// Hosted deployments route /api to Agent. A build-time override supports a
 		// separate same-site API origin; query overrides are restricted to development.
@@ -492,13 +557,48 @@ export function startRuntime(
 		const buildInfo = own(
 			createBuildInfo( apiBase, import.meta.env.SRO_CLIENT_REVISION, import.meta.env.SRO_CLIENT_SUBJECT )
 		);
+		// The reporter's filing lane (#4109): the composed report goes to
+		// the session owner as a command, and the reporter's wait reads
+		// the answer from the session state the host publishes.
+		let bugReportOperation = 0;
 		const bugReport = own(
 			createBugReport( {
 				canvas,
 				apiBase,
+				session: {
+					file: ( parts: ReportParts ): number => {
+						const operationId = ++bugReportOperation;
+						simulation.session( {
+							kind: "bug-report",
+							operationId,
+							description: parts.description,
+							meta: parts.meta,
+							...(parts.diagnostics ? { diagnostics: parts.diagnostics } : {}),
+							...(parts.media ? { mediaField: parts.media.field, media: parts.media.blob } : {})
+						} );
+						return operationId;
+					},
+					wake: () => simulation.delivery(),
+					failed: () => simulation.error() !== null
+				},
 				gpu: () => renderer.adapterFacts(),
+				gpuAllocations: () => renderer.gpuAllocations(),
+				renderer: () => renderer.startState(),
 				network: () => simulation.netJournal(),
 				assets: () => assets.snapshot?.(),
+				// An uncaught error never reached an incident, only a bug
+				// report the player had to file, so the stack overflow of
+				// #3684 stayed unlocated for a week (#3425): the first throw
+				// of each distinct failure files one, redacted (journal.ts
+				// uncaughtFailure), with its own frames as the stack.
+				firstError: failure =>
+					sessionCommand( {
+						kind: "client-report",
+						incidentKind: "runtime",
+						code: uncaughtIncidentCode( failure ),
+						message: failure.message,
+						stack: failure.frames.join( "\n" ) || undefined
+					} ),
 				context: (): readonly BugReportField[] => {
 					const game = presentation.gameplay();
 					const local = game?.localGid ? presentation.read( game.localGid ) : undefined;
@@ -558,6 +658,17 @@ export function startRuntime(
 				saveVideo: value => platform.saveVideoOptions( value ),
 				saveBlocks: value => platform.saveChatBlocks( value ),
 				saveQuickslots: value => platform.saveQuickslotOptions( value ),
+				// Port-only, not native (v1.696 interface, #5118): scope at the time of each request.
+				loadV1696Quickslots: (): unknown =>
+					platform.v1696Quickslots(
+						chatHistoryScope( sessionState?.divisionId ?? "", sessionState?.character ?? "" )
+					),
+				saveV1696Quickslots: value =>
+					platform.saveV1696Quickslots(
+						chatHistoryScope( sessionState?.divisionId ?? "", sessionState?.character ?? "" ),
+						value
+					),
+				claimAltDigits: on => platform.claimAltDigits( on ), // Port-only, not native (v1.696 interface, #5118): second-bar keys.
 				extensions: {
 					bugReport,
 					setRenderMode: ( mode, enabled ) => renderer.setWorldRenderMode( mode, enabled ),
@@ -577,7 +688,10 @@ export function startRuntime(
 					pickCrestImage: (): Promise<Uint8Array | null> => platform.pickCrestImage(),
 					playSoundByName: name => audio.playByName( name ),
 					saveExperimental: value => platform.saveExperimentalOptions( value ),
-					saveWindowPositions: value => platform.saveWindowPositions( value )
+					saveWindowPositions: value => platform.saveWindowPositions( value ),
+					uniqueNotifyBook: (): Readonly<Record<string, UniqueNotifySettings>> => platform.uniqueNotifyBook(),
+					saveUniqueNotify: ( character: string, value: UniqueNotifySettings ): void =>
+						platform.saveUniqueNotify( character, value )
 				}
 			} )
 		);
@@ -672,7 +786,7 @@ export function startRuntime(
 					-ARROW_TURN_WORDS_PER_MS :
 					0;
 			const predicted = ( key: "up" | "left" | "right", down: boolean, seq: number | undefined ) => {
-				const drawn = mainThreadOwnWalk && seq !== undefined ?
+				const drawn = seq !== undefined ?
 					characters.drawnPose( presentation.gameplay()?.localGid ?? 0 ) :
 					undefined;
 				if ( seq === undefined || !drawn ) return;
@@ -718,6 +832,24 @@ export function startRuntime(
 		}
 		/*
 		================
+		worldPlayerMenu
+
+		Pick only another player; selection belongs to the UI after its modal gates.
+		================
+		*/
+		function worldPlayerMenu( x: number, y: number, uiX: number, uiY: number ) {
+			// Port-only, not native (v1.696 interface, #5118): right-click target menu (0x7ebd10).
+			const game = presentation.gameplay();
+			if ( frontend.snapshot().phase !== "world" || sessionState?.phase !== "world" || !game?.localGid ) return;
+			const gid = renderer.pickEntity( x, y, game.localGid, input.blindHeld() );
+			if ( gid === null || gid === game.localGid ) return;
+			const entity = presentation.read( gid );
+			if ( entity?.kind !== "player" ) return;
+			ui.event( { kind: "player-menu", gid, x: uiX, y: uiY } );
+			uiCadence.reset();
+		}
+		/*
+		================
 		worldClick
 		================
 		*/
@@ -745,16 +877,42 @@ export function startRuntime(
 			const local = presentation.read( game.localGid );
 			// 6989A5 -> 6813E0: a dead player's own corpse remains clickable;
 			// selecting it reopens confirmation type 3 without a gameplay packet.
+			// This precedes the placement: a dead player's arm is already
+			// cancelled, and the corpse click keeps its native meaning.
 			if ( local?.appearanceState?.[0] === 2 ) {
 				const corpse = renderer.pickEntity( x, y, 0, input.blindHeld(), true );
-				if ( corpse === game.localGid ) ui.event( { kind: "world-select", gid: corpse } );
+				if ( corpse === game.localGid ) {
+					ui.event( { kind: "world-select", gid: corpse } );
+					uiCadence.reset();
+				}
+				return;
+			}
+			// Port-only, not native: a placing flower takes the left click as
+			// its ground point, whatever stands under the cursor. It never
+			// selects or approaches an entity, so the click cannot desync the
+			// worker's arm. A browser dblclick is ignored; the worker owns
+			// double-click suppression so an in-flight inventory transaction or
+			// a coalesced same-slot re-arm cannot wedge this owner.
+			if ( game.summonFlowerPlacement ) {
+				if ( doubleClick ) return;
+				const placing = renderer.pickGround( x, y );
+				simulation.session( {
+					kind: "gameplay",
+					command: placing ?
+						{ kind: "ground-move", query: placing } :
+						{ kind: "summon-flower-cancel" }
+				} );
 				return;
 			}
 			// 698740: SHIFT sets 692680's filter flag, which also takes dead
 			// players (a corpse to select, or to whisper).
 			const gid = renderer.pickEntity( x, y, game.localGid, input.blindHeld(), shift ),
 				entity = gid === null ? null : presentation.read( gid ),
-				attackable = entity?.kind === "monster" && entity.appearanceState?.[0] !== 2,
+				// 85FB20 publishes the attack-flags word: a spawn that
+				// published none (a Magic POP summon flower) is never
+				// engaged.
+				attackable = entity?.kind === "monster" && entity.appearanceState?.[0] !== 2 &&
+					((entity.attackFlags ?? 0x10) & 0x10) !== 0,
 				now = performance.now();
 			// A browser dblclick after a promoted pair would attack a second time.
 			const attack = doubleClick ?
@@ -764,6 +922,7 @@ export function startRuntime(
 				// 698924 retains VK_SHIFT; 698BFD gates whisper prefill after selection.
 				if ( shift && !doubleClick && entity.kind === "player" ) {
 					ui.event( { kind: "whisper-target", gid: entity.gid } );
+					uiCadence.reset();
 				}
 				// 698740 -> 693E50: a press on another player may attack it; the
 				// worker decides against the selection this press is about to
@@ -781,7 +940,7 @@ export function startRuntime(
 						kind: "gameplay",
 						command: { kind: "select", gid: entity.gid }
 					} );
-					const drawn = mainThreadOwnWalk && seq !== undefined ?
+					const drawn = seq !== undefined ?
 						characters.drawnPose( game.localGid ) :
 						undefined;
 					if ( seq !== undefined && drawn ) {
@@ -808,7 +967,7 @@ export function startRuntime(
 						kind: "gameplay",
 						command: { kind: "pickup", gid: entity.gid }
 					} );
-					const drawn = mainThreadOwnWalk && seq !== undefined ?
+					const drawn = seq !== undefined ?
 						characters.drawnPose( game.localGid ) :
 						undefined;
 					if ( seq !== undefined && drawn ) {
@@ -821,13 +980,14 @@ export function startRuntime(
 			const query = renderer.pickGround( x, y );
 			if ( query && game.pose ) {
 				const seq = simulation.session( { kind: "gameplay", command: { kind: "ground-move", query } } );
-				const drawn = mainThreadOwnWalk && seq !== undefined ?
+				const drawn = seq !== undefined ?
 					characters.drawnPose( game.localGid ) :
 					undefined;
 				if ( seq !== undefined && drawn ) localMover.click( { seq, query, drawn, now }, moverWorld() );
 			}
 		}
 		let worldPointer: readonly [number, number] | null = null, hoveredEntity: number | null = null;
+		const hoverCadence = createNativeCadence();
 		let readySent = false;
 		// The display stopped asking for frames while the document stays visible.
 		let starved = false;
@@ -954,16 +1114,16 @@ export function startRuntime(
 			);
 		}
 		const characters = own(
-			createCharacterPresentation(
+			createCharacterPresentation( {
 				assets,
 				renderer,
-				new URL( "/", import.meta.url ).href,
-				audio.enqueue,
+				origin: new URL( "/", import.meta.url ).href,
+				play: audio.enqueue,
 				random,
-				world.soundSurface,
-				presentation,
-				audio.effectsEnabled
-			)
+				soundSurface: world.soundSurface,
+				health: presentation,
+				soundEnabled: audio.effectsEnabled
+			} )
 		);
 		// Platform installation publishes saved preferences synchronously. Install
 		// it after every recipient exists, before accepting browser input.
@@ -980,11 +1140,17 @@ export function startRuntime(
 				point => {
 					worldPointer = point;
 					frontend.pointer( point );
-				}
+				},
+				summonFlowerArmed,
+				worldPlayerMenu
 			)
 		);
 		platform.setMovementDump( bugReport.dumpMovement );
 		platform.setAssetDump( () => ({ assets: assets.snapshot?.(), audio: audio.snapshot() }) );
+		// This tab's last-entered character, for the session's restore
+		// gate (#5496): offered before browser input is accepted, so it
+		// precedes any title command this page will send.
+		simulation.session( { kind: "tab-character", name: platform.tabCharacter() } );
 		// Offers a refresh once a newer client release is live (release-watch.ts).
 		const releaseWatch = own(
 			createReleaseWatch( assets, new URL( RELEASE_PAGE, location.origin ).href, platform.runningEntry() )
@@ -994,6 +1160,12 @@ export function startRuntime(
 		let workerDebtMs = 0;
 		const frameHistory: number[] = [], cpuHistory: number[] = [];
 		let lastFrameAt = 0, lastTelemetry = 0;
+		// The last telemetry window's queue-work totals (#4392): the next
+		// window's per-frame rates are the difference over the frames between.
+		let lastGpuWork: {
+			frameId: number;
+			totals: import("@/engine/foundation/rendering/gpu-work").GpuWorkTotals;
+		} | undefined;
 		const stageTotals: Record<string, number> = {};
 		let stageAt = 0, stageFrames = 0;
 		/*
@@ -1055,6 +1227,8 @@ export function startRuntime(
 				// Input is delivered even when this display refresh needs no new draw.
 				const commands = input.drain();
 				if ( commands ) simulation.sendInput( commands );
+				// Paced-out refreshes still measure the display period for the budget.
+				frameWork.display( now, visible );
 				if ( !framePacing.admit( now, visible ) ) {
 					raf = requestAnimationFrame( displayFrame );
 					return;
@@ -1097,7 +1271,10 @@ export function startRuntime(
 					return;
 				}
 				const state = simulation.pollSession();
-				if ( state ) sessionState = state;
+				if ( state ) {
+					sessionState = state;
+					characters.crestSource( state.marksBase, state.crestPrefix );
+				}
 				const batch = simulation.pollWorld();
 				if ( batch ) {
 					try {
@@ -1130,6 +1307,24 @@ export function startRuntime(
 							}
 						}
 						simulation.ackWorld( batch.sequence );
+						// Port-only (chat-history.ts; default by owner decision
+						// 2026-11-26): the presented log is the browser's
+						// record of the conversation. Write it when its tail
+						// moved; an empty log writes nothing, so a departure
+						// never erases the record a reload will restore.
+						const chatLines = presentation.gameplay()?.chat?.lines;
+						if (
+							sessionState?.phase === "world" && sessionState.character &&
+							chatLines && chatLines.length > 0
+						) {
+							const scope = chatHistoryScope( sessionState.divisionId ?? "", sessionState.character );
+							const signature = scope + ":" + chatLines.length + ":" +
+								(chatLines[chatLines.length - 1]?.sequence ?? 0);
+							if ( signature !== savedChatSignature ) {
+								savedChatSignature = signature;
+								platform.saveChatHistory( scope, chatLines );
+							}
+						}
 					} catch ( error ) {
 						platform.report( `Runtime failed: World publication: ${String( error )}`, error );
 						dispose();
@@ -1194,7 +1389,7 @@ export function startRuntime(
 				);
 				const decal = presentation.gameplay()?.selectionDecal;
 				const followed = decal?.kind === "target" ? presentation.read( decal.gid ) : undefined;
-				// Port-only, not native (Experimental "Dungeon character PVS"): the
+				// Port-only, not native (former Experimental "Dungeon character PVS"): the
 				// ring belongs to the published body, so a target standing in a
 				// room this frame's room does not draw shows no ring either.
 				const followedMount = followed?.mountedOn !== undefined ?
@@ -1269,7 +1464,7 @@ export function startRuntime(
 				const moverGid = presentation.gameplay()?.localGid ?? 0;
 				characters.ownMover(
 					moverGid,
-					mainThreadOwnWalk ? moverFrame( now ) : { kind: "idle" },
+					moverFrame( now ),
 					presentation.entities().find( entity => entity.gid === moverGid )?.mountedOn || undefined
 				);
 				characters.step(
@@ -1286,7 +1481,11 @@ export function startRuntime(
 					effectDetail,
 					worldPresented && input.blindHeld(),
 					sessionState?.nativeServerName,
-					normalFortressClothes
+					normalFortressClothes,
+					{
+						jobSuitHidesArmor: sessionState?.jobSuitHidesArmor === true,
+						moonlitThiefSuit: sessionState?.moonlitThiefSuit === true
+					}
 				);
 				markStage( "character-presentation" );
 				ui.mallPreviewState( characters.mallPreviewState() );
@@ -1385,7 +1584,12 @@ export function startRuntime(
 					(Number( localReady ) + Number( navReady ) + world.progress() + Number( audio.ready() ) +
 						Number( baselineReady )) / 5;
 				markStage( "world-stream" );
-				const semantics = ui.step(
+				const viewport = platform.readUiViewport(),
+					stepKey = frontendState.phase + ":" + (sessionState?.phase ?? "") + ":" + viewport.width + "x" +
+						viewport.height + ":" + visibleAgain;
+				if ( stepKey !== uiStepKey ) uiCadence.reset();
+				uiStepKey = stepKey;
+				const semantics = !uiCadence.due( now ) ? null : ui.step(
 					{
 						worldError: world.error() ?? navigation.error(),
 						worldRetrying: world.error() ? world.reconnecting() : navigation.reconnecting(),
@@ -1448,9 +1652,11 @@ export function startRuntime(
 					world.retryTransient();
 					navigation.retryTransient();
 				}
-				releaseWatch.step( now, phaseTrigger || visibleAgain );
-				// A server's 426 is the same news, learned from a refused request.
-				platform.presentUpdate( releaseWatch.newerAvailable() || sessionState?.releaseOutdated === true );
+				// A server's 426 is the same news, learned from a refused request; it
+				// says the server moved, not that the page has (release-watch.ts).
+				const releaseRefused = sessionState?.releaseOutdated === true;
+				releaseWatch.step( now, phaseTrigger || visibleAgain, releaseRefused );
+				platform.presentUpdate( releaseNotice( releaseWatch.newerAvailable(), releaseRefused ) );
 				markStage( "ui" );
 				renderer.setDamageText( characters.damageText() );
 				// Hidden maintenance still acknowledges every ordered publication, but
@@ -1463,7 +1669,10 @@ export function startRuntime(
 					renderer.frame( platform.readViewport(), now / 1000, frameId, frameProbe() ) :
 					undefined;
 				if ( rendered ) {
+					// The awaited readback is not frame CPU time (frame-work.ts).
+					frameWork.suspend();
 					await rendered;
+					frameWork.resume();
 				} else if ( !visible ) {
 					// BUG-070: without a frame the release half of retirement never
 					// ran, so a hidden tab kept retired scenes, draws and texture
@@ -1474,22 +1683,34 @@ export function startRuntime(
 				markStage( "render-preparation-submit" );
 				renderer.setTeleportGates( worldPresented ? presentation.entities() : [] );
 				const hoverLocal = presentation.gameplay()?.localGid,
-					hoverGid = visible && diagnostics.hoverPicking !== false && worldPointer &&
-							frontendState.phase === "world" &&
-							hoverLocal &&
-							!ui.blocks(
-								worldPointer[0] * platform.readUiViewport().width,
-								worldPointer[1] * platform.readUiViewport().height
-							) ?
-						renderer.pickEntity( worldPointer[0], worldPointer[1], hoverLocal, input.blindHeld() ) :
-						null;
+					hoverAllowed = visible && diagnostics.hoverPicking !== false && worldPointer &&
+						frontendState.phase === "world" &&
+						hoverLocal &&
+						// 67CCA0: the camera-drag press clears the hover window and
+						// resets the cursor mode (case WM_RBUTTONDOWN, SetCursorMode -1),
+						// and the orbit pins the cursor (SetCursorPos to the press
+						// point); no hover target is shown until the button is released,
+						// so an orbit picks nothing (#4692).
+						!input.orbiting() &&
+						!ui.blocks(
+							worldPointer[0] * platform.readUiViewport().width,
+							worldPointer[1] * platform.readUiViewport().height
+						);
+				if ( !hoverAllowed ) hoverCadence.reset();
+				// native-cadence.ts: picked at the native 60 Hz, not every frame.
+				const hoverGid = !hoverAllowed ?
+					null :
+					hoverCadence.due( now ) ?
+					renderer.pickEntity( worldPointer![0], worldPointer![1], hoverLocal!, input.blindHeld() ) :
+					hoveredEntity;
 				hoveredEntity = hoverGid;
 				platform.presentWorldCursor(
 					ui.cursor() ?? worldCursor(
 						hoverGid === null ? undefined : presentation.read( hoverGid ),
 						hoverLocal ? presentation.read( hoverLocal ) : undefined,
 						false,
-						input.altHeld()
+						input.altHeld(),
+						summonFlowerArmed()
 					)
 				);
 				markStage( "hover" );
@@ -1503,7 +1724,16 @@ export function startRuntime(
 				);
 				markStage( "audio" );
 				if ( renderer.phase() === "failed" ) {
-					platform.report( `Renderer failed: ${renderer.error()}` );
+					// #4882: a device the browser refuses to create survives
+					// a tab reload (the GPU process keeps it), so name the
+					// one cure. The incident below keeps the raw error.
+					const rendererError = renderer.error();
+					platform.report(
+						`Renderer failed: ${rendererError}` +
+							(isDeviceCreationRefusal( rendererError ) ?
+								" Fully close and reopen your browser — reloading this tab is not enough." :
+								"")
+					);
 					// #2337: the on-screen renderer error is cut off, so before
 					// disposing, file the full error text and the adapter facts
 					// as an incident. Best-effort: a dead session must not stop
@@ -1518,10 +1748,12 @@ export function startRuntime(
 								` degraded=${facts.degradedPipelines.join( "+" )}` :
 								"") :
 							"unknown";
+						const stack = renderer.errorStack();
 						reportAssetIncident( "renderer_failed", {
 							error: `${renderer.error() ?? "renderer failed"} | adapter: ${adapter}`,
 							transient: false,
-							attempts: 0
+							attempts: 0,
+							...(stack ? { stack } : {})
 						} );
 					} catch {
 						// The session may already be gone; dispose proceeds.
@@ -1533,7 +1765,7 @@ export function startRuntime(
 				// frame cost; the callback span is this runtime's share of it.
 				if ( lastFrameAt ) sample( frameHistory, now - lastFrameAt );
 				lastFrameAt = now;
-				const cpuMs = performance.now() - cpuStart;
+				const cpuMs = frameWork.cpuMs();
 				sample( cpuHistory, cpuMs );
 				frameWork.recordCpu( cpuMs );
 				frameProbe()?.characterCount( "cpu-ms", cpuMs );
@@ -1541,6 +1773,26 @@ export function startRuntime(
 				if ( frameHistory.length && now - lastTelemetry >= TELEMETRY_INTERVAL_MS ) {
 					lastTelemetry = now;
 					const frameMs = average( frameHistory ), drawn = renderer.characterStats();
+					const gpuWorkTotals = renderer.gpuWork();
+					let workSample: {
+						submitsPerFrame: number;
+						uploadsPerFrame: number;
+						uploadKiBPerFrame: number;
+					} | undefined;
+					if ( lastGpuWork && frameId > lastGpuWork.frameId ) {
+						const frames = frameId - lastGpuWork.frameId,
+							submits = gpuWorkTotals.submits - lastGpuWork.totals.submits,
+							uploads = gpuWorkTotals.uploadWrites - lastGpuWork.totals.uploadWrites,
+							bytes = gpuWorkTotals.uploadBytes - lastGpuWork.totals.uploadBytes;
+						if ( submits >= 0 && uploads >= 0 && bytes >= 0 ) {
+							workSample = {
+								submitsPerFrame: submits / frames,
+								uploadsPerFrame: uploads / frames,
+								uploadKiBPerFrame: bytes / frames / 1024
+							};
+						}
+					}
+					lastGpuWork = { frameId, totals: gpuWorkTotals };
 					platform.presentTelemetry( {
 						overload: frameWork.stats(),
 						frameId,
@@ -1550,6 +1802,7 @@ export function startRuntime(
 							) :
 							undefined,
 						gpu: renderer.gpuTiming(),
+						work: workSample,
 						fps: frameMs > 0 ? 1000 / frameMs : 0,
 						frameMs,
 						p95FrameMs: percentile( frameHistory, 0.95 ),
@@ -1580,7 +1833,7 @@ export function startRuntime(
 					runtimeErrors.update( "Navigation", navigation.reconnecting() ? null : navigation.error() );
 					runtimeErrors.update( "World", world.reconnecting() ? null : world.error() );
 					runtimeErrors.update( "Audio", audio.error() );
-					runtimeErrors.update( "Interface", ui.resourceError() );
+					runtimeErrors.updateHeld( "Interface", ui.resourceError(), now, INTERFACE_FAILURE_STANDING_MS );
 					const assetHealth = assets.health();
 					runtimeErrors.update( "Assets", assetHealth.phase === "failed" ? assetHealth.error : null );
 					runtimeErrors.update( "Frontend", frontendState.error );
@@ -1594,7 +1847,7 @@ Frontend: ${frontendState.phase}
 Frontend error: ${frontendState.error ?? "none"}
 Frontend loading: ${frontendState.loadingStatus ?? "none"}; dock ready: ${characters.dockReady()}
 Dock pick: ${lastDockPick}
-Characters: ${renderer.characterStats().actors} actors, ${renderer.characterStats().draws} draws; ${
+Characters: ${renderer.characterStats().actors} actors (${characters.shownCharacters()} shown), ${renderer.characterStats().draws} draws; ${
 						characters.error() ?? "running"
 					}
 Navigation: ${navigation.error() ?? navigation.phase()}; admitted ${presentation.gameplay()?.navigationRegion ?? "none"}
@@ -1651,6 +1904,7 @@ World admission: ${renderer.worldStats().sceneId ?? "none"}; ${renderer.worldSta
 			dispose,
 			audioSnapshot: () => audio.snapshot(),
 			gpuTiming: () => renderer.gpuTiming(),
+			gpuWork: () => renderer.gpuWork(),
 			retryWorld: () => {
 				world.retry();
 				navigation.retry();
@@ -1663,6 +1917,10 @@ World admission: ${renderer.worldStats().sceneId ?? "none"}; ${renderer.worldSta
 			berserkGauge: () => characters.orbGauge(),
 			characterActors: () => renderer.characterActors(),
 			characterStats: () => renderer.characterStats( true ),
+			worldStats: () => renderer.worldStats(),
+			// The native graphic options' draw switches (graphic-options.ts), for
+			// a bench that weighs what each category costs the GPU (--hide).
+			setRenderMode: ( mode: number, enabled: boolean ) => renderer.setWorldRenderMode( mode, enabled ),
 			characterCullCensus: () => renderer.characterStats( true, true ),
 			camera: () => input.camera(),
 			worldView: () => renderer.worldView(),
@@ -1676,62 +1934,4 @@ World admission: ${renderer.worldStats().sceneId ?? "none"}; ${renderer.worldSta
 		}
 		throw error;
 	}
-}
-
-/*
-================
-startViewerRuntime
-
-Port-only, not native (docs/guides/VIEWER.md): the embeddable 3D viewer page. It
-creates only the owners one drawn model needs (assets, renderer and the
-character presentation, as startRuntime builds them) and drives
-viewer/viewer.ts by animation frames only while it asks for them: an idle
-interactive view costs nothing until input wakes it. The owners are
-disposed when the viewer is done. No session, input, audio or UI.
-================
-*/
-export function startViewerRuntime( canvas: HTMLCanvasElement, picture: HTMLCanvasElement, search: string ): void {
-	const random = createPresentationRandom( 1 );
-	const assets = createAssets();
-	const renderer = createRenderer( canvas, random );
-	// Port-only: as startRuntime, the asset owner learns the device's
-	// texture features once, so a native texture read never waits on an
-	// answer this page would never give (texture-variants.ts, #2772).
-	void renderer.textureFeatures().then( features => assets.textureFeatures( features ) );
-	const characters = createCharacterPresentation(
-		assets,
-		renderer,
-		new URL( "/", import.meta.url ).href,
-		() => {},
-		random
-	);
-	let scheduled = false, disposed = false;
-	/*
-	================
-	viewerFrame
-	================
-	*/
-	const viewerFrame = ( now: number ) => {
-		scheduled = false;
-		const next = viewer.frame( now );
-		if ( next === "draw" ) wake();
-		else if ( next === "done" ) {
-			disposed = true;
-			characters.dispose();
-			renderer.dispose();
-			assets.dispose();
-		}
-	};
-	/*
-	================
-	wake
-	================
-	*/
-	const wake = () => {
-		if ( scheduled || disposed ) return;
-		scheduled = true;
-		requestAnimationFrame( viewerFrame );
-	};
-	const viewer = createViewer( { canvas, picture, search, renderer, characters, wake } );
-	wake();
 }

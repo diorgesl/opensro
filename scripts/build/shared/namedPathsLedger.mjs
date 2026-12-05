@@ -28,9 +28,12 @@ file and saves no ledger.
 ===========================================================================
 */
 import { readFile, stat } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import { buildStatePath } from "../../lib/generatedRoot.mjs";
+import { GZIP_SUFFIX } from "./compressionUtils.mjs";
 import { fileHashCacheDisabled, openFileHashCache } from "./fileHashCache.mjs";
 import { readJsonOrUndefined } from "./jsonOut.mjs";
+import { untracked } from "../graph/reads.mjs";
 import { writeStateJson } from "./stateFile.mjs";
 
 const LEDGER_FORMAT = "sro-named-paths-ledger";
@@ -78,6 +81,27 @@ export function namedPublicPaths( text ) {
 
 /*
 ================
+existingForm
+
+The file that holds absolutePath's bytes: the file itself, else for a
+.json its .json.gz, else null.
+================
+*/
+async function existingForm( absolutePath ) {
+	for ( const file of [ absolutePath, absolutePath + GZIP_SUFFIX ] ) {
+		if ( file !== absolutePath && !absolutePath.toLowerCase().endsWith( ".json" ) ) break;
+		try {
+			await stat( file );
+			return file;
+		} catch ( error ) {
+			if ( error?.code !== "ENOENT" ) throw error;
+		}
+	}
+	return null;
+}
+
+/*
+================
 openNamedPathsLedger
 
 A ledger over its own hash cache and ledger files. options.statePath and
@@ -92,7 +116,11 @@ export async function openNamedPathsLedger( options = {} ) {
 	);
 	// sha256 -> { paths, unseen }: unseen counts saves since a process asked.
 	const known = Object.create( null );
-	const parsed = fileHashCacheDisabled() ? undefined : await readJsonOrUndefined( statePath );
+	// Read outside every read scope, as fileHashCache.mjs reads its cache: the
+	// ledger is a memo checked against each file's own digest, and the build
+	// rewrites it, so recorded as an input it reran its reader every build
+	// (the outdoor-world lane in the e7d2fcdf7 release staging).
+	const parsed = fileHashCacheDisabled() ? undefined : await untracked( () => readJsonOrUndefined( statePath ) );
 	if (
 		parsed?.format === LEDGER_FORMAT && parsed?.version === LEDGER_VERSION &&
 		parsed?.pattern === REFERENCED_PUBLIC_PATH.source && parsed.named
@@ -103,23 +131,23 @@ export async function openNamedPathsLedger( options = {} ) {
 	return {
 		/*
 		The paths absolutePath names, or undefined when it does not exist.
+		A .json published as its .json.gz alone (world/constants.mjs
+		isGzipPrimaryJson) is read from the .gz, so its references count as
+		named like any other manifest's. The hash is of the bytes on disk.
 		*/
 		async namedPaths( absolutePath ) {
-			let fileStat;
-			try {
-				fileStat = await stat( absolutePath );
-			} catch ( error ) {
-				if ( error?.code === "ENOENT" ) return undefined;
-				throw error;
-			}
-			const digest = hashCache.peekFileHash( absolutePath, fileStat );
+			const file = await existingForm( absolutePath );
+			if ( !file ) return undefined;
+			const fileStat = await stat( file );
+			const digest = hashCache.peekFileHash( file, fileStat );
 			if ( digest && known[digest] ) {
 				seen.add( digest );
 				return known[digest].paths;
 			}
-			const bytes = await readFile( absolutePath );
-			const paths = namedPublicPaths( bytes.toString( "utf8" ) );
-			const sha256 = hashCache.noteFileBytes( absolutePath, fileStat, bytes );
+			const bytes = await readFile( file );
+			const text = file === absolutePath ? bytes : gunzipSync( bytes );
+			const paths = namedPublicPaths( text.toString( "utf8" ) );
+			const sha256 = hashCache.noteFileBytes( file, fileStat, bytes );
 			known[sha256] = { paths, unseen: 0 };
 			seen.add( sha256 );
 			return paths;

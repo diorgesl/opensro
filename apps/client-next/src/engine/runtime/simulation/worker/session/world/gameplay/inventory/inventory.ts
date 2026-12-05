@@ -8,16 +8,38 @@ Child owners handle process-specific state while this owner commits item rows.
 
 ===========================================================================
 */
-import { AVATAR_STORAGE_CAPACITY, avatarSlotFits, isAvatarItem } from "@/engine/foundation/gameplay/avatar-socket";
+import {
+	AVATAR_STORAGE_CAPACITY,
+	avatarSlotFits,
+	isAvatarItem,
+	isSpiritItem,
+	SPIRIT_SLOT
+} from "@/engine/foundation/gameplay/avatar-socket";
+import { spiritWoke } from "@/engine/foundation/gameplay/spirit-effects";
 import {
 	companionItemUseNotice,
 	cosItemUseTail,
+	isSummonFlower,
+	summonFlowerTail,
 	type CosItemUseContext
 } from "@/engine/foundation/gameplay/cos-item-use";
 import { globalChatTail, isGlobalChatItem } from "@/engine/foundation/gameplay/global-chat";
 import { isTradeGoods } from "@/engine/foundation/gameplay/specialty-deal";
 import { type ChatLinkRef, encodeChatLinkRefs } from "@/engine/foundation/gameplay/chat-item-links";
 import { isNameChangeScrollItem, nameChangeTail } from "@/engine/foundation/gameplay/name-change";
+import { isWeaponSwitchScroll, weaponSwitchTail } from "@/engine/foundation/gameplay/weapon-switch";
+import { raceSwitchKindOf, raceSwitchTail } from "@/engine/foundation/gameplay/race-switch";
+import {
+	applyMagicCubeConsumeLocal,
+	applyMagicCubePopLocal,
+	applyMagicCubePushLocal,
+	encodeMagicCubePop,
+	encodeMagicCubePush,
+	isMagicCube,
+	MAGIC_CUBE_MOVE_CONSUME,
+	MAGIC_CUBE_MOVE_POP,
+	MAGIC_CUBE_MOVE_PUSH
+} from "@/engine/foundation/gameplay/magic-cube";
 import {
 	nativeStackIdentity,
 	planContainerMove,
@@ -46,6 +68,7 @@ import { cosQuickDestination, cosTransferRequest, planCosTransfer } from "@/engi
 import {
 	storageMoveRequest,
 	storageMoveResult,
+	STORAGE_GOLD_DEPOSIT,
 	STORAGE_MOVE_ROOM,
 	STORAGE_MOVE_DEPOSIT,
 	STORAGE_MOVE_WITHDRAW,
@@ -57,6 +80,7 @@ import { createAlchemy, stoneDesignatedAttribute } from "./alchemy/alchemy";
 import { REPAIR_ONE_SLOT, REPAIR_RESPONSE_OPCODE, repairRequest } from "@/engine/foundation/gameplay/repair";
 import { createGacha } from "./gacha/gacha";
 import { gachaPrizes } from "@/engine/foundation/gameplay/gacha-catalog";
+import { decodeGachaPool, gachaOptionMagic } from "@/engine/foundation/gameplay/gacha-pool";
 import { isGachaVoucher } from "@/engine/foundation/ui/gacha-window";
 import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
 import { createMagicOptionGrant } from "./magic-option/magic-option";
@@ -64,7 +88,7 @@ import { itemStateDelta } from "@/engine/foundation/gameplay/item-state-delta";
 import { itemSlotFlashKinds } from "@/engine/foundation/ui/item-slot-effects";
 import { itemMagicDefinitions } from "@/engine/foundation/ui/item-tooltip-magic";
 import { itemMaxDurability } from "@/engine/foundation/ui/item-tooltip-stats";
-import type { GachaPrizeRow, ItemProcessCommand } from "@/engine/contracts/item-process";
+import type { GachaPrizeRow, GachaState, ItemProcessCommand } from "@/engine/contracts/item-process";
 import {
 	saleResult,
 	soldInventory,
@@ -99,6 +123,7 @@ import {
 	MARKET_CONTROL
 } from "@/engine/foundation/gameplay/commerce-controls";
 import { MAX_INVENTORY_SLOT_COUNT } from "@/engine/foundation/gameplay/quickslots";
+import { inventoryMoveRequest } from "@/engine/foundation/gameplay/inventory-move-request";
 import {
 	BUYBACK_REQUEST_OPCODE,
 	ITEM_MOVE_REQUEST_OPCODE,
@@ -147,6 +172,12 @@ export function createInventory(
 	const companionRentals = createCompanionRentals();
 	let mallDelivery: { prepared: ReturnType<typeof decodeShopItems>; slots: number[]; } | null = null;
 	let avatars = new Map<number, InventoryItem>();
+	// Port-only (#3910, the shard's SRO_BATTLE_ARENA): the arena coin store's
+	// shop fields (arenaOffers, removed) are read only while the arena is on.
+	let arenaStore = false;
+	// Port-only (SRO_NASRUN): the Spirits woken since takeSpiritWakes last
+	// ran, the wake's 0x31E8 clock frame in arrival order.
+	let spiritWakes: InventoryItem[] = [];
 	let slots = new Map<number, InventoryItem>(),
 		pending: {
 			receivedSlots?: readonly number[];
@@ -182,6 +213,9 @@ export function createInventory(
 	// Port-only, not native: SRO_RAISED_GOLD_CAPS widens the stall offer
 	// price field to u64 (stall.ts); the world entry publishes it.
 	let raisedGoldCaps = false;
+	// Port-only, not native: SRO_WIDE_TRADE_GOLD lets the trade table's
+	// gold pass the u32 range (exchange.ts); the world entry publishes it.
+	let wideTradeGold = false;
 	// Set when a request went unanswered past its deadline; only a world
 	// bootstrap (a fresh entry, or a resumed transport's EnterWorld) clears it.
 	// timedOutRequest names that request for the incident report.
@@ -201,9 +235,28 @@ preview
 			throw Error( "Conflicting commerce preview type" );
 		}
 		types.set( row.refObjId, row.typeFlags );
-		const decoded = decodeInventoryItem( bytes, 0, types, objRefs );
+		const decoded = decodeInventoryItem( bytes, 0, types, objRefs, rentRefs );
 		if ( !decoded.item || decoded.next !== bytes.length ) throw Error( "Invalid commerce preview body" );
 		return { ...decoded.item, name: row.name };
+	}
+	/*
+================
+applyReference
+
+One reference row into the item tables, and into the ledger that
+re-applies it after every re-entry bootstrap (receivedReferences).
+================
+	*/
+	function applyReference(
+		row: import("@/engine/foundation/gameplay/commerce").CommerceItemReference
+	) {
+		refs.set( row.refObjId, row.typeFlags );
+		if ( row.rent ) rentRefs.add( row.refObjId );
+		names.set( row.refObjId, row.name );
+		if ( row.codename !== undefined ) codenames.set( row.refObjId, row.codename );
+		if ( row.icon !== undefined ) icons.set( row.refObjId, row.icon );
+		if ( row.tooltip ) tooltipRefs.set( row.refObjId, row.tooltip );
+		receivedReferences.set( row.refObjId, row );
 	}
 	/*
 ================
@@ -271,9 +324,24 @@ as natively; a good with no reference row never marks the page.
 	const objRefs = new Map<number, number>();
 	const useCooldowns = new Map<number, number>();
 	const refs = new Map<number, number>(), names = new Map<number, string>();
+	// The rental kinds (reference rows that carry a rent deadline in
+	// their item bodies, #4240), learned with the other references.
+	const rentRefs = new Set<number>();
 	const icons = new Map<number, string>();
 	const codenames = new Map<number, string>();
 	const tooltipRefs = new Map<number, ItemTooltipReference>();
+	// Every reference row a delta taught this session (the commerce seed,
+	// ground drops, stalls, exchanges), held until a new login retires
+	// it. A row is game-data constant, so a continued entry (a world
+	// transfer, a resumed transport) re-applies the ledger after its
+	// snapshot feed: that snapshot carries only the published tables
+	// and the character's rows, and without the ledger a shop-only item
+	// would lose the only reference it ever gets - the seed is
+	// published once per session and never again (#4698).
+	const receivedReferences = new Map<
+		number,
+		import("@/engine/foundation/gameplay/commerce").CommerceItemReference
+	>();
 	// The Magic Pang window's twelve prizes with the reference icons, rebuilt when references change.
 	let gachaRows: {
 		iconCount: number;
@@ -322,16 +390,42 @@ present
 		const cached = presentations.get( item );
 		if ( cached ) return cached;
 		const tooltip = tooltipRefs.get( item.refObjId );
+		const linked = item.linkedStorage ?
+			{
+				capacity: item.linkedStorage.capacity,
+				rows: item.linkedStorage.rows.map( row => present( row ) )
+			} :
+			undefined;
 		const result = {
 			...item,
 			name: names.get( item.refObjId ) ?? item.name,
+			codename: codenames.get( item.refObjId ) ?? item.codename,
 			icon: icons.get( item.refObjId ) ?? item.icon,
 			tooltip,
 			nativeFields: tooltip?.fields,
-			magicReferences: itemMagicDefinitions( item.magic, magicRefs, tooltip?.fields.itemClass )
+			magicReferences: itemMagicDefinitions( item.magic, magicRefs, tooltip?.fields.itemClass ),
+			...(linked ? { linkedStorage: linked } : {}),
+			...gachaPrizeOf( item )
 		};
 		presentations.set( item, result );
 		return result;
+	}
+	/*
+	================
+	gachaPrizeOf
+
+	v1.696 B89F6A..B8A1C5: a 3.3.14 card with at least two params gets the
+	"Can be changed to [name][quantity]" line from key 0 (the prize's
+	RefObjID) and key 1 (its quantity). The v1.150 client has no such line,
+	so it is resolved only while the v1.696 pool is published.
+	================
+	*/
+	function gachaPrizeOf( item: InventoryItem ): { gachaPrize?: InventoryItem["gachaPrize"]; } {
+		if ( !gacha.pool() || !isGachaVoucher( item.typeFlags ) || item.magic.length < 2 ) return {};
+		const reward = Number( BigInt( item.magic[0]! ) & 0xffffffffn );
+		return {
+			gachaPrize: { name: names.get( reward ) ?? "", quantity: Number( BigInt( item.magic[1]! ) & 0xffffffffn ) }
+		};
 	}
 	/*
 	================
@@ -345,7 +439,12 @@ present
 	itself has not arrived.
 	================
 	*/
-	function referenceItem( refObjId: number, quantity: number ): InventoryItem | undefined {
+	function referenceItem(
+		refObjId: number,
+		quantity: number,
+		plus = 0,
+		magic: readonly string[] = []
+	): InventoryItem | undefined {
 		const typeFlags = refs.get( refObjId );
 		if ( typeFlags === undefined ) return undefined;
 		const item = present( {
@@ -353,19 +452,40 @@ present
 			refObjId,
 			typeFlags,
 			quantity,
-			plus: 0,
+			plus,
 			durability: 0,
 			variance: "0",
-			magic: []
+			magic: [ ...magic ]
 		} );
 		return { ...item, durability: itemMaxDurability( item ) };
+	}
+	/*
+	================
+	gachaView
+
+	The Magic Pang state the UI reads. The v1.696 pool's rows run to
+	thousands, so they ride the view only while the window is open, the one
+	time the select window and the grid read them.
+	================
+	*/
+	function gachaView(): GachaState {
+		const pool = gacha.pool(), state = gacha.state();
+		if ( !pool ) return { ...state, prizes: gachaPrizeRows() };
+		return {
+			...state,
+			prizes: state.visible ? gachaPrizeRows() : [],
+			pool: { levelCap: pool.levelCap, tree: pool.tree }
+		};
 	}
 	/*
 	================
 	gachaPrizeRows
 
 	The Magic Pang prizes with reference icons. Icons arrive after the first frame, so
-	the cached rows are rebuilt when the icon table has grown.
+	the cached rows are rebuilt when the icon table has grown. With the v1.696
+	pool, every row the level cap shows, in list order, each carrying what the
+	select window filters on; the hover item takes the row's <O:n> plus and its
+	<M:...> options (0xB815D0 / 0xB98460 draw them in the gacha tooltip).
 	================
 	*/
 	function gachaPrizeRows(): readonly GachaPrizeRow[] {
@@ -375,14 +495,33 @@ present
 			gachaRows.nameCount === names.size &&
 			gachaRows.tooltipCount === tooltipRefs.size
 		) return gachaRows.rows;
-		const rows = gachaPrizes( refs ).map( prize => ({
-			entry: prize.entry,
-			refObjId: prize.refObjId,
-			quantity: prize.quantity,
-			nameSymbol: prize.nameSymbol,
-			icon: icons.get( prize.refObjId ),
-			item: referenceItem( prize.refObjId, prize.quantity )
-		}) );
+		const pool = gacha.pool();
+		const rows: GachaPrizeRow[] = pool ?
+			pool.entries.filter( row => row.minLevelCap <= pool.levelCap ).map( row => {
+				const codename = codenames.get( row.refObjId ), typeFlags = refs.get( row.refObjId );
+				const itemClass = tooltipRefs.get( row.refObjId )?.fields.itemClass;
+				return {
+					entry: row.entry,
+					refObjId: row.refObjId,
+					quantity: row.quantity,
+					// The reference's own name key (the imported prizes' keys
+					// are not SN_<codename>); the codename form is the fallback.
+					nameSymbol: names.get( row.refObjId ) ?? (codename ? "SN_" + codename : ""),
+					icon: icons.get( row.refObjId ),
+					item: referenceItem( row.refObjId, row.quantity, row.plus, gachaOptionMagic( row.options ) ),
+					minLevelCap: row.minLevelCap,
+					...(typeFlags === undefined ? {} : { typeFlags }),
+					...(itemClass === undefined ? {} : { itemClass })
+				};
+			} ) :
+			gachaPrizes( refs ).map( prize => ({
+				entry: prize.entry,
+				refObjId: prize.refObjId,
+				quantity: prize.quantity,
+				nameSymbol: prize.nameSymbol,
+				icon: icons.get( prize.refObjId ),
+				item: referenceItem( prize.refObjId, prize.quantity )
+			}) );
 		gachaRows = {
 			iconCount: icons.size,
 			refCount: refs.size,
@@ -450,7 +589,7 @@ body
 ================
 	*/
 	function body( p: Uint8Array, index: number ): InventoryItem | null {
-		const { item, next } = decodeInventoryItem( p, index, refs, objRefs );
+		const { item, next } = decodeInventoryItem( p, index, refs, objRefs, rentRefs );
 		if ( next !== p.length ) throw new Error( "Invalid inventory item body" );
 		return item ? { ...item, name: names.get( item.refObjId ), icon: icons.get( item.refObjId ) } : null;
 	}
@@ -484,7 +623,8 @@ decodeShopItems
 			if ( nextRefs.has( id ) && nextRefs.get( id ) !== flags ) throw Error( "Conflicting shop item reference" );
 			nextRefs.set( id, flags );
 			nextNames.set( id, row.name );
-			const bytes = Uint8Array.from( row.body ), decoded = decodeInventoryItem( bytes, 0, nextRefs, objRefs );
+			const bytes = Uint8Array.from( row.body ),
+				decoded = decodeInventoryItem( bytes, 0, nextRefs, objRefs, rentRefs );
 			if ( !decoded.item || decoded.item.refObjId !== id || decoded.next !== bytes.length ) {
 				throw Error( "Invalid shop item body" );
 			}
@@ -497,8 +637,19 @@ decodeShopItems
 applyShopItems
 ================
 	*/
-	function applyShopItems( items: unknown ) {
+	function applyShopItems( items: unknown, removed?: unknown ) {
 		const { next, nextRefs, nextNames } = decodeShopItems( items );
+		// Port-only (#3910): the bag slots a coin-paid buy emptied (the coin
+		// stacks it spent), never one the frame also rewrites.
+		if ( removed !== undefined ) {
+			if ( !Array.isArray( removed ) || removed.length > 256 ) throw Error( "Invalid shop removals" );
+			const rewritten = new Set( (items as { slot: number; }[]).map( row => row.slot ) );
+			for ( const slot of removed ) {
+				const n = commerceInteger( slot, (inventorySlotCount ?? 256) - 1 );
+				if ( rewritten.has( n ) || !next.has( n ) ) throw Error( "Invalid shop removal" );
+				next.delete( n );
+			}
+		}
 		slots = next;
 		refs.clear();
 		for ( const [id, flags] of nextRefs ) refs.set( id, flags );
@@ -551,6 +702,22 @@ forever. The mall's open request rides the same stream and holds with it.
 	}
 	/*
 ================
+detachAnswer
+
+Taking a worn item off is a detach, not a swap: the server puts it in the
+bag's first free place whatever bag place was asked, and its answer names
+the place it took (SR_GameServer, #4625 / #4490 U6-09). That answer still
+settles the request. Without this the bag applied the move but stayed busy
+until the inbound hold ran out (BR-261127-1019-4DC6).
+================
+	*/
+	function detachAnswer( request: NonNullable<typeof pending>, destination: number ): boolean {
+		const bagStart = equipmentSlotCount ?? 13;
+		return request.source < bagStart && request.destination !== undefined && request.destination >= bagStart &&
+			destination >= bagStart && (inventorySlotCount === undefined || destination < inventorySlotCount);
+	}
+	/*
+================
 busy
 
 A Magic Pang roll does not hold the bag: native reads its busy byte only
@@ -600,6 +767,41 @@ transfer
 	return {
 		/*
 ================
+setArenaStore
+
+Port-only (#3910): the shard's SRO_BATTLE_ARENA switch, for the arena
+coin store's shop fields.
+================
+		*/
+		setArenaStore( value: boolean ) {
+			arenaStore = value;
+		},
+		/*
+================
+wornSpirit
+
+Port-only (SRO_NASRUN): the Devil's Spirit in the avatar socket, if any.
+================
+		*/
+		wornSpirit(): InventoryItem | undefined {
+			const spirit = avatars.get( SPIRIT_SLOT );
+			return spirit && isSpiritItem( spirit.typeFlags ) ? spirit : undefined;
+		},
+		/*
+================
+takeSpiritWakes
+
+Port-only (SRO_NASRUN): the Spirits woken since the last call
+(spirit-effects.ts), each once.
+================
+		*/
+		takeSpiritWakes(): InventoryItem[] {
+			const woken = spiritWakes;
+			spiritWakes = [];
+			return woken;
+		},
+		/*
+================
 noticeItem
 
 Port-only: the item a drop/plus notice names (notice-links.ts), decoded
@@ -610,7 +812,7 @@ data and never fails the session.
 		*/
 		noticeItem( body: Uint8Array ): InventoryItem | undefined {
 			try {
-				const decoded = decodeInventoryItem( body, 0, refs, objRefs );
+				const decoded = decodeInventoryItem( body, 0, refs, objRefs, rentRefs );
 				return decoded.item && decoded.next === body.length ? present( decoded.item ) : undefined;
 			} catch {
 				return undefined;
@@ -739,6 +941,29 @@ useCooldown
 		present,
 		/*
 ================
+startAuthoredCooldown
+
+A limited use that ran without a bag item (a premium package's count job, the
+Energy of Life buff's charge) starts the cooldown its item's row authors, as an
+item-use answer starts a bag item's: the lane shows on every item that
+shares the group, in the bag and on the quick slots. Port-only for the Blue
+Berserk; nothing for an item without an authored cooldown.
+================
+		*/
+		startAuthoredCooldown( refObjId: number, now: number ) {
+			const fields = tooltipRefs.get( refObjId )?.fields ?? {};
+			const durationMs = fields.useCooldownDuration528 ?? 0;
+			if ( durationMs <= 0 ) return;
+			const group = fields.useCooldownGroup524 ?? 0;
+			itemCooldowns = [
+				...itemCooldowns.filter( row =>
+					row.category !== 18 || (group ? row.group !== group : !!row.group || row.refObjId !== refObjId)
+				),
+				{ category: 18, group, refObjId, startedAtMs: now, durationMs }
+			];
+		},
+		/*
+================
 objectRefs
 
 The summonable character references (refObjSnapshot) a summoner's
@@ -747,6 +972,17 @@ pet record names, for decoders of rows held elsewhere (the storage room).
 		*/
 		objectRefs(): ReadonlyMap<number, number> {
 			return objRefs;
+		},
+		/*
+================
+rentRefs
+
+The rental kinds whose bodies carry the rent deadline leg (#4240), for
+the storage-room list decoder the same way objectRefs serves it.
+================
+		*/
+		rentRefs(): ReadonlySet<number> {
+			return rentRefs;
 		},
 		/*
 ================
@@ -860,10 +1096,9 @@ references
 				}
 			}
 			for ( const row of rows ) {
-				refs.set( row.refObjId, row.typeFlags );
-				names.set( row.refObjId, row.name );
-				if ( row.icon !== undefined ) icons.set( row.refObjId, row.icon );
-				if ( row.tooltip ) tooltipRefs.set( row.refObjId, row.tooltip );
+				// An item bought after login (a switch scroll) is known by
+				// the delta's codename, as a bootstrap row is by its own.
+				applyReference( row );
 			}
 			published = null;
 			presentations = new WeakMap();
@@ -875,15 +1110,18 @@ references
 bootstrap
 ================
 		*/
-		bootstrap( value: unknown ) {
+		bootstrap( value: unknown, receivedAtMs = 0, continued = false ) {
 			bindingMoves = [];
 			raisedGoldCaps = (value as { raisedGoldCaps?: unknown; } | null)?.raisedGoldCaps === true;
+			wideTradeGold = (value as { wideTradeGold?: unknown; } | null)?.wideTradeGold === true;
 			itemCooldowns = [];
 			presentations = new WeakMap();
 			gachaRows = null;
 			alchemy.reset();
+			alchemy.quickFuse( (value as { quickFuse?: unknown; } | null)?.quickFuse === true );
 			companionRentals.reset();
 			gacha.reset();
+			gacha.setPool( decodeGachaPool( (value as { gachaPool?: unknown; } | null)?.gachaPool ) );
 			exchange = emptyExchange();
 			// Keep naming identity and the log sequence when an empty phase is not
 			// published to the UI.
@@ -892,17 +1130,24 @@ bootstrap
 			market.reset();
 			mallDelivery = null;
 			tooltipRefs.clear();
-			magicRefs = itemMagicReferences( (value as { magicOptionSnapshot?: unknown; }).magicOptionSnapshot );
+			// A digest-held answer omits the magic-option snapshot
+			// (#4421); the installed references then stand as they are.
+			const magicSnapshot = (value as { magicOptionSnapshot?: unknown; }).magicOptionSnapshot;
+			if ( magicSnapshot !== undefined && magicSnapshot !== null ) {
+				magicRefs = itemMagicReferences( magicSnapshot );
+			}
 			magicOption.bootstrap( (value as { avatarMagicOptions?: unknown; }).avatarMagicOptions, magicRefs );
 			const b = value as {
 				inventorySlotCount?: number;
 				equipmentSlotCount?: number;
+				itemCooldowns?: { group: number; refObjId?: number; remainingMs: number; }[];
 				refItemSnapshot?: {
 					icon?: string;
 					name?: string;
 					codename?: string;
 					nativeFields?: { useCooldownDuration528?: number; };
 					descriptionSymbol?: string;
+					rent?: boolean;
 					refObjId: number;
 					typeFlags: number;
 				}[];
@@ -911,6 +1156,14 @@ bootstrap
 					slot: number;
 					refObjId: number;
 					body: number[];
+					linkedStorage?: {
+						capacity: number;
+						rows: {
+							slot: number;
+							refObjId: number;
+							body: number[];
+						}[];
+					};
 				}[];
 			};
 			if (
@@ -930,6 +1183,7 @@ bootstrap
 					[]
 			) objRefs.set( row.refObjId, row.tidWord );
 			refs.clear();
+			rentRefs.clear();
 			useCooldowns.clear();
 			slots.clear();
 			avatars.clear();
@@ -951,10 +1205,92 @@ bootstrap
 					throw Error( "Invalid item cooldown authority" );
 				}
 				useCooldowns.set( r.refObjId, cooldown );
+				if ( r.rent ) rentRefs.add( r.refObjId );
 				refs.set( r.refObjId, r.typeFlags );
 				if ( typeof r.name === "string" ) names.set( r.refObjId, r.name );
 				if ( typeof r.codename === "string" ) codenames.set( r.refObjId, r.codename );
 			}
+			// A continued entry (a world transfer, a resumed transport)
+			// keeps the references a delta taught (#4698): its snapshot
+			// carries only the published tables and the character's own
+			// rows, so without this pass a shop-only item's icon would
+			// vanish at the first transfer and never return - the
+			// commerce seed that taught it is published once per
+			// session, and the server's mark assumes a held answer
+			// keeps its tables. A new login retires the ledger instead:
+			// its tables are the new snapshot's alone.
+			if ( continued ) {
+				for ( const row of receivedReferences.values() ) applyReference( row );
+			} else {
+				receivedReferences.clear();
+			}
+			// Item groups still cooling down at entry (a teleport re-enters the world):
+			// the server keeps refusing them, so the icons keep their sweep. The sweep's
+			// length is the group's authored duration; unknown, it is the time left.
+			// Group 0 times one item reference (#5326), so its row names the reference.
+			for ( const row of b.itemCooldowns ?? [] ) {
+				if ( !Number.isInteger( row.group ) || !Number.isInteger( row.remainingMs ) || row.remainingMs <= 0 ) {
+					continue;
+				}
+				const refObjId = row.group ? undefined : row.refObjId;
+				if ( !row.group && !Number.isInteger( refObjId ) ) continue;
+				const authored = (refObjId === undefined ?
+					[ ...tooltipRefs.values() ].map( t => t.fields ).find( f =>
+						f.useCooldownGroup524 === row.group && (f.useCooldownDuration528 ?? 0) > 0
+					) :
+					tooltipRefs.get( refObjId )?.fields)?.useCooldownDuration528 ?? 0;
+				const durationMs = Math.max( authored, row.remainingMs );
+				itemCooldowns = [ ...itemCooldowns, {
+					category: 18,
+					group: row.group,
+					...(refObjId === undefined ? {} : { refObjId }),
+					startedAtMs: receivedAtMs - (durationMs - row.remainingMs),
+					durationMs
+				} ];
+			}
+			const decodeEquip = (
+				row: {
+					slot: number;
+					refObjId: number;
+					body: number[];
+					linkedStorage?: {
+						capacity: number;
+						rows: { slot: number; refObjId: number; body: number[]; }[];
+					};
+				}
+			): InventoryItem | null => {
+				const item = body( Uint8Array.from( row.body ), 0 );
+				if ( (item?.refObjId ?? 0) !== row.refObjId ) {
+					throw new Error( "Inventory reference mismatch" );
+				}
+				if ( !item ) return null;
+				const linked = row.linkedStorage;
+				if ( !linked ) return { ...item, slot: slot( row.slot ) };
+				if (
+					!Number.isInteger( linked.capacity ) || linked.capacity < 1 || linked.capacity > 128 ||
+					!Array.isArray( linked.rows ) || linked.rows.length > linked.capacity
+				) {
+					throw new Error( "Invalid Magic Cube linked storage" );
+				}
+				const nested: InventoryItem[] = [], seen = new Set<number>();
+				for ( const nestedRow of linked.rows ) {
+					const nestedSlot = slot( nestedRow.slot );
+					if ( nestedSlot >= linked.capacity || seen.has( nestedSlot ) ) {
+						throw new Error( "Invalid Magic Cube linked slot" );
+					}
+					seen.add( nestedSlot );
+					const nestedItem = body( Uint8Array.from( nestedRow.body ), 0 );
+					if ( !nestedItem || nestedItem.refObjId !== nestedRow.refObjId ) {
+						throw new Error( "Magic Cube linked reference mismatch" );
+					}
+					nested.push( { ...nestedItem, slot: nestedSlot } );
+				}
+				return {
+					...item,
+					slot: slot( row.slot ),
+					linkedStorage: { capacity: linked.capacity, rows: nested }
+				};
+			};
 			const next = new Map<number, InventoryItem>(), seenSlots = new Set<number>();
 			for ( const row of b.equipItems ?? [] ) {
 				const n = slot( row.slot );
@@ -962,11 +1298,8 @@ bootstrap
 					throw new Error( "Duplicate inventory slot" );
 				}
 				seenSlots.add( n );
-				const item = body( Uint8Array.from( row.body ), 0 );
-				if ( (item?.refObjId ?? 0) !== row.refObjId ) {
-					throw new Error( "Inventory reference mismatch" );
-				}
-				if ( item ) next.set( n, { ...item, slot: n } );
+				const item = decodeEquip( row );
+				if ( item ) next.set( n, item );
 			}
 			const nextAvatars = new Map<number, InventoryItem>();
 			for ( const row of b.avatarItems ?? [] ) {
@@ -976,7 +1309,8 @@ bootstrap
 				}
 				const item = body( Uint8Array.from( row.body ), 0 );
 				if (
-					!item || item.refObjId !== row.refObjId || !isAvatarItem( item.typeFlags ) ||
+					!item || item.refObjId !== row.refObjId ||
+					!isAvatarItem( item.typeFlags, codenames.get( item.refObjId ) ?? item.codename ) ||
 					!avatarSlotFits( item.typeFlags, n )
 				) {
 					throw Error( "Invalid avatar item" );
@@ -1000,8 +1334,8 @@ Folds an exchange frame; returns null when the frame is not the
 exchange's, else the category-1 notice code it raised (0 for none).
 ================
 		*/
-		exchangeReceive( frame: import("@/engine/contracts/network").WireFrame ): number | null {
-			const outcome = exchangeFrame( exchange, frame, refs, objRefs );
+		exchangeReceive( frame: import("@/engine/contracts/network").WireFrame, localGid = 0 ): number | null {
+			const outcome = exchangeFrame( exchange, frame, refs, objRefs, localGid, rentRefs );
 			if ( !outcome ) return null;
 			if ( outcome.swap ) {
 				slots = applyExchangeSwap( slots, outcome.swap, equipmentSlotCount ?? 13, inventorySlotCount ?? 45 );
@@ -1030,7 +1364,14 @@ not the stall's.
 ================
 		*/
 		stallReceive( frame: import("@/engine/contracts/network").WireFrame, localGid: number ): StallOutcome | null {
-			const outcome = stallFrame( stall, frame, { localGid, refs, objRefs, names, widePrice: raisedGoldCaps } );
+			const outcome = stallFrame( stall, frame, {
+				localGid,
+				refs,
+				objRefs,
+				rentRefs,
+				names,
+				widePrice: raisedGoldCaps
+			} );
 			if ( !outcome ) return null;
 			const firstBag = equipmentSlotCount ?? 13, endBag = inventorySlotCount ?? 45;
 			if ( outcome.receive?.length || outcome.give?.length ) {
@@ -1077,6 +1418,17 @@ visitor (67D0AE), the gacha machine (67D0CB) and the stall network (67D0D6).
 		},
 		/*
 ================
+alchemyVisible
+
+The alchemy box shows (CGInterface_GetAlchemyBoxControl visible, the
+test 698C30 and 6FE91A make before a stall visit or a trade request).
+================
+		*/
+		alchemyVisible() {
+			return alchemy.state().visible;
+		},
+		/*
+================
 tradePinned
 
 The player keeps a stall, stands at one or has an exchange open: the
@@ -1104,7 +1456,7 @@ exchangeCommand
 ================
 		*/
 		exchangeCommand( command: ExchangeCommand ) {
-			const frame = exchangeRequest( exchange, command );
+			const frame = exchangeRequest( exchange, command, wideTradeGold );
 			if ( command.kind === "exchange-request" ) exchange = { ...exchange, requesting: true };
 			if ( command.kind === "exchange-confirm" ) {
 				const warning = exchangeConfirmWarning( exchange, exchangeConfirmPressed );
@@ -1170,7 +1522,8 @@ exchangeCommand
 			const frame = command.kind === "gacha-open" ?
 				gacha.open( command.gid ) :
 				alchemy.start( command.mode, command.slots, slots, now, command.quantity, designated );
-			send( frame );
+			// A reinforcement is held until its prepare effect has played (step).
+			if ( frame ) send( frame );
 			return frame;
 		},
 		/*
@@ -1366,7 +1719,12 @@ frame is not that echo (a rejection takes the generic receive path).
 				v.getUint16( 4, true ) === pending.quantity :
 				pending.movementType === STORAGE_MOVE_DEPOSIT || pending.movementType === STORAGE_MOVE_WITHDRAW ?
 				p.length === 4 && p[2] === pending.source && p[3] === pending.destination :
-				p.length === 6 && v.getUint32( 2, true ) === pending.amount;
+				p.length === 6 && v.getUint32( 2, true ) === pending.amount ||
+				// A deposit past the u32 range is echoed wide, in its own
+				// width ([1][type][u64], storage-room.ts): the same amount
+				// in eight bytes, not a different move.
+				p.length === 10 && pending.movementType === STORAGE_GOLD_DEPOSIT &&
+					v.getBigUint64( 2, true ) === BigInt( pending.amount ?? 0 );
 			if ( !echo ) throw Error( "Unmatched storage move result" );
 			const move: StorageMove = {
 				type: pending.movementType!,
@@ -1593,7 +1951,8 @@ avatarMove
 			slot( destination );
 			const from = equip ? slots : avatars, to = equip ? avatars : slots, item = from.get( source );
 			if (
-				!item || !isAvatarItem( item.typeFlags ) || (equip && to.has( destination )) || (equip ?
+				!item || !isAvatarItem( item.typeFlags, codenames.get( item.refObjId ) ?? item.codename ) ||
+				(equip && to.has( destination )) || (equip ?
 					(source < (equipmentSlotCount ?? 13) || source >= (inventorySlotCount ?? 0) ||
 						!avatarSlotFits( item.typeFlags, destination )) :
 					(source >= AVATAR_STORAGE_CAPACITY || destination < (equipmentSlotCount ?? 13) ||
@@ -1606,6 +1965,90 @@ avatarMove
 				};
 			send( frame );
 			pending = { opcode: ITEM_MOVE_RESPONSE_OPCODE, source, destination, movementType, deadline: now + 10000 };
+			error = null;
+			return frame;
+		},
+		/*
+================
+magicCubePush
+
+Port-only (#3906): deposit an elixir stack into a Magic Cube (0x706D 0x27).
+================
+		*/
+		magicCubePush( source: number, cubeSlot: number, quantity: number, now: number ) {
+			if ( timedOut ) throw Error( timeoutMessage() );
+			if ( busy() || !Number.isInteger( quantity ) || quantity < 1 || quantity > 65535 ) {
+				throw Error( "Magic Cube deposit unavailable" );
+			}
+			slot( source );
+			slot( cubeSlot );
+			const elixir = slots.get( source ), cube = slots.get( cubeSlot );
+			if (
+				!elixir || !cube || source === cubeSlot || !isMagicCube( cube.typeFlags ) ||
+				elixir.quantity < quantity || source < (equipmentSlotCount ?? 13) ||
+				cubeSlot < (equipmentSlotCount ?? 13)
+			) {
+				throw Error( "Invalid Magic Cube deposit" );
+			}
+			const frame = {
+				opcode: ITEM_MOVE_REQUEST_OPCODE,
+				payload: encodeMagicCubePush( source, cubeSlot, quantity )
+			};
+			send( frame );
+			pending = {
+				opcode: ITEM_MOVE_RESPONSE_OPCODE,
+				source,
+				destination: cubeSlot,
+				movementType: MAGIC_CUBE_MOVE_PUSH,
+				quantity,
+				deadline: now + 10000
+			};
+			error = null;
+			return frame;
+		},
+		/*
+================
+magicCubePop
+
+Port-only (#3906): withdraw an elixir from a Magic Cube (0x706D 0x28).
+================
+		*/
+		magicCubePop(
+			cubeSlot: number,
+			destination: number,
+			refObjId: number,
+			quantity: number,
+			now: number
+		) {
+			if ( timedOut ) throw Error( timeoutMessage() );
+			if (
+				busy() || !Number.isInteger( quantity ) || quantity < 1 || quantity > 65535 ||
+				!Number.isInteger( refObjId ) || refObjId < 1
+			) {
+				throw Error( "Magic Cube withdraw unavailable" );
+			}
+			slot( cubeSlot );
+			slot( destination );
+			const cube = slots.get( cubeSlot );
+			if (
+				!cube || !isMagicCube( cube.typeFlags ) || cubeSlot < (equipmentSlotCount ?? 13) ||
+				destination < (equipmentSlotCount ?? 13) || destination >= (inventorySlotCount ?? 0)
+			) {
+				throw Error( "Invalid Magic Cube withdraw" );
+			}
+			const frame = {
+				opcode: ITEM_MOVE_REQUEST_OPCODE,
+				payload: encodeMagicCubePop( refObjId, cubeSlot, destination, quantity )
+			};
+			send( frame );
+			pending = {
+				opcode: ITEM_MOVE_RESPONSE_OPCODE,
+				source: cubeSlot,
+				destination,
+				movementType: MAGIC_CUBE_MOVE_POP,
+				quantity,
+				deadline: now + 10000
+			};
 			error = null;
 			return frame;
 		},
@@ -1627,11 +2070,7 @@ move
 			) {
 				throw new Error( "Inventory command unavailable" );
 			}
-			const p = new Uint8Array( 5 );
-			p[1] = source;
-			p[2] = destination;
-			new DataView( p.buffer ).setUint16( 3, quantity, true );
-			const frame = { opcode: ITEM_MOVE_REQUEST_OPCODE, payload: p };
+			const frame = inventoryMoveRequest( source, destination, quantity );
 			send( frame );
 			pending = {
 				opcode: ITEM_MOVE_RESPONSE_OPCODE,
@@ -1726,7 +2165,9 @@ trade
 			if ( buy && !shop.offers.some( o => o.tab === tab && o.slot === n ) ) throw Error( "Unknown shop offer" );
 			if ( !buy ) {
 				const item = slots.get( n );
-				if ( !item || n < (equipmentSlotCount ?? 13) || quantity > item.quantity ) {
+				// Magic Cube quantity is StoredItemCount; the bag row is one cube.
+				const held = item && isMagicCube( item.typeFlags ) ? 1 : item?.quantity ?? 0;
+				if ( !item || n < (equipmentSlotCount ?? 13) || quantity > held ) {
 					throw Error( "Sale is unavailable" );
 				}
 			}
@@ -1786,14 +2227,15 @@ repair
 
 0x746F at the shop's smith: one inventory slot, or every item. The answer
 is 0xB46F; each repaired item's durability and the balance ride their own
-packets.
+packets. npc names a smith with no shop open (the fortress smith's talk
+row, 5D8C6F); it defaults to the open shop's.
 ================
 		*/
-		repair( mode: 1 | 2, slot: number, now: number ) {
-			if ( busy() || !shop || shop.error ) throw Error( "Repair is unavailable" );
-			const frame = repairRequest( shop.npc, mode, mode === REPAIR_ONE_SLOT ? slot : 0 );
+		repair( mode: 1 | 2, slot: number, now: number, npc = shop?.npc ) {
+			if ( busy() || !npc || shop?.error ) throw Error( "Repair is unavailable" );
+			const frame = repairRequest( npc, mode, mode === REPAIR_ONE_SLOT ? slot : 0 );
 			send( frame );
-			pending = { opcode: REPAIR_RESPONSE_OPCODE, source: slot, npc: shop.npc, deadline: now + 10000 };
+			pending = { opcode: REPAIR_RESPONSE_OPCODE, source: slot, npc, deadline: now + 10000 };
 			error = null;
 			return frame;
 		},
@@ -1847,13 +2289,34 @@ use
 				throw new Error( "Item use unavailable" );
 			}
 			if ( itemCooldown( itemCooldowns, item.typeFlags, now ) ) return null;
+			// Port-only, not native: a summon flower's right click enters
+			// placement mode. The ground click supplies the point; without
+			// one nothing goes out.
+			if ( isSummonFlower( item.typeFlags ) && !context?.summonFlowerPoint ) return null;
 			// The Global Chatting item carries its line (693C90); the
-			// name-change scroll carries its new name (#1689); nothing
-			// else leaves the companion tail path.
+			// name-change scroll carries its new name (#1689) and the
+			// weapon switch scroll its weapon and kind and the race switch
+			// scrolls their target (port-only); nothing else leaves the
+			// companion tail path.
 			const tail = isNameChangeScrollItem( item.refObjId ) ?
 				nameChangeTail( context?.renameName ?? "" ) :
+				isWeaponSwitchScroll( codenames.get( item.refObjId ) ) ?
+				weaponSwitchTail( context?.targetSlot, context?.weaponKind ) :
+				raceSwitchKindOf( codenames.get( item.refObjId ) ) ?
+				raceSwitchTail( context?.targetSlot ) :
 				isGlobalChatItem( item.typeFlags ) ?
 				Uint8Array.from( [ ...globalChatTail( message ?? "" ), ...encodeChatLinkRefs( links ) ] ) :
+				isSummonFlower( item.typeFlags ) ?
+				context?.summonFlowerPoint ?
+					summonFlowerTail(
+						context.summonFlowerPoint.region,
+						context.summonFlowerPoint.x,
+						context.summonFlowerPoint.y,
+						context.summonFlowerPoint.z
+					) :
+					// Port-only: the right click only enters placement mode.
+					// Nothing is sent until the ground click names a point.
+					new Uint8Array() :
 				cosItemUseTail( item.typeFlags, [ ...slots.values() ], companionContext( item.typeFlags, context ) );
 			const p = new Uint8Array( 3 + tail.length );
 			p.set( tail, 3 );
@@ -1897,7 +2360,17 @@ receive
 				return true;
 			}
 			if ( op === MARKET_CONTROL ) {
-				market.receive( p );
+				// The market lane is port-only and self-delimiting (JSON,
+				// versioned): a malformed answer fails its window, never
+				// the session (#4111). Every native lane below keeps the
+				// session-fatal rule - a bad native packet means the
+				// world stream itself is desynced. The contained error
+				// still files as a degraded incident, once per distinct
+				// message, or the mismatch would go unseen.
+				const rejected = market.receiveContained( p );
+				if ( rejected !== null ) {
+					degrade( { code: "market_answer_rejected", message: rejected } );
+				}
 				return true;
 			}
 			// After a timeout the inventory waits for the bootstrap that
@@ -2108,6 +2581,18 @@ receive
 			if ( op === 0x31e8 ) {
 				if ( p.length !== 5 ) throw Error( "Invalid durability result" );
 				const n = p[0]!;
+				// Port-only (SRO_NASRUN, #4381): a Devil's Spirit has no
+				// durability; the frame carries its new awakening clock after
+				// a wake or an extension, for any bag slot it sits in. It is
+				// written silently: no repair cue or flash.
+				const spirit = slots.get( n );
+				if ( spirit && isSpiritItem( spirit.typeFlags ) ) {
+					const clock = viewOf( p ).getUint32( 1, true );
+					if ( spiritWoke( spirit.durability, clock ) ) spiritWakes.push( spirit );
+					slots.set( n, { ...spirit, durability: clock } );
+					published = null;
+					return true;
+				}
 				if ( n >= 0x3d ) return true;
 				const item = slots.get( n );
 				if ( !item ) {
@@ -2150,8 +2635,39 @@ receive
 				if ( cue ) play( cue );
 				return true;
 			}
+			if ( op === 0x3040 ) {
+				// The reference server's item delta after a repair charge is
+				// spent: [slot][mask] then the mask's fields; the repair flow
+				// sends only the options bit 0x20 ([count] then 8-byte option
+				// records). The v1.150 client registers no handler for it,
+				// so retail keeps the stale count until the next full item
+				// read; this client applies the item's new option list.
+				if ( p.length < 3 || p[1] !== 0x20 || p[2]! > 12 || p.length !== 3 + 8 * p[2]! ) {
+					throw Error( "Invalid item delta" );
+				}
+				const n = p[0]!;
+				const item = slots.get( n );
+				if ( !item ) {
+					// As the durability arm (#2877): an update for a slot
+					// this client no longer holds is dropped and reported,
+					// never the end of the session.
+					degrade( {
+						code: "item-delta-unknown-slot",
+						message: "Item delta for unheld slot " + n,
+						frame: { opcode: op, payload: p }
+					} );
+					return true;
+				}
+				const view = viewOf( p ), magic: string[] = [];
+				for ( let i = 0; i < p[2]!; i++ ) {
+					magic.push( view.getBigUint64( 3 + 8 * i, true ).toString() );
+				}
+				slots.set( n, { ...item, magic } );
+				published = null;
+				return true;
+			}
 			if ( op === 11 ) {
-				const parsed = shopCatalog( p ),
+				const parsed = shopCatalog( p, arenaStore ),
 					next = {
 						...parsed,
 						offers: parsed.offers.map( row => ({ ...row, items: row.previews?.map( preview ) }) ),
@@ -2234,7 +2750,9 @@ receive
 					!pending || pending.movementType !== 8 || pending.snapshot || r.npc !== pending.npc ||
 					r.tab !== pending.tab || r.slot !== pending.source || r.quantity !== pending.quantity
 				) throw Error( "Unexpected shop inventory" );
-				applyShopItems( r.items );
+				// Port-only (#3910): the emptied coin stacks, while the arena
+				// is on; off, the field is not this client's.
+				applyShopItems( r.items, arenaStore ? r.removed : undefined );
 				pending = { ...pending, snapshot: true };
 				return true;
 			}
@@ -2292,7 +2810,9 @@ receive
 						to = equip ? nextAvatar : nextBag,
 						item = from.get( source );
 					if (
-						quantity !== 1 || !item || !isAvatarItem( item.typeFlags ) || to.has( destination ) ||
+						quantity !== 1 || !item ||
+						!isAvatarItem( item.typeFlags, codenames.get( item.refObjId ) ?? item.codename ) ||
+						to.has( destination ) ||
 						(equip ?
 							(source < (equipmentSlotCount ?? 13) || source >= (inventorySlotCount ?? 0) ||
 								!avatarSlotFits( item.typeFlags, destination )) :
@@ -2313,6 +2833,77 @@ receive
 				pending = null;
 				error = null;
 				for ( const cue of cues ) playItem( cue );
+				return true;
+			}
+			// Port-only (#3906): Magic Cube deposit / withdraw. Layouts are
+			// pinned on the v1.696 body readers; apply locally so the bag
+			// never hits the unappliable-resync path for 0x27 / 0x28.
+			if ( op === 0xb06d && p[1] === MAGIC_CUBE_MOVE_PUSH ) {
+				if (
+					p.length !== 6 || pending?.movementType !== MAGIC_CUBE_MOVE_PUSH ||
+					pending.source !== p[2] || pending.destination !== p[3] ||
+					v.getUint16( 4, true ) !== pending.quantity
+				) throw Error( "Unmatched Magic Cube deposit result" );
+				const source = p[2]!, cubeSlot = p[3]!, quantity = v.getUint16( 4, true );
+				const bag = new Map( slots ), elixir = bag.get( source ), cube = bag.get( cubeSlot );
+				if ( !elixir || !cube || !isMagicCube( cube.typeFlags ) ) {
+					throw Error( "Magic Cube deposit occupancy mismatch" );
+				}
+				const cap = tooltipRefs.get( elixir.refObjId )?.fields.maxStack ?? 0;
+				const cubeCap = tooltipRefs.get( cube.refObjId )?.fields.itemParam9_2bc ?? 0;
+				const applied = applyMagicCubePushLocal( cube, elixir, quantity, cap, cubeCap );
+				if ( !applied ) throw Error( "Magic Cube deposit apply failed" );
+				if ( applied.elixirLeft ) bag.set( source, applied.elixirLeft );
+				else bag.delete( source );
+				bag.set( cubeSlot, applied.cube );
+				slots = bag;
+				published = null;
+				pending = null;
+				error = null;
+				playItem( { handle: "SND_EQUIP", typeFlags: elixir.typeFlags } );
+				return true;
+			}
+			if ( op === 0xb06d && p[1] === MAGIC_CUBE_MOVE_POP ) {
+				if (
+					p.length !== 10 || pending?.movementType !== MAGIC_CUBE_MOVE_POP ||
+					pending.source !== p[6] || pending.destination !== p[7] ||
+					v.getUint16( 8, true ) !== pending.quantity
+				) throw Error( "Unmatched Magic Cube withdraw result" );
+				const refObjId = v.getUint32( 2, true ),
+					cubeSlot = p[6]!,
+					destination = p[7]!,
+					quantity = v.getUint16( 8, true );
+				const bag = new Map( slots ), cube = bag.get( cubeSlot );
+				if ( !cube || !isMagicCube( cube.typeFlags ) ) {
+					throw Error( "Magic Cube withdraw occupancy mismatch" );
+				}
+				const existing = bag.get( destination ) ?? null;
+				const cap = tooltipRefs.get( refObjId )?.fields.maxStack ?? 0;
+				const applied = applyMagicCubePopLocal( cube, refObjId, quantity, existing, destination, cap );
+				if ( !applied ) throw Error( "Magic Cube withdraw apply failed" );
+				bag.set( cubeSlot, applied.cube );
+				bag.set( destination, applied.destination );
+				slots = bag;
+				published = null;
+				pending = null;
+				error = null;
+				playItem( { handle: "SND_EQUIP", typeFlags: applied.destination.typeFlags } );
+				return true;
+			}
+			if ( op === 0xb06d && p[1] === MAGIC_CUBE_MOVE_CONSUME ) {
+				if ( p.length !== 9 ) throw Error( "Invalid Magic Cube consume result" );
+				const cubeSlot = p[2]!,
+					refObjId = v.getUint32( 3, true ),
+					quantity = v.getUint16( 7, true );
+				const bag = new Map( slots ), cube = bag.get( cubeSlot );
+				if ( !cube || !isMagicCube( cube.typeFlags ) ) {
+					throw Error( "Magic Cube consume occupancy mismatch" );
+				}
+				const nextCube = applyMagicCubeConsumeLocal( cube, refObjId, quantity );
+				if ( !nextCube ) throw Error( "Magic Cube consume apply failed" );
+				bag.set( cubeSlot, nextCube );
+				slots = bag;
+				published = null;
 				return true;
 			}
 			const sale = saleResult( op, p );
@@ -2541,7 +3132,8 @@ receive
 					pending.source === p[1] :
 					pending.movementType === p[1] && (p[1] === 10 ?
 						pending.amount === v.getUint32( 2, true ) :
-						pending.source === p[2] && (p[1] !== 0 || pending.destination === p[3]));
+						pending.source === p[2] &&
+						(p[1] !== 0 || pending.destination === p[3] || detachAnswer( pending, p[3]! )));
 				if ( matches ) pending = null;
 			}
 			if ( op === 0xb5bd ) {
@@ -2572,7 +3164,11 @@ step
 			const active = itemCooldowns.filter( row => now < row.startedAtMs + row.durationMs ),
 				expired = active.length !== itemCooldowns.length;
 			if ( expired ) itemCooldowns = active;
-			const unlocked = alchemy.step( now );
+			const unlocked = alchemy.step( now ), prepared = alchemy.prepare( now );
+			if ( prepared ) {
+				send( prepared );
+				return true;
+			}
 			const phase = gacha.state().phase, roll = gacha.step( now, slots.get( gacha.state().slot ?? -1 ) );
 			if ( roll ) {
 				send( roll );
@@ -2634,7 +3230,7 @@ state
 				itemCooldowns,
 				avatarInventory: [ ...avatars.values() ].map( present ),
 				alchemy: alchemy.state(),
-				gacha: { ...gacha.state(), prizes: gachaPrizeRows() },
+				gacha: gachaView(),
 				exchange: exchange.open || exchange.requesting ?
 					{
 						...exchange,

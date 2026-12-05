@@ -18,15 +18,18 @@ manifest against these same functions.
 */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sharedCacheEnvironment } from "../../lib/goEnvironment.mjs";
 import { buildStatePath } from "../../lib/generatedRoot.mjs";
-import { dataExtractedRoot, rebuildRoot as repositoryRoot, retailTextdataRoot } from "../world/paths.mjs";
+import { dataAssetExists } from "../shared/jmxAssetIO.mjs";
+import { serverSourceRoot } from "../world/paths.mjs";
+import { settingsDigest } from "../../lib/buildSettings.mjs";
+import { retailTextdataDir } from "../shared/textDataIo.mjs";
 import { qinshiTombCombatEnabled } from "../shared/qinshiTomb.mjs";
 import { TITLE_CROWD_ROSTER } from "./resolveCharRoster.mjs";
-
-const textdataDir = retailTextdataRoot;
+import { gitRootLines } from "../shared/treeIdentity.mjs";
 
 // characterdata columns for the COS gate: service flag, then TypeID1..4.
 const CHARACTERDATA_SERVICE = 0;
@@ -41,11 +44,30 @@ const CHARACTERDATA_TYPE_ID2 = 10;
 const CHARACTERDATA_TYPE_ID3 = 11;
 const CHARACTERDATA_TYPE_ID4 = 12;
 const ROSTER_EXPORT_MAX_BYTES = 16 * 1024 * 1024;
+// The tomb switch a creatable export is given, its two words, and the
+// mark of an export that runs under this process's env instead.
+const QINSHI_TOMB_ENV = "SRO_QINSHI_TOMB";
+const TOMB_ON = "on";
+const TOMB_OFF = "off";
+const INHERITED_TOMB = "";
 
 // serverRoot -> the sro-evidence executable built from it this process.
 const evidenceTools = new Map();
+// One export's identity (server tree, subcommand, tomb posture) -> its
+// stdout, so the lane's key and the lane read one set of exports.
+const rosterExports = new Map();
 const EVIDENCE_TOOL_ROOT = buildStatePath( "sro-evidence" );
 const EVIDENCE_TOOL_STALE_MS = 60 * 60 * 1000;
+// serverExportsKey under the identity of what the exports read
+// (serverExportsInputs), one record per distinct inputs, whichever checkout.
+// v2: the build settings' answers and the Go variables that change the
+// binary replace every SRO_/GO/CGO_ variable.
+const EXPORTS_KEY_CACHE_VERSION = 2;
+// Hex digits of the inputs digest that name its record file.
+const RECORD_NAME_LENGTH = 16;
+// The Go variables that change what a tool build compiles; the rest
+// (GOCACHE, GOPATH, GOMAXPROCS) say where or how fast, never what.
+const GO_BINARY_VARIABLES = [ "GOFLAGS", "GOOS", "GOARCH", "GOAMD64", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED" ];
 
 /*
 ================
@@ -141,23 +163,8 @@ resolveNpcModel follows the guarded base chain and the clone's manifest
 entry reuses the base GLB.
 ================
 */
-function loadServerRoster( subcommand, expectedFormat, label, env = process.env ) {
-	const serverRoot = path.resolve(
-		process.env.SRO_SERVER_SOURCE_ROOT ?? path.join( repositoryRoot, "apps", "server" )
-	);
-	const result = spawnSync( evidenceTool( serverRoot ), [ subcommand, "-textdata-dir", textdataDir ], {
-		cwd: serverRoot,
-		env,
-		encoding: "utf8",
-		maxBuffer: ROSTER_EXPORT_MAX_BYTES
-	} );
-	if ( result.error || result.status !== 0 ) {
-		throw new Error(
-			`[npc] ${label} roster export failed (sro-evidence ${subcommand} in ${serverRoot}): ` +
-				`${result.error ?? ""} ${result.stderr ?? ""}`.trim()
-		);
-	}
-	const roster = JSON.parse( result.stdout );
+function loadServerRoster( subcommand, expectedFormat, label, tomb = INHERITED_TOMB ) {
+	const roster = JSON.parse( exportRoster( subcommand, label, tomb ) );
 	if (
 		roster.format !== expectedFormat ||
 		!Array.isArray( roster.refs ) ||
@@ -193,6 +200,105 @@ function loadServerRoster( subcommand, expectedFormat, label, env = process.env 
 
 /*
 ================
+exportRoster
+
+One sro-evidence export's stdout, run once per process for each server
+tree, subcommand and tomb word: "on" or "off" given to the child as
+SRO_QINSHI_TOMB, or INHERITED_TOMB for an export that runs under this
+process's env.
+================
+*/
+function exportRoster( subcommand, label, tomb = INHERITED_TOMB ) {
+	const serverRoot = serverSourceRoot();
+	const identity = [ serverRoot, subcommand, tomb ].join( "\n" );
+	const env = tomb === INHERITED_TOMB ? process.env : { ...process.env, [QINSHI_TOMB_ENV]: tomb };
+	const known = rosterExports.get( identity );
+	if ( known !== undefined ) return known;
+	const result = spawnSync( evidenceTool( serverRoot ), [ subcommand, "-textdata-dir", retailTextdataDir() ], {
+		cwd: serverRoot,
+		env,
+		encoding: "utf8",
+		maxBuffer: ROSTER_EXPORT_MAX_BYTES
+	} );
+	if ( result.error || result.status !== 0 ) {
+		throw new Error(
+			`[npc] ${label} roster export failed (sro-evidence ${subcommand} in ${serverRoot}): ` +
+				`${result.error ?? ""} ${result.stderr ?? ""}`.trim()
+		);
+	}
+	rosterExports.set( identity, result.stdout );
+	return result.stdout;
+}
+
+/*
+================
+serverRosterKey
+
+The npc lane's key for what it reads from the server: the three roster
+exports' bytes, not the server's sources. Keyed on the sources (all of
+cmd/ and internal/), any Go change reran the 18-84 s bake: r204m's
+caravan code (#4353) did, though no roster moved. The exports are what
+the bake reads of the server (loadServerRoster is its only door), so
+equal exports bake equal models. About 2 s: one tool build from the
+shared Go cache and three runs, which the lane then reuses.
+================
+*/
+export function serverRosterKey() {
+	const hash = createHash( "sha256" );
+	for ( const [subcommand, env] of rosterExportSet() ) {
+		hash.update( `${subcommand}\n` ).update( exportRoster( subcommand, subcommand, env ) ).update( "\n" );
+	}
+	return hash.digest( "hex" );
+}
+
+/*
+================
+serverExportsKey
+
+Everything the resource build reads of the server's Go code, as bytes:
+the npc bake's roster exports (serverRosterKey) and the unique-nest
+table. The whole-build fingerprint keys on this instead of the sources
+behind them (resourceBuildFingerprint.mjs, #4337), through the same
+exports the lanes then reuse.
+================
+*/
+export function serverExportsKey() {
+	return createHash( "sha256" )
+		.update( serverRosterKey() )
+		.update( "\n" )
+		.update( exportRoster( "unique-nests", "unique-nests" ) )
+		.digest( "hex" );
+}
+
+/*
+================
+rosterExportSet
+
+Every export the bake reads, each with the tomb word it runs under.
+================
+*/
+function rosterExportSet() {
+	return [
+		[ "creatable-monsters", creatableTombWord() ],
+		[ "spawnable-npcs", INHERITED_TOMB ],
+		[ "fortress-structures", INHERITED_TOMB ]
+	];
+}
+
+/*
+================
+creatableTombWord
+
+The bake's effective tomb posture as the word the creatable export is
+given (loadCreatableMobRoster).
+================
+*/
+function creatableTombWord() {
+	return qinshiTombCombatEnabled() ? TOMB_ON : TOMB_OFF;
+}
+
+/*
+================
 loadCreatableMobRoster
 
 The export is a Go child that reads only its env (monster.
@@ -205,10 +311,12 @@ and a default data build ships a client that cannot draw them (#2024).
 ================
 */
 export function loadCreatableMobRoster() {
-	return loadServerRoster( "creatable-monsters", "sro-creatable-monster-roster", "creatable monster", {
-		...process.env,
-		SRO_QINSHI_TOMB: qinshiTombCombatEnabled() ? "on" : "off"
-	} );
+	return loadServerRoster(
+		"creatable-monsters",
+		"sro-creatable-monster-roster",
+		"creatable monster",
+		creatableTombWord()
+	);
 }
 
 /*
@@ -278,8 +386,7 @@ export function enabledCosReferences( rows ) {
 	const crowd = new Set( TITLE_CROWD_ROSTER );
 	const shipped = cols => {
 		const value = cols?.find( value => /\.(?:bsr|cpd)$/i.test( value ) );
-		return !!value &&
-			fs.existsSync( path.join( dataExtractedRoot, "res", value.replaceAll( "\\", "/" ).toLowerCase() ) );
+		return !!value && dataAssetExists( `res/${value}` );
 	};
 	const modelled = ( codename, cols ) =>
 		shipped( cols ) || !!cols[CHARACTERDATA_BASE] && cols[CHARACTERDATA_BASE] !== codename &&
@@ -293,4 +400,80 @@ export function enabledCosReferences( rows ) {
 		Number( cols[CHARACTERDATA_TYPE_ID4] ) >= COS_BAND_FIRST &&
 		Number( cols[CHARACTERDATA_TYPE_ID4] ) <= COS_BAND_LAST
 	).map( ( [codename, cols] ) => ({ codename, refObjId: Number( cols[CHARACTERDATA_REF_OBJ_ID] ) }) );
+}
+
+/*
+================
+serverExportsInputs
+
+The identity of everything the exports read: the server tree's sources
+(git), the textdata they parse (each file's size and mtime: 170 files),
+the Go toolchain on PATH, the build settings' answers and the Go
+variables that change the binary. null
+when the server tree is outside a git work tree: then the exports run.
+================
+*/
+async function serverExportsInputs( serverRoot ) {
+	const sources = await gitRootLines( { label: "server", absolutePath: serverRoot } );
+	if ( sources === null ) return null;
+	const hash = createHash( "sha256" );
+	for ( const line of sources.sort() ) {
+		hash.update( `${line}
+` );
+	}
+	// The laid folder is named by its content's digest.
+	hash.update( `textdata|${path.basename( retailTextdataDir() )}\n` );
+	const extension = process.platform === "win32" ? ".exe" : "";
+	for ( const folder of (process.env.PATH ?? "").split( path.delimiter ) ) {
+		const go = path.join( folder, `go${extension}` );
+		if ( !folder || !fs.existsSync( go ) ) continue;
+		const goStat = fs.statSync( go, { bigint: true } );
+		hash.update( `go|${go}|${goStat.size}|${goStat.mtimeNs}
+` );
+		break;
+	}
+	// An export is a Go child: it reads whichever shard switches it reads
+	// from its env, which no scope hears, so every setting's answer keys
+	// it (the tomb posture its env is given among them).
+	hash.update( `settings|${settingsDigest()}\n` );
+	for ( const name of GO_BINARY_VARIABLES ) hash.update( `go-env|${name}=${process.env[name] ?? ""}\n` );
+	return hash.digest( "hex" );
+}
+
+/*
+================
+cachedServerExportsKey
+
+serverExportsKey, kept beside the identity of its inputs: building the
+tool and running four exports cost 3.3 s of every fingerprint (#4337),
+for a key that moves only when the server's sources, the textdata, the
+toolchain or the flags do. A miss runs the exports and records the key.
+================
+*/
+export async function cachedServerExportsKey() {
+	const serverRoot = serverSourceRoot();
+	const inputs = await serverExportsInputs( serverRoot );
+	if ( inputs === null ) return serverExportsKey();
+	// The record is named by its inputs, which name the server's files by
+	// relative path and blob, never by where the checkout sits: named by the
+	// server root's absolute path, every new freeze worktree missed and ran
+	// the four exports again (12 s of every release's step keys, 2026-12-04).
+	// One registered folder holds them; a record is a few hundred bytes.
+	const recordPath = buildStatePath( "server-exports-key", `${inputs.slice( 0, RECORD_NAME_LENGTH )}.json` );
+	try {
+		const recorded = JSON.parse( fs.readFileSync( recordPath, "utf8" ) );
+		if ( recorded.version === EXPORTS_KEY_CACHE_VERSION && recorded.inputs === inputs ) return recorded.key;
+	} catch {
+		// No record, or a torn one: run the exports.
+	}
+	const key = serverExportsKey();
+	fs.mkdirSync( path.dirname( recordPath ), { recursive: true } );
+	const temporary = `${recordPath}.${process.pid}.tmp`;
+	fs.writeFileSync(
+		temporary,
+		`${JSON.stringify( { version: EXPORTS_KEY_CACHE_VERSION, inputs, key } )}
+`
+	);
+	fs.renameSync( temporary, recordPath );
+	return key;
 }

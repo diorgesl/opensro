@@ -9,7 +9,10 @@ before a gated item is used - the gate is the native rule (type 3/3/13,
 CanUse & 0x81 == 0x81, TID4 not 8/12/15) - Yes runs the use, No or
 Escape runs nothing - and the 768530 frame banners every Magic Pang win
 it receives (UIIT_MSG_GACHA_ANNOUNCE with the prize name and its
-quantity).
+quantity). The later client's storage expansion items (3/3/13/17,
+#3904) ask their own question, chosen by Param2, whatever CanUse says,
+and so does the v1.188 client's Dimension Hole (3/3/12/7), with
+UIIT_MSG_USE_MAGIC_HOLE_CREATE_GATE.
 
 ===========================================================================
 */
@@ -19,7 +22,9 @@ import assert from "node:assert/strict";
 import { uiFixture, fontAtlas } from "../helpers/ui-fixture.mjs";
 import { defined } from "../helpers/defined.mjs";
 
-const { isMallUseConfirmItem } = await import( "../../src/engine/foundation/gameplay/mall-use.ts" );
+const { isMallUseConfirmItem, mallUseQuestion, MALL_USE_QUESTION } = await import(
+	"../../src/engine/foundation/gameplay/mall-use.ts"
+);
 const { createMallUseHud } = await import( "../../src/engine/runtime/ui/hud/mall-use-hud.ts" );
 const { createGameplay } = await import(
 	"../../src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts"
@@ -152,6 +157,166 @@ test("the mall gate is the native rule (3/3/13, CanUse 129, no picker kinds)", (
 	);
 	assert.equal( isMallUseConfirmItem( { ...defined( ticket ), nativeFields: {} } ), false );
 	assert.equal( isMallUseConfirmItem( defined( potion ) ), false );
+});
+
+/*
+================
+expansion
+
+A later storage expansion item (3/3/13/17, CanUse 1) on slot 13 whose
+Param2 names what it grows: 0 the bag, 1 the warehouse.
+================
+*/
+function expansion( param2 ) {
+	return {
+		...defined( mallBag().inventory[0] ),
+		typeFlags: words( 17 ),
+		nativeFields: { canUse: 1, itemParam1_29c: param2 === 0 ? 32 : 30, itemParam2_2a0: param2 },
+		name: "Expansion"
+	};
+}
+
+test("a storage expansion item asks its own question whatever its CanUse", () => {
+	assert.equal( isMallUseConfirmItem( expansion( 0 ) ), true, "the bag addition asks" );
+	assert.equal( isMallUseConfirmItem( expansion( 1 ) ), true, "the warehouse addition asks" );
+	assert.equal(
+		mallUseQuestion( expansion( 0 ) ),
+		"UIIT_STT_STORAGE_EXPANSION_INVENTORY_ADDITION_ITEM_USE"
+	);
+	assert.equal(
+		mallUseQuestion( expansion( 1 ) ),
+		"UIIT_STT_STORAGE_EXPANSION_WAREHOUSE_ADDITION_ITEM_USE"
+	);
+	// A Param2 neither kind names falls back to the native rule: CanUse
+	// 1 uses at once.
+	assert.equal( isMallUseConfirmItem( expansion( 2 ) ), false );
+	// Every other gated item keeps the native question.
+	assert.equal( mallUseQuestion( defined( mallBag().inventory[0] ) ), MALL_USE_QUESTION );
+	// TID4 17 off the mall type is no expansion item.
+	assert.equal( isMallUseConfirmItem( { ...expansion( 0 ), typeFlags: words( 17 ) - 0x80 } ), false );
+});
+
+/*
+================
+hole
+
+A v1.188 Dimension Hole (3/3/12/7) on slot 13 whose CanUse is the
+plain, immediate kind: the ask comes from the type, not from the row.
+================
+*/
+function hole( tid4 = 7 ) {
+	return {
+		...defined( mallBag().inventory[0] ),
+		typeFlags: 0x6c | 12 << 7 | tid4 << 11,
+		nativeFields: { canUse: 1 },
+		name: "Dimension Hole"
+	};
+}
+
+test("a Dimension Hole asks its own question whatever its CanUse", () => {
+	const row = hole();
+	// 666F80: bit 1 clear, TID1 3, TID2 3, TID3 12, TID4 7 asks, and its
+	// box shows the Hole's own line (644C90 case 46 at 6478C2).
+	assert.equal( isMallUseConfirmItem( row ), true, "the Hole asks" );
+	assert.equal( mallUseQuestion( row ), "UIIT_MSG_USE_MAGIC_HOLE_CREATE_GATE" );
+	// TID4 5 is no Hole: CanUse 1 uses at once.
+	assert.equal( isMallUseConfirmItem( hole( 5 ) ), false );
+	assert.equal( mallUseQuestion( hole( 5 ) ), MALL_USE_QUESTION );
+	// TID3 13 TID4 7 is a mall row, not a Hole, and CanUse 1 is not gated.
+	const mallRow = { ...row, typeFlags: words( 7 ) };
+	assert.equal( isMallUseConfirmItem( mallRow ), false );
+	assert.equal( mallUseQuestion( mallRow ), MALL_USE_QUESTION );
+	// Bit 1 marks a non-item: no ask, whatever CanUse says.
+	assert.equal(
+		isMallUseConfirmItem( { ...row, typeFlags: row.typeFlags | 0x2, nativeFields: { canUse: 129 } } ),
+		false
+	);
+	// The box keeps the Hole's own line, not the native mall-use one.
+	const hud = createMallUseHud();
+	hud.ask( row );
+	assert.equal( hud.pending()?.question, "UIIT_MSG_USE_MAGIC_HOLE_CREATE_GATE" );
+});
+
+test("the expansion confirmation is not the native question and Yes runs the use", () => {
+	const sent = [], f = uiFixture( c => sent.push( c ) );
+	try {
+		Object.assign( f.state.gameplay, { ...mallBag(), inventory: [ expansion( 0 ) ] } );
+		openBag( f );
+		f.ui.event( { kind: "double-activate", id: "slot:13" } );
+		assert.equal( sent.length, 0, "the addition waits for confirmation" );
+		const scene = defined( f.ui.step( f.state, 1400 ) );
+		assert.ok( scene.controls.some( c => c.id === "mall-use-confirm" ), "the box is up" );
+		// The box asks the expansion's own question (its English is the
+		// build's text completion, scripts/test/assets/textCompletions),
+		// never the native mall-use line.
+		assert.equal( glyphsFor( f, "Will you use the selected item?" ).length, 0 );
+		f.ui.event( { kind: "activate", id: "mall-use-confirm" } );
+		assert.deepEqual( sent, [ { kind: "gameplay", command: { kind: "item-use", slot: 13 } } ] );
+	} finally {
+		f.dispose();
+	}
+});
+
+test("the Hole confirmation asks first, No sends nothing and Yes runs the use", () => {
+	const sent = [], f = uiFixture( c => sent.push( c ) );
+	try {
+		Object.assign( f.state.gameplay, { ...mallBag(), inventory: [ hole() ] } );
+		openBag( f );
+		f.ui.event( { kind: "double-activate", id: "slot:13" } );
+		assert.equal( sent.length, 0, "the Hole waits for confirmation" );
+		const scene = defined( f.ui.step( f.state, 1400 ) );
+		assert.ok( scene.controls.some( c => c.id === "mall-use-confirm" ), "the box is up" );
+		assert.ok( scene.controls.some( c => c.id === "mall-use-cancel" ), "the cancellation is up" );
+		// The box asks the Hole's own line (the build's text completion,
+		// scripts/test/assets/textCompletions), never the native mall-use one.
+		assert.equal( glyphsFor( f, "Will you use the selected item?" ).length, 0 );
+		// No hides the box and sends nothing.
+		f.ui.event( { kind: "activate", id: "mall-use-cancel" } );
+		assert.equal( sent.length, 0, "No sends nothing" );
+		assert.ok(
+			!defined( f.ui.step( f.state, 1500 ) ).controls.some( c => c.id === "mall-use-confirm" ),
+			"the box is gone"
+		);
+		// Asked again, Yes runs exactly the plain use (796660(slot, -1, -1)).
+		f.ui.event( { kind: "double-activate", id: "slot:13" } );
+		f.ui.step( f.state, 1600 );
+		f.ui.event( { kind: "activate", id: "mall-use-confirm" } );
+		assert.deepEqual( sent, [ { kind: "gameplay", command: { kind: "item-use", slot: 13 } } ] );
+	} finally {
+		f.dispose();
+	}
+});
+
+test("a Hole on the hotbar asks first too", () => {
+	const sent = [], f = uiFixture( c => sent.push( c ) );
+	try {
+		Object.assign( f.state.gameplay, {
+			...mallBag(),
+			inventory: [ hole() ],
+			// The quick slot names the bag row's index (kind 0x46).
+			quickSlots: [ { slot: 0, kind: 0x46, payload: 0 } ]
+		} );
+		openBag( f );
+		// The v1.188 quick slot reaches the same slot use (676570, through
+		// its slot-by-index lookups; inferred), so a Hole pressed from the
+		// hotbar asks too.
+		f.ui.event( { kind: "activate", id: "hotbar:0" } );
+		assert.equal( sent.length, 0, "the hotbar use waits for confirmation" );
+		assert.ok(
+			defined( f.ui.step( f.state, 1400 ) ).controls.some( c => c.id === "mall-use-confirm" ),
+			"the box is up"
+		);
+		// No sends nothing.
+		f.ui.event( { kind: "activate", id: "mall-use-cancel" } );
+		assert.equal( sent.length, 0, "No sends nothing" );
+		// Asked again, Yes runs the use of the bag slot the quick slot names.
+		f.ui.event( { kind: "activate", id: "hotbar:0" } );
+		f.ui.step( f.state, 1500 );
+		f.ui.event( { kind: "activate", id: "mall-use-confirm" } );
+		assert.deepEqual( sent, [ { kind: "gameplay", command: { kind: "item-use", slot: 13 } } ] );
+	} finally {
+		f.dispose();
+	}
 });
 
 test("using a mall item from the bag asks first and Yes runs the use", () => {

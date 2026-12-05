@@ -23,8 +23,9 @@ for job suits, notice category 1:
 
 Taking it off refuses in battle (0x48) or with a full bag (0x07). A
 player who dies or travels before the timer ends keeps the old outfit,
-and so does one who walks: an accepted move cancels the dress
-(cancelJobDressOnMove).
+and so does one who fights: an accepted move, entering battle either
+way, a handled skill command, or a friendly skill result landing on
+the wearer cancels the dress (cancelJobDress).
 
 INFERENCE: v1.188 tests the suit's job grade from its own record layout;
 v1.150 carries it as requirement type 2..4 (the job grades the tooltip
@@ -112,10 +113,11 @@ const errCodeThiefCartInTown uint8 = 0x95
 ================
 transportJob
 
-INFERENCE: a trade transport (COS band 2) answers only a trader or thief
-in job mode. Neither binary's summoner shows the test this port could
-read; v1.150 keeps the refusal text (UIIT_MSG_STRGERR_YOU_CANT_ACTIVATE_CART)
-and retail trade animals were job-mode vehicles.
+A trade transport (COS band 2) answers only a trader or thief in job
+mode: the reference server's vehicle summon check refuses a transport
+0x1849 unless the summoner's job byte is 1 (trader) or 2 (thief)
+(vehicleSummonAdmission step 14); v1.150 keeps the refusal text
+(UIIT_MSG_STRGERR_YOU_CANT_ACTIVATE_CART).
 ================
 */
 func transportJob(c *enterworld.Character) bool {
@@ -229,7 +231,7 @@ func (rt *Runtime) jobWearRefusal(division string, c *enterworld.Character, sour
 	}
 	// The ordinary equip gates (level, sex, country) on a trial move.
 	inv := bagOf(c)
-	inv.Requirements = equipRequirements(rt.deps.ItemReferences(), c, rt.FortressGuildRole)
+	inv.Requirements = equipRequirements(rt.deps.ItemReferences(), c, rt.guildFortressRole(division, c), rt.Now().Unix())
 	if _, fault := inv.Transfer(source, jobSuitSlot, 1, 1); fault != nil {
 		return fault.Code
 	}
@@ -427,22 +429,35 @@ func (rt *Runtime) beginJobDress(division string, c *enterworld.Character, reque
 
 /*
 ================
-cancelJobDressOnMove
+cancelJobDress
 
-The move event ends a suit move still waiting for its timer. The bar is
-cleared for every observer (0x3514) and the held item move is answered
-with the silent refusal, so the client's inventory lane closes and the
-suit stays where it was.
+Ends a suit move still waiting for its timer. The bar is cleared for
+every observer (0x3514) and the held item move is answered with the
+silent refusal, so the client's inventory lane closes and the suit
+stays where it was.
 
-INFERENCE: the reference server's move-event path was not traced to the
-state changer case 0xE. The v1.150 client carries the cancel for exactly
-this bar (0x3514, client 75D1E0, "Item unequip cancelled"), and the native
-state changers of the same family (the return scroll's cast) end when the
-caster walks; the dress is taken to end the same way. The caller holds
-the division lock.
+The reference server clears the same state from its move handler, from
+both battle entries (striking and being struck), after a skill command
+is handled, and from its skill-result application, which clears it on
+every player a result lands on. The port calls this from the matching
+events: an accepted move (RetireMoveEffects), entering battle
+(enterBattleState), a handled skill command (HandleTargetInteract),
+and a non-hostile result landing on another player - an instant heal
+(skill-target-heal and skill-party-heal), a heal-over-time install
+(heal-over-time-install) or a timed buff (timed-target-install) - each
+inside the recipient's own update door, the hostile landings already
+covered by the battle entry.
+
+INFERENCE: the cancel's own frames are the port's reading; the v1.150
+client carries 0x3514 for exactly this bar (75D1E0, "Item unequip
+cancelled"). The native event set above is traced. Callers hold the
+division lock or the character's own update door.
 ================
 */
-func (rt *Runtime) cancelJobDressOnMove(division string, c *enterworld.Character) {
+func (rt *Runtime) cancelJobDress(division string, c *enterworld.Character) {
+	if c == nil {
+		return
+	}
 	if _, ok := rt.jobDresses.LoadAndDelete(simulation.WorldKey(division, c.Name)); !ok {
 		return
 	}

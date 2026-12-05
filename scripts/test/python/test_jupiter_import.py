@@ -7,7 +7,11 @@ v1.696 kinds its nests name, and a switch off reaps exactly what the
 marker enrolled.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+from core import pin_file
+import later_fixtures
+from content import later_tables
 import hashlib
 import json
 import os
@@ -17,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import jupiter_import as jupiter  # noqa: E402
+from content import jupiter_import as jupiter
 
 CONTROLS = {
 	"ID": 1, "ObjectID": 2, "AIQoS": 0, "MaxStamina": 150, "StaminaVariance": 50,
@@ -101,7 +105,7 @@ def nest(nest_id, code, world, region=21707, spawn_type=0):
 # ================
 class JupiterImportTest(unittest.TestCase):
 	def setUp(self):
-		jupiter._verified_archives.clear()
+		pin_file.forget_verified_archives()
 
 	# ================
 	# fixture
@@ -112,16 +116,15 @@ class JupiterImportTest(unittest.TestCase):
 	# ================
 	def fixture(self, base, rows, export_rows, extra_rows=()):
 		v1696, native, output, source = base / "v1696", base / "native", base / "output", base / "source"
-		text_root = output / jupiter.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		v1696.mkdir()
-		native.mkdir()
+		pk2_fixture.native_client(native, {})
 		source.mkdir()
 		native_char = ["0"] * 104
 		native_char[1], native_char[2] = "100", "MOB_NATIVE"
-		(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char]))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-		(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char]})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
 		(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
 		(text_root / "skilleffect.txt").write_bytes(utf16([
 			["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
@@ -130,10 +133,8 @@ class JupiterImportTest(unittest.TestCase):
 		temple = later_row("MOB_JUPITER_TEMPLEKIND", "UIO_OBJ_MOB_JUPITER_TEMPLEKIND", 118, grade=3)
 		extra = list(extra_rows)
 		media = {
-			"characterdata.txt": utf16([["characterdata_6000.txt"]]),
-			"characterdata_6000.txt": utf16([field, temple] + extra),
-			"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-			"skilldata_6000.txt": utf16([skill_row(7001, "MSKILL_JUPITER_TEST")]),
+			**later_fixtures.sharded("characterdata.txt", {"characterdata_6000.txt": [field, temple] + extra}),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_6000.txt": [skill_row(7001, "MSKILL_JUPITER_TEST")]}),
 			"textdata_object.txt": utf16([
 				["1", "UIO_OBJ_MOB_JUPITER_FIELDKIND", "x", "x", "Field kind", "f", "x", "a", "b", "c"],
 				["2", "UIO_OBJ_MOB_JUPITER_TEMPLEKIND", "x", "x", "Temple kind", "t", "x", "a", "b", "c"]]
@@ -148,7 +149,7 @@ class JupiterImportTest(unittest.TestCase):
 		media_bytes = archive_bytes(media)
 		(v1696 / "Media.pk2").write_bytes(media_bytes)
 		(source / jupiter.POPULATION_NAME).write_text(json.dumps({
-			"source": "fixture", "sourceSha256": jupiter.POPULATION_SOURCE_SHA256,
+			"source": "fixture", "sourceSha256": jupiter.POPULATION_SOURCE_SHA256, "nestTable": "Tab_RefNest_Back",
 			"worlds": WORLDS, "rows": export_rows,
 		}), encoding="utf-8")
 		pins = {"Media": hashlib.sha256(media_bytes).hexdigest()}
@@ -166,10 +167,30 @@ class JupiterImportTest(unittest.TestCase):
 			with self.assertRaises(ValueError):
 				jupiter.read_population(source)
 			(source / jupiter.POPULATION_NAME).write_text(json.dumps({
-				"sourceSha256": jupiter.POPULATION_SOURCE_SHA256, "worlds": {"90": WORLDS["90"]}, "rows": [],
+				"sourceSha256": jupiter.POPULATION_SOURCE_SHA256, "nestTable": "Tab_RefNest_Back", "worlds": {"90": WORLDS["90"]}, "rows": [],
 			}), encoding="utf-8")
 			with self.assertRaises(ValueError):
 				jupiter.read_population(source)
+
+	# ================
+	# test_an_export_from_the_operator_table_is_refused
+	#
+	# ISRO-R's active Tab_RefNest is its operator's tuning (#4149): an
+	# export that does not name the native archive never loads.
+	# ================
+	def test_an_export_from_the_operator_table_is_refused(self):
+		with tempfile.TemporaryDirectory() as root:
+			source = Path(root)
+			for table in ("Tab_RefNest", None):
+				document = {"sourceSha256": jupiter.POPULATION_SOURCE_SHA256, "worlds": WORLDS, "rows": []}
+				if table:
+					document["nestTable"] = table
+				(source / jupiter.POPULATION_NAME).write_text(json.dumps(document), encoding="utf-8")
+				with self.assertRaisesRegex(ValueError, "Tab_RefNest_Back"):
+					jupiter.read_population(source)
+			document["nestTable"] = "Tab_RefNest_Back"
+			(source / jupiter.POPULATION_NAME).write_text(json.dumps(document), encoding="utf-8")
+			self.assertEqual(jupiter.read_population(source)["nestTable"], "Tab_RefNest_Back")
 
 	# ================
 	# test_projection_strips_extraction_facts_and_carries_spawn_type
@@ -211,11 +232,11 @@ class JupiterImportTest(unittest.TestCase):
 			"textdata_object_1000.txt": utf16([["1", "SN_ONE"]]),
 			"textdata_object_2000.txt": utf16([["2", "SN_TWO"]]),
 		}
-		text = jupiter.later_object_text(lambda name: files[name.lower()])
+		text = jupiter.later_object_text(later_tables.Archive.of(files))
 		self.assertIn("SN_ONE", text)
 		self.assertIn("SN_TWO", text)
 		flat = {"textdata_object.txt": utf16([["1", "SN_FLAT", "x"], ["2", "SN_FLAT2", "y"]])}
-		self.assertIn("SN_FLAT2", jupiter.later_object_text(lambda name: flat[name.lower()]))
+		self.assertIn("SN_FLAT2", jupiter.later_object_text(later_tables.Archive.of(flat)))
 
 	# ================
 	# test_later_text_row_maps_the_17_column_layout
@@ -266,7 +287,7 @@ class JupiterImportTest(unittest.TestCase):
 			nest(2, "MOB_JUPITER_TEMPLEKIND", 86, region=31723, spawn_type=1)]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), None, rows)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_JUPITER": "on", "SRO_JUPITER_TEMPLE": ""}):
 					summary = jupiter.add_monsters(v1696, native, output, source)
 				self.assertEqual(summary["families"]["field"]["nests"], 1)
@@ -297,7 +318,7 @@ class JupiterImportTest(unittest.TestCase):
 		rows = [nest(1, "MOB_JUPITER_FIELDKIND", 90)]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), None, rows)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_JUPITER": "on", "SRO_JUPITER_TEMPLE": ""}):
 					jupiter.add_monsters(v1696, native, output, source)
 				with mock.patch.dict(os.environ, {"SRO_JUPITER": "", "SRO_JUPITER_TEMPLE": ""}):
@@ -326,7 +347,7 @@ class JupiterImportTest(unittest.TestCase):
 			later_row("NPC_JUPITER_SOLDIER_01", "UIO_OBJ_NPC_JUPITER_SOLDIER_01", 0)]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), None, rows, extra)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_JUPITER": "on", "SRO_JUPITER_TEMPLE": ""}):
 					summary = jupiter.add_monsters(v1696, native, output, source)
 			self.assertEqual(summary["npcRows"], 1)
@@ -347,7 +368,7 @@ class JupiterImportTest(unittest.TestCase):
 		rows = [nest(1, "MOB_JUPITER_FIELDKIND", 90), nest(2, "MOB_JUPITER_GHOST", 90)]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), None, rows)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_JUPITER": "on", "SRO_JUPITER_TEMPLE": ""}):
 					with self.assertRaises(ValueError):
 						jupiter.add_monsters(v1696, native, output, source)

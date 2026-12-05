@@ -22,8 +22,8 @@ The stamps live in the main checkout's .state, shared by every worktree
 (ops #335 row 1): a fingerprint holds checkout-relative paths, git blob
 ids and digests of the shared trees, never a checkout's own path, so a
 pass in one worktree is a pass in another with the same files. Before
-that every fresh worktree paid the full gate once (the UI action census:
-173 s on 11-14). Writers race, so a stamp is replaced atomically and a
+that every fresh worktree paid the full gate once (the UI action census,
+retired since: 173 s on 11-14). Writers race, so a stamp is replaced atomically and a
 torn or lost one only costs a rerun.
 
 ===========================================================================
@@ -34,10 +34,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverGameDataRoot } from "../build/world/paths.mjs";
-import { generatedPath, resolveMainCheckout } from "../lib/generatedRoot.mjs";
+import { generatedPath, mainStatePath } from "../lib/generatedRoot.mjs";
 
 const rebuildRoot = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), "..", ".." );
-const stampDirectory = path.join( resolveMainCheckout( rebuildRoot ), ".state", "check-stamps" );
+const stampDirectory = mainStatePath( rebuildRoot, "check-stamps" );
 // Every worktree records into one list, so keep enough that switching
 // between a few branches still finds each one's pass.
 const RECENT_PASSES = 32;

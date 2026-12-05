@@ -6,8 +6,10 @@ loader.ts - the asset worker's request dispatcher
 Receives load, cancel and install requests from the main thread. Each load
 reads verified bytes through the pack reader, decodes them for the
 requested kind (image, model, character, world, effects, navigation) and
-transfers the result back. Foreground loads hold one of four capacity
-slots; the background installer runs only while none is held.
+transfers the result back. Foreground loads hold one of the capacity
+slots foundation/assets/asset-slots.ts counts (four for the streams, one
+the interface lane always has); the background installer runs only while
+none is held.
 
 Demand and execution are separate counts. A cancellation is acknowledged
 ("released") when it is received: nothing is delivered for the id again
@@ -22,10 +24,17 @@ cancellation is admitted as the drain settles, never refused.
 
 import { decodeGuildCrest } from "@/engine/foundation/ui/guild-crest";
 import { assetRequestBudget } from "@/engine/foundation/assets/asset-budget";
+import { assetSlotsFree } from "@/engine/foundation/assets/asset-slots";
 import { prepareWorldScene, worldSceneTransfers } from "@/engine/foundation/rendering/world-scene";
 import { createNavigationResources } from "./navigation/navigation";
 import { decodeDxt1 } from "@/engine/foundation/assets/dds";
 import { createEffectDecoder } from "./effects/effects";
+import {
+	EFFECT_MESH_BYTES,
+	EFFECT_PROGRAM_PREFIX,
+	effectMeshFile,
+	effectProgramFile
+} from "@/engine/foundation/assets/effect-programs";
 import {
 	decodeNativeTexture,
 	NATIVE_TEXTURE_MIME,
@@ -36,13 +45,15 @@ import { pngBytes, DECODED_IMAGE_BYTES } from "@/engine/foundation/assets/image-
 import { createWorldDecoder } from "./world/world";
 import { createModelDecoder } from "./model/model";
 import { AssetAbsentError, createPacks } from "./packs/packs";
-import { createBackgroundInstaller } from "./install";
+import { createPackMirror } from "@/engine/foundation/assets/pack-mirror";
+import { browserInstallEnvironment, createBackgroundInstaller } from "./install";
 import { pageEntryBundle } from "@/engine/foundation/assets/page-entry";
 import { readBytes } from "@/engine/foundation/assets/read-bytes";
 import { assetFailure, transientAssetFailure } from "@/engine/foundation/assets/asset-recovery";
 import type { AssetRequest, AssetWorkerMessage } from "@/engine/contracts/assets";
 import { rgbaPickAlpha, bitmapPickAlpha } from "@/engine/foundation/rendering/pick-alpha";
 import type { TextureVariant } from "@/engine/foundation/assets/texture-variants";
+import { isNativeImageUrl } from "@/engine/foundation/assets/native-image-path";
 type ResolvedWorld = Awaited<ReturnType<ReturnType<typeof createWorldDecoder>["resolve"]>>;
 // Loading-screen progress publications are coalesced to this interval.
 const PROGRESS_INTERVAL_MS = 150;
@@ -59,10 +70,18 @@ const DOWNLOAD_RETRY_DELAYS_MS = [ 250, 1000 ] as const;
 // (PartialRead, #3354), and an attempt that carried the read further than
 // any before it spends no retry: a path that delivers in bursts finishes,
 // one that never delivers still fails after the three attempts above.
+// The window's size is measured, not guessed (report BR-261126-2140-3BE8,
+// #4580): that link averaged about 75 KB/s with whole-pipe silences of 30 s
+// and 60 s between bursts, while a healthy 1 MiB block on such a link sends
+// its first chunk in about a second. 15 s sits far past a healthy gap and
+// well inside the pathological silences, so a stuck request dies and is
+// retried while a slow one is left alone. On an HTTP/2 connection every
+// stream shares the socket: abandoning a stream is what a client can do -
+// the browser re-pools the connection for the retry, and if the socket
+// itself is dead every stream's window closes together and the attempts
+// fail as one transport fault instead of holding the slots for minutes.
 const DOWNLOAD_NO_PROGRESS_MS = 15000;
 const TRANSIENT_HTTP_STATUS = new Set( [ 408, 429, 500, 502, 503, 504 ] );
-// Stands in for the effect catalog's bytes once the decoder holds it parsed.
-const PARSED_EFFECT_CATALOG = new Uint8Array( 0 );
 // Stands in for a world bundle's bytes once they are parsed.
 const RELEASED_WORLD_BYTES = new Uint8Array( 0 );
 /*
@@ -120,18 +139,18 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 	// Demand can be cancelled immediately; execution holds capacity until its
 	// promise settles, including native decodes that AbortSignal cannot stop.
 	// pending maps every live demand (waiting or executing) to its controller;
-	// active counts only the executions holding a capacity slot.
+	// active maps only the executions holding a capacity slot to their request.
 	const pending = new Map<number, AbortController>();
-	const active = new Set<AbortController>();
+	const active = new Map<AbortController, Extract<AssetRequest, { kind: "load"; }>>();
 	// Demand admitted while every execution slot is held. A waiting entry
 	// owns nothing but its controller; it starts as an execution settles.
 	const waiting: {
 		request: Extract<AssetRequest, { kind: "load"; }>;
 		controller: AbortController;
 	}[] = [];
-	// The effect program catalog is parsed once and kept parsed (program.ts);
-	// its 40 MB of source bytes are needed only for that first parse.
-	let disposed = false, effectCatalogParsed = false;
+	// An effect request reads its own published file and that file's meshes
+	// (#3951); nothing of one effect is kept for the next.
+	let disposed = false;
 	const files = new Map<string, number>(), readyFiles = new Set<string>();
 	let bytesRead = 0;
 	// The watchdog's per-job notes. Bytes cannot be attributed to one load:
@@ -157,6 +176,27 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 	// in-flight window restarts (syncWork) - the parked time was never
 	// silence a download could have used (#2862).
 	const stallWindows = new Set<() => void>();
+	// Finished download attempts not yet flushed to the owner (#4580):
+	// each record is one HTTP attempt's first byte and duration, so a
+	// report can tell a slow link from a stalled request. Bounded: if the
+	// progress beat is somehow starved, the oldest records are dropped -
+	// the report needs the shape of recent requests, not every one.
+	const timingBacklog: import("@/engine/contracts/assets").AssetRequestTiming[] = [];
+	const TIMING_BACKLOG_MAX = 128;
+	/*
+	================
+	noteRequestTiming
+
+	Queue one finished attempt for the next progress publication.
+	================
+	*/
+	function noteRequestTiming( record: import("@/engine/contracts/assets").AssetRequestTiming ) {
+		timingBacklog.push( record );
+		if ( timingBacklog.length > TIMING_BACKLOG_MAX ) timingBacklog.shift();
+		// A stall is exactly when no chunk is left to call progress(): the
+		// record itself schedules the beat that flushes it.
+		progress();
+	}
 	let received = 0, lastReceived = 0, lastProgress = performance.now(), speed = 0;
 	let progressTimer: ReturnType<typeof setTimeout> | null = null;
 	/*
@@ -174,8 +214,74 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 		try {
 			return run();
 		} finally {
-			for ( const restart of stallWindows ) restart();
+			restartStallWindows();
 		}
+	}
+	/*
+	================
+	restartStallWindows
+
+	Every in-flight download's stall window starts over: the span that
+	just ended parked the loop for its whole length, so the silence in
+	it was never time a download could have used.
+	================
+	*/
+	function restartStallWindows() {
+		for ( const restart of stallWindows ) restart();
+	}
+	/*
+	================
+	decodeWorld
+
+	Drive one world decode (world.ts decodeSteps) to its scene. At
+	each of the decode's yields the worker's message loop gets a turn
+	(decodeTurn), so a cancel posted during a minutes-long city decode
+	is read and the decode abandoned instead of outliving the caller's
+	acknowledgement window (#3998). The synchronous spans between the
+	turns still park the loop, so when the decode settles every
+	in-flight download's stall window restarts, as after a syncWork
+	span (#2862).
+	================
+	*/
+	async function decodeWorld(
+		steps: Generator<void, import("@/engine/contracts/scene").WorldScene>,
+		signal: AbortSignal
+	): Promise<import("@/engine/contracts/scene").WorldScene> {
+		try {
+			let step = steps.next();
+			while ( !step.done ) {
+				await decodeTurn( signal );
+				step = steps.next();
+			}
+			return step.value;
+		} finally {
+			restartStallWindows();
+		}
+	}
+	/*
+	================
+	decodeTurn
+
+	One turn of the worker's message loop between two decode spans,
+	and no further span once the decode's job was cancelled meanwhile.
+	A MessageChannel round trip is a task, not a timer: the queued
+	cancel is read during the turn, so its abort lands here instead of
+	after the whole decode. Both ports close before the promise
+	settles, so a long decode leaks no ports.
+	================
+	*/
+	function decodeTurn( signal: AbortSignal ): Promise<void> {
+		signal.throwIfAborted();
+		return new Promise<void>( ( resolve, reject ) => {
+			const channel = new MessageChannel();
+			channel.port1.onmessage = () => {
+				channel.port1.close();
+				channel.port2.close();
+				if ( signal.aborted ) reject( signal.reason );
+				else resolve();
+			};
+			channel.port2.postMessage( undefined );
+		} );
 	}
 	/*
 	================
@@ -226,8 +332,11 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 						writes: stats.writes,
 						skipped: stats.skipped,
 						errors: stats.errors,
+						failures: stats.failures,
+						lastFailure: stats.lastFailure,
 						evictions: stats.evictions,
 						writesStopped: stats.writesStopped,
+						resets: stats.resets,
 						budget: stats.budget,
 						rangeBytes: stats.rangeBytes,
 						demandedBytes: stats.demandedBytes
@@ -240,6 +349,11 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 				if ( job.bytes === job.sent ) continue;
 				job.sent = job.bytes;
 				send( { kind: "job-progress", id: job.id, bytes: job.bytes }, [] );
+			}
+			// The finished attempts ride it too (#4580): one batched message
+			// per beat, never one per request.
+			if ( timingBacklog.length ) {
+				send( { kind: "request-timings", records: timingBacklog.splice( 0 ) }, [] );
 			}
 		}
 	}
@@ -312,6 +426,19 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 		activeDownloads++;
 		markFetching();
 		const partial: PartialRead = { chunks: [], size: 0, whole: null };
+		// The desktop launcher's copy first, once and without retries: any
+		// failure there is the network's read to make (pack-mirror.ts). Its
+		// bytes are checked by their owners exactly as the network's are.
+		const mirrored = mirror.url( url );
+		if ( mirrored !== null ) {
+			try {
+				return await downloadAttempt( { url: mirrored, limit, signal, range, partial }, undefined, false );
+			} catch ( error ) {
+				signal.throwIfAborted();
+				mirror.missed( error );
+				forgetPartial( partial );
+			}
+		}
 		// failures counts the retries spent since the read last moved
 		// further; reached is the furthest byte any attempt kept.
 		let failures = 0, reached = 0;
@@ -379,7 +506,11 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 	immediately; manifest, hash and decoder validation stay with their owners.
 	================
 	*/
-	async function downloadAttempt( read: DownloadRead, observeValidator?: ( validator: string | null ) => void ) {
+	async function downloadAttempt(
+		read: DownloadRead,
+		observeValidator?: ( validator: string | null ) => void,
+		timed = true
+	) {
 		const { url, signal } = read;
 		// The attempt aborts on the caller's cancellation or on its own stall
 		// timer; only the stall becomes NoProgressError (transient). Every
@@ -402,9 +533,51 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 			timer = setTimeout( () => attempt.abort( stalled ), DOWNLOAD_NO_PROGRESS_MS );
 		};
 		stallWindows.add( restart );
+		// The attempt's own measure for the report (#4580): when its headers
+		// landed and how long it ran, kept per attempt so a retried stall
+		// stays visible next to the attempt that finally delivered. The
+		// caller's own cancellation is the caller's fact, not the link's:
+		// those attempts are never recorded.
+		const startedAt = performance.now(), keptAtStart = read.partial.size;
+		let firstByteAt = -1;
+		/*
+		================
+		recordTiming
+
+		Close the attempt's measure into the report backlog.
+		================
+		*/
+		const recordTiming = ( outcome: "ok" | "stall" | "http" | "error", status?: number ) => {
+			// The launcher's local copy is not a network request: it never
+			// enters the link's measure.
+			if ( !timed ) return;
+			noteRequestTiming( {
+				path: new URL( url ).pathname,
+				firstByteMs: firstByteAt < 0 ? -1 : Math.round( firstByteAt - startedAt ),
+				durationMs: Math.round( performance.now() - startedAt ),
+				bytes: read.partial.size - keptAtStart,
+				outcome,
+				...(status === undefined ? {} : { status })
+			} );
+		};
 		try {
-			return await downloadBytes( { ...read, signal: attempt.signal }, restart, observeValidator );
+			const bytes = await downloadBytes(
+				{ ...read, signal: attempt.signal },
+				restart,
+				observeValidator,
+				() => {
+					if ( firstByteAt < 0 ) firstByteAt = performance.now();
+				}
+			);
+			recordTiming( "ok" );
+			return bytes;
 		} catch ( error ) {
+			if ( !signal.aborted ) {
+				const status = error instanceof Error && "status" in error ? Number( error.status ) : NaN;
+				if ( attempt.signal.reason === stalled ) recordTiming( "stall" );
+				else if ( Number.isFinite( status ) ) recordTiming( "http", status );
+				else recordTiming( "error" );
+			}
 			// The caller's cancellation wins whatever else ended the attempt: a
 			// cancel racing the stall must surface its own reason, not the stall.
 			signal.throwIfAborted();
@@ -420,13 +593,15 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 	downloadBytes
 
 	One HTTP read under the attempt's signal; progressed runs on the headers
-	and on every body chunk.
+	and on every body chunk, onHeaders once when the headers land (the
+	attempt's first byte, #4580).
 	================
 	*/
 	async function downloadBytes(
 		read: DownloadRead,
 		progressed: () => void,
-		observeValidator?: ( validator: string | null ) => void
+		observeValidator?: ( validator: string | null ) => void,
+		onHeaders?: () => void
 	) {
 		const { url, limit, signal, range, partial } = read;
 		const offset = partial.size;
@@ -457,6 +632,7 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 				undefined
 		} );
 		progressed();
+		if ( onHeaders ) onHeaders();
 		if ( response.ok && observeValidator ) observeValidator( response.headers.get( "etag" ) );
 		if ( offset > 0 && response.status === 416 ) {
 			// The kept bytes no longer fit the object (it changed under the
@@ -572,6 +748,8 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 		}
 		return response.headers.get( "etag" );
 	}
+	// The desktop launcher's local pack copy, set by the page (pack-mirror.ts).
+	const mirror = createPackMirror();
 	const packs = createPacks( download, activity, hdAvailability, packGone, liveManifestValidator );
 	// The texture variant this device is served (texture-variants.ts): the
 	// page answers once its device knows its features; native texture reads
@@ -611,24 +789,41 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 	// The install list describes this release, like the pack index itself.
 	// It is a release route rather than a member of the packs it enumerates;
 	// each listed asset still passes through packs.install and SHA verification.
-	const installer = createBackgroundInstaller( {
-		read: ( url, limit, signal ) => download( url.href, limit, signal ),
-		install: packs.install
-	}, foregroundIdle );
+	const installer = createBackgroundInstaller(
+		{
+			read: ( url, limit, signal ) => download( url.href, limit, signal ),
+			install: packs.install
+		},
+		foregroundIdle,
+		{
+			// Port-only (#3926): the whole-game tier's pause gate reads the
+			// device's connection and storage estimate; its state is the
+			// Experimental row's progress.
+			environment: browserInstallEnvironment(),
+			onStatus: status => send( { kind: "install-status", status }, [] )
+		}
+	);
 	/*
 	================
 	pump
 
-	Start waiting demand while an execution slot is free. Called when
-	demand arrives and whenever an execution settles; a cancelled waiter
-	is skipped (its demand already left with the acknowledgement).
+	Start waiting demand while an execution slot is free for its lane
+	(foundation/assets/asset-slots.ts, the rule the main thread admits by).
+	The oldest admissible waiter goes first, so an interface load passes
+	stream loads queued behind a draining cancellation. Called when demand
+	arrives and whenever an execution settles; a cancelled waiter is
+	dropped (its demand already left with the acknowledgement).
 	================
 	*/
 	function pump() {
-		while ( !disposed && waiting.length && active.size < 4 ) {
-			const next = waiting.shift()!;
+		while ( !disposed && waiting.length ) {
+			const index = waiting.findIndex( entry =>
+				entry.controller.signal.aborted || assetSlotsFree( entry.request.lane, active.values() ) > 0
+			);
+			if ( index < 0 ) return;
+			const next = waiting.splice( index, 1 )[0]!;
 			if ( next.controller.signal.aborted ) continue;
-			active.add( next.controller );
+			active.set( next.controller, next.request );
 			void load( next.request, next.controller );
 		}
 	}
@@ -657,10 +852,15 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 				throw new Error( "Invalid asset URL" );
 			}
 			primaryVerified = url.pathname.startsWith( "/assets/" );
-			let bytes = request.decode === "effect" && effectCatalogParsed ?
-				PARSED_EFFECT_CATALOG :
-				primaryVerified ?
-				await packs.read( url, request.limit, controller.signal ) :
+			// An effect is named by its model address; its bytes are its own
+			// published file (foundation/assets/effect-programs.ts).
+			if ( request.decode === "effect" && !(url.pathname + "#").startsWith( EFFECT_PROGRAM_PREFIX ) ) {
+				throw new Error( "Invalid effect program address" );
+			}
+			const effectPath = request.decode === "effect" ? decodeURIComponent( url.hash.slice( 1 ) ) : "";
+			const source = request.decode === "effect" ? new URL( effectProgramFile( effectPath ), url.origin ) : url;
+			let bytes = primaryVerified ?
+				await packs.read( source, request.limit, controller.signal ) :
 				await download( url.href, request.limit, controller.signal );
 			job.primaryDone = true;
 			// The primary bytes are in. The decoding mark still waits for
@@ -733,15 +933,16 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 					if ( part === "terrain" ) {
 						const terrain = await worlds.resolveTerrain( bytes, readWorldResource, url.pathname );
 						if ( disposed || controller.signal.aborted || pending.get( request.id ) !== controller ) return;
-						const prepared = syncWork( () =>
-							prepareWorldScene(
-								worlds.decode( terrain, false, {
-									origin,
-									part,
-									onProgress: noteDecodeWork
-								} )
-							)
+						const decoded = await decodeWorld(
+							worlds.decodeSteps( terrain, false, {
+								origin,
+								part,
+								onProgress: noteDecodeWork,
+								signal: controller.signal
+							} ),
+							controller.signal
 						);
+						const prepared = syncWork( () => prepareWorldScene( decoded ) );
 						decodeBase = decodeUnits;
 						send( { kind: "world", id: request.id, prepared }, worldSceneTransfers( prepared.scene ) );
 						pending.delete( request.id );
@@ -799,12 +1000,14 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 					// The decode closures below capture the bundle: narrowing
 					// does not reach into them, so name the non-null value.
 					const resolvedBundle = resolved;
-					let scene = syncWork( () =>
-						worlds.decode( resolvedBundle, request.decode === "frontend-world", {
+					let scene = await decodeWorld(
+						worlds.decodeSteps( resolvedBundle, request.decode === "frontend-world", {
 							origin,
 							part,
-							onProgress: noteDecodeWork
-						} )
+							onProgress: noteDecodeWork,
+							signal: controller.signal
+						} ),
+						controller.signal
 					);
 					decodeBase = decodeUnits;
 					const propsPath = new URLSearchParams( url.hash.slice( 1 ) ).get( "props" );
@@ -826,8 +1029,8 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 							if ( prop.name === "idol_lizard" ) continue;
 							if ( prop.scale !== 1 ) throw Error( "Unsupported interface model scale" );
 							const region = resolvedBundle.source.sectorX | (resolvedBundle.source.sectorY << 8);
-							const product = syncWork( () =>
-								worlds.decode(
+							const product = await decodeWorld(
+								worlds.decodeSteps(
 									{
 										source: resolvedBundle.source,
 										terrain: { blocks: [] },
@@ -838,8 +1041,9 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 										}
 									},
 									true,
-									{ onProgress: noteDecodeWork }
-								)
+									{ onProgress: noteDecodeWork, signal: controller.signal }
+								),
+								controller.signal
 							);
 							decodeBase = decodeUnits;
 							added.push(
@@ -873,8 +1077,19 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 				} else if ( request.decode === "character" || request.decode === "effect" ) {
 					let model: import("@/engine/contracts/character").CharacterSource;
 					if ( request.decode === "effect" ) {
-						const decoded = effects.model( bytes, decodeURIComponent( url.hash.slice( 1 ) ) ), raw = [];
-						effectCatalogParsed = true;
+						const program = effects.program( bytes );
+						// Every mesh at once, each under its own cap; the order is the file's.
+						const meshBytes = await Promise.all(
+							program.meshes.map( key =>
+								packs.read(
+									new URL( effectMeshFile( key ), url.origin ),
+									EFFECT_MESH_BYTES,
+									controller.signal
+								)
+							)
+						);
+						const meshes = effects.meshes( program, meshBytes );
+						const decoded = effects.model( program, meshes, effectPath ), raw = [];
 						let size = 0;
 						for ( const path of decoded.imagePaths ) {
 							if ( !path.startsWith( "/assets/" ) || path.includes( ".." ) ) {
@@ -883,7 +1098,11 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 							const pixels = await packs.read( new URL( path, url.origin ), 16 << 20, controller.signal );
 							size += pixels.byteLength;
 							if ( size > (32 << 20) ) throw new Error( "Effect image transaction exceeds budget" );
-							raw.push( { bytes: pixels, mime: "image/png" } );
+							// An archive effect image is a native container; a build-drawn one a PNG.
+							raw.push( {
+								bytes: pixels,
+								mime: isNativeImageUrl( path ) ? NATIVE_TEXTURE_MIME : "image/png"
+							} );
 						}
 						model = { ...decoded.model, images: raw };
 					} else model = models.character( models.decode( bytes ) );
@@ -1090,7 +1309,12 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 				return;
 			}
 			if ( request.kind === "install" ) {
+				installer.setWholeGame( request.wholeGame );
 				installer.start( request.url );
+				return;
+			}
+			if ( request.kind === "whole-game-install" ) {
+				installer.setWholeGame( request.enabled );
 				return;
 			}
 			if ( request.kind === "texture-variant" ) {
@@ -1099,6 +1323,10 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 			}
 			if ( request.kind === "hd-textures" ) {
 				packs.hdTextures( request.format );
+				return;
+			}
+			if ( request.kind === "pack-mirror" ) {
+				mirror.set( request.origin );
 				return;
 			}
 			if (
@@ -1128,8 +1356,6 @@ export function createLoader( send: ( result: AssetWorkerMessage, transfer: Tran
 			if ( progressTimer !== null ) clearTimeout( progressTimer );
 			progressTimer = null;
 			animationCatalogs.clear();
-			effectCatalogParsed = false;
-			effects.dispose();
 			installer.dispose();
 			wakeIdleWaiters();
 			packs.dispose();

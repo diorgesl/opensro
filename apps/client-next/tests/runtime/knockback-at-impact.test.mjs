@@ -150,7 +150,7 @@ function presentHit( type ) {
 			sounds: { emit: () => true, impact() {}, flush() {} },
 			knockbacks: { land: ( gid, at ) => landed.push( [ gid, at ] ) }
 		}),
-		{ displayed: new Map() },
+		{ displayed: new Map(), displayedClocks: new Map() },
 		{
 			catalog: new Map(),
 			tradeBandits: new Map(),
@@ -188,9 +188,6 @@ test("the frame's drawn pose holds a struck monster until its hit, and leaves th
 				logicalPose: e => ({ regionId: e.regionId, x: e.x, y: e.y, z: e.z, angle: e.heading }),
 				localMover: gid => gid === 1,
 				states: new Map(),
-				castByActor: new Map(),
-				actionLayersByActor: new Map(),
-				waitingActors: new Set(),
 				vitalsByGid: new Map(),
 				health: undefined,
 				pendingDeaths: new Set(),

@@ -188,9 +188,17 @@ const (
 // Masked member-row bits (CPartyMemberInfo_ReadMasked's
 // MemberInfoFlag). The server
 // composes the full-info subset: id + name/model + level + hp/mp status
-// + region/position. Bits 0x40 (secondary/guild name) and 0x80 (+0x41 byte)
-// stay unset - no guild/war state exists to fill them, and the client's
-// ctor defaults are the honest empty. Bit 0x08 (+0x50/+0x54 pair) is the
+// + region/position + guild name. Bit 0x40 is the GUILD NAME column of
+// the party window (CPartyMemberInfo_ReadMasked reads it after the
+// position block at client 0x75DBF4 into record +0x20; the 0x3E58
+// type-6 arm applies it through client 0x822090, and the slot update
+// at client 0x6E9350 falls back to UIIT_STT_NO_GUILD on an empty string). Inferred, not read: the v1.188
+// server writer was not available to check, and the +0x20 -> slot copy
+// is untraced; no other string in the record fits the column. It
+// rides every row built from a live character record, empty for a
+// guildless member, so a member who left a guild clears on the next
+// update. Bit 0x80 (+0x41 byte) stays unset: the client's ctor default
+// is the honest empty. Bit 0x08 (+0x50/+0x54 pair) is the
 // member's primary and secondary mastery, computed natively for
 // every snapshot (the server) and written at mask 0xFF on roster,
 // match and coordinator rows and masked on type-6 updates (the
@@ -203,6 +211,7 @@ const (
 	MemberMaskStatus   uint8 = 0x04
 	MemberMaskPosition uint8 = 0x20
 	MemberMaskMastery  uint8 = 0x08
+	MemberMaskGuild    uint8 = 0x40
 	// MemberMaskFull is the composed subset above.
 	MemberMaskFull = MemberMaskID | MemberMaskName | MemberMaskLevel | MemberMaskStatus | MemberMaskPosition
 )
@@ -305,6 +314,10 @@ type MemberRow struct {
 	PosY          int16
 	PosZ          int16
 	War           uint32
+	// Guilded says the guild name rides the row (bit 0x40), empty for a
+	// member of no guild.
+	Guilded bool
+	Guild   string
 	// Masteries says the primary/secondary pair rides the row (bit 0x08).
 	Masteries        bool
 	PrimaryMastery   uint32
@@ -319,7 +332,7 @@ type MemberRow struct {
 // ONE encoder authoritative (match reaches it through the wiring.go
 // seam, never an import).
 func EncodeMaskedMemberRow(row MemberRow) []byte {
-	writer := wire.NewWriter(32 + len(row.Name))
+	writer := wire.NewWriter(32 + len(row.Name) + len(row.Guild))
 	appendMemberRow(writer, row)
 	return writer.Payload()
 }
@@ -327,10 +340,14 @@ func EncodeMaskedMemberRow(row MemberRow) []byte {
 // appendMemberRow writes the masked row in
 // CPartyMemberInfo_ReadMasked's read order:
 // mask, bit 0x10 id, bit 0x01 name + model dword, bit 0x02 level, bit
-// 0x04 status nibbles, bit 0x20 region + x/y/z int16 triplet + war, and
-// last bit 0x08's mastery pair when the row carries it.
+// 0x04 status nibbles, bit 0x20 region + x/y/z int16 triplet + war, bit
+// 0x40 guild name, and last bit 0x08's mastery pair when the row carries
+// them.
 func appendMemberRow(writer *wire.Writer, row MemberRow) {
 	mask := MemberMaskFull
+	if row.Guilded {
+		mask |= MemberMaskGuild
+	}
 	if row.Masteries {
 		mask |= MemberMaskMastery
 	}
@@ -345,6 +362,9 @@ func appendMemberRow(writer *wire.Writer, row MemberRow) {
 	writer.U16(uint16(row.PosY))
 	writer.U16(uint16(row.PosZ))
 	writer.U32(row.War)
+	if row.Guilded {
+		writeSizedString(writer, row.Guild)
+	}
 	if row.Masteries {
 		writer.U32(row.PrimaryMastery)
 		writer.U32(row.SecondaryMastery)
@@ -411,30 +431,56 @@ func EncodePartyBroken3E58() []byte {
 // VitalStatusNibbles packs the wire status byte: hp tenths low, mp
 // tenths high, against the client insert's 0xa/0xa denominators
 // (CPSMission_OnPartyInfoUpdate0x35D6; the client's type-6 unpack
-// (id, s & 0xf, 0xa, s >> 4, 0xa)). The tenths derivation is SERVER
-// policy (the wire
-// pins only the packing): rounded to nearest with a floor of 1 for any
-// living vital so a member never renders an empty gauge while alive.
+// (id, s & 0xf, 0xa, s >> 4, 0xa)). The tenths derivation is the
+// reference server's own: the HP nibble runs one step ahead of the
+// MP nibble, so the party gauge reads full from nine tenths up.
 func VitalStatusNibbles(currentHP, maxHP, currentMP, maxMP int64) uint8 {
-	return vitalTenths(currentMP, maxMP)<<4 | vitalTenths(currentHP, maxHP)
+	return mpTenths(currentMP, maxMP)<<4 | hpTenths(currentHP, maxHP)
 }
 
-// vitalTenths maps one vital pair onto 0..10.
-func vitalTenths(current, max int64) uint8 {
+/*
+================
+hpTenths
+
+The HP nibble: 0 for the dead, else 1 + the whole tenths of the
+remaining fraction - 1..11, reaching the client's full at nine
+tenths. The fraction is taken in float32 first, as the reference
+server's does, so an exact-tenth boundary rounds the way its does.
+A maximum of zero has no native reading (it divides by it); the
+nibble reads empty. A current above the maximum (a stale keeper
+row) reads as full, as the exact-maximum case does.
+================
+*/
+func hpTenths(current, max int64) uint8 {
 	if max <= 0 || current <= 0 {
 		return 0
 	}
-	if current >= max {
-		return 10
+	if current > max {
+		current = max
 	}
-	tenths := (current*10 + max/2) / max
-	if tenths < 1 {
-		tenths = 1
+	ratio := float64(float32(current) / float32(max))
+	return uint8(1 - int64(ratio*-10.0))
+}
+
+/*
+================
+mpTenths
+
+The MP nibble: the whole tenths of the remaining fraction, 0..10,
+with no living floor - a member at almost no MP shows the empty
+gauge. The fraction is taken in float32 first, as the reference
+server's does. A maximum of zero reads empty, as in hpTenths.
+================
+*/
+func mpTenths(current, max int64) uint8 {
+	if max <= 0 || current <= 0 {
+		return 0
 	}
-	if tenths > 10 {
-		tenths = 10
+	if current > max {
+		current = max
 	}
-	return uint8(tenths)
+	ratio := float64(float32(current) / float32(max))
+	return uint8(int64(ratio * 10.0))
 }
 
 // writeSizedString appends the native sized-ANSI layout: u16 byte

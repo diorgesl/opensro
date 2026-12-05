@@ -21,12 +21,17 @@ import {
 import { resetMissionMovementFixture } from "../../../../../scripts/lib/missionMovementFixture.mjs";
 import { defaultVideoOptions, frameLimits } from "../../../src/engine/foundation/rendering/video-options.ts";
 import { bootPlayableSession } from "../../../tests/browser/helpers/playable-session.mjs";
+import { cpuFrameStats, poseWorkWindow } from "./frame-budget.mjs";
 
 export const CHARACTER = assertCharacterAllowed( process.env.SRO_PROBE_CHARACTER ?? "asd2", {
 	context: "frame benchmark"
 } );
+const MS_PER_SECOND = 1000;
 const VIEWPORT = { width: 1600, height: 900 };
-const SETTLE_MS = 8000;
+// The world settles once its streaming is idle (no pending groups or
+// textures) for SETTLE_QUIET_MS, polled every SETTLE_POLL_MS; SETTLE_MS,
+// the fixed wait this replaced, is the limit.
+const SETTLE_MS = 8000, SETTLE_QUIET_MS = 1000, SETTLE_POLL_MS = 100;
 // Allocation sampling: one sample per 16 KiB allocated on average, keeping
 // objects the collectors already freed, so the profile shows churn.
 const HEAP_SAMPLING_BYTES = 16384;
@@ -174,7 +179,7 @@ export function instrument( { counts, spans, target = globalThis } ) {
 		end() {
 			const endedAtMs = now(), elapsedMs = endedAtMs - frameStart, counts = { ...tally };
 			if ( displayed ) displayed.presentedAtMs = endedAtMs;
-			target.__benchRows.push( [ elapsedMs, worldEnd - worldStart, counts ] );
+			target.__benchRows.push( [ elapsedMs, worldEnd - worldStart, counts, frameStart ] );
 			if ( target.__benchRows.length > 16384 ) target.__benchRows.splice( 0, 4096 );
 			if ( !measuring || target.__benchLoop !== true || measuring !== target.__benchLongFrames ) return;
 			const cpuMs = counts["cpu-ms"] ?? elapsedMs, evidence = measuring;
@@ -328,10 +333,12 @@ measure
 Runs one scenario for ms while drive does its input, and returns its frame
 statistics. The rAF loop records frame intervals; the frame probe records
 main-thread frame and world time. windowMs is the page-clock span the
-counted intervals cover.
+counted intervals cover. The CPU frame figures (frame-budget.mjs) take
+frameLimit, the player's presentation limit (0 for none), as the display
+period when one is set.
 ================
 */
-export async function measure( page, name, ms, drive ) {
+export async function measure( page, name, ms, drive, frameLimit = 0 ) {
 	await page.evaluate( () => {
 		globalThis.__benchRows.length = 0;
 		globalThis.__benchMovement.length = 0;
@@ -341,8 +348,10 @@ export async function measure( page, name, ms, drive ) {
 		globalThis.__benchLoop = true;
 		globalThis.__benchLastFrame = undefined;
 	} );
+	const poseBefore = await poseWorkOf( page );
 	const started = Date.now();
 	await drive( () => Date.now() - started < ms );
+	const poseWork = poseWorkWindow( poseBefore, await poseWorkOf( page ) );
 	const [intervals, rows, movement, inputs, longFrames, timeOriginMs, lastFrameMs] = await page.evaluate( () => {
 		globalThis.__benchLoop = false;
 		return [
@@ -362,10 +371,12 @@ export async function measure( page, name, ms, drive ) {
 	// Preserve rare incidents before the per-frame averages round them away.
 	// These totals cover the retained rows, whose count is reported explicitly.
 	const countTotals = { ...tally };
+	const workload = workloadEvidence( rows, timeOriginMs );
 	for ( const key in tally ) tally[key] = Number( (tally[key] / Math.max( 1, rows.length )).toFixed( 2 ) );
 	return {
 		name,
 		timeOriginMs,
+		poseWork,
 		frames: intervals.length,
 		fps: 1000 / mean( intervals ),
 		// The span the counted intervals cover (page performance.now() ms):
@@ -376,6 +387,7 @@ export async function measure( page, name, ms, drive ) {
 		p99: at( .99 ),
 		max: sorted.at( -1 ),
 		main: mean( rows.map( r => r[0] ) ),
+		...cpuFrameStats( rows.map( r => r[0] ), intervals, frameLimit ),
 		world: mean( rows.map( r => r[1] ) ),
 		// Incidents cover the full window even when average timings use the frame tail.
 		callbacksOver50Ms: longFrames.callbacks,
@@ -386,8 +398,70 @@ export async function measure( page, name, ms, drive ) {
 		inputs,
 		counts: tally,
 		countTotals,
-		countedFrames: rows.length
+		countedFrames: rows.length,
+		workload
 	};
+}
+
+/*
+================
+workloadEvidence
+
+Which counted frames drew the combat workload (an effect actor, a live
+particle), in total and per second of the window, with the window's first
+frame on the page and wall clocks. A window average says effects existed
+somewhere in it; this says when, so a capture taken at a known wall time
+can be matched to the frames around it.
+================
+*/
+export function workloadEvidence( rows, timeOriginMs ) {
+	const startPageMs = rows[0]?.[3] ?? 0, timeline = [];
+	let effectFrames = 0, particleFrames = 0;
+	for ( const [, , counts, at] of rows ) {
+		const second = Math.max( 0, Math.floor( ((at ?? startPageMs) - startPageMs) / 1000 ) );
+		const slot = timeline[second] ??= { frames: 0, effectFrames: 0, particleFrames: 0 };
+		slot.frames++;
+		if ( (counts["effect-actors"] ?? 0) > 0 ) {
+			slot.effectFrames++;
+			effectFrames++;
+		}
+		if ( (counts.particles ?? 0) > 0 ) {
+			slot.particleFrames++;
+			particleFrames++;
+		}
+	}
+	for ( let i = 0; i < timeline.length; i++ ) timeline[i] ??= { frames: 0, effectFrames: 0, particleFrames: 0 };
+	return {
+		startPageMs,
+		startWallMs: timeOriginMs + startPageMs,
+		frames: rows.length,
+		effectFrames,
+		particleFrames,
+		timeline
+	};
+}
+
+// The share of a combat window's frames that must draw effect actors and
+// live particles. A busy crowd recasts its imbues continuously (the PC's
+// drag windows drew ~20 effect actors on average), so a lower share means
+// the effects were not drawn, not that combat paused.
+export const COMBAT_FRAME_SHARE = 0.9;
+
+/*
+================
+verifyCombatWorkload
+
+Refuses a combat window whose frames did not draw its workload: server
+receipts prove casts were accepted, not that the client drew their effects.
+================
+*/
+export function verifyCombatWorkload( workload, name ) {
+	const need = Math.ceil( workload.frames * COMBAT_FRAME_SHARE );
+	if ( workload.frames > 0 && workload.effectFrames >= need && workload.particleFrames >= need ) return;
+	throw Error(
+		`${name}: combat workload missing: effect actors in ${workload.effectFrames}, particles in ${workload.particleFrames} ` +
+			`of ${workload.frames} frames (need ${need} each)`
+	);
 }
 
 /*
@@ -469,7 +543,8 @@ Resets the scratch character to fixture, boots the client at 1600x900,
 revives the character if it died and lets the world settle. Returns the
 browser and page; close the browser when done. counts and spans are
 instrument's options. lineInfo launches V8 with detailed line positions,
-for CPU profiles that attribute time to source lines.
+for CPU profiles that attribute time to source lines. gpuTiming opens the
+page with the renderer's GPU pass timestamps on (gpu-timing=1).
 ================
 */
 export async function openClient(
@@ -485,16 +560,21 @@ export async function openClient(
 		headed = false,
 		backgroundThrottling = false,
 		beforeLogin = undefined,
-		lineInfo = false
+		lineInfo = false,
+		gpuTiming = false,
+		experimental = undefined
 	} = {}
 ) {
 	process.env.SRO_PROBE_UNLOCK_FPS = uncapped ? "1" : "0";
+	const phases = createPhaseClock();
 	await resetMissionMovementFixture( { characterName: CHARACTER, fixture, timeoutMs: 60000 } );
+	phases.mark( "fixture" );
 	const { browser, page } = await launchProbeBrowser( {
 		headed,
 		backgroundThrottling,
 		extraBrowserArgs: lineInfo ? [ DETAILED_LINE_INFO ] : []
 	} );
+	phases.mark( "browser" );
 	try {
 		await page.addInitScript(
 			options => {
@@ -508,12 +588,24 @@ export async function openClient(
 				)
 			}
 		);
+		// Experimental rows a bench sets (the client's own store, read at boot:
+		// experimental-options.ts EXPERIMENTAL_STORAGE_KEY); every other row
+		// keeps its default.
+		if ( experimental ) {
+			await page.addInitScript( record => {
+				localStorage.setItem( "sro:v1150:experimental-options:3", JSON.stringify( record ) );
+			}, experimental );
+		}
 		await page.addInitScript( instrument, { counts, spans } );
-		await bootPlayableSession( page, CHARACTER, beforeLogin );
+		await bootPlayableSession( page, CHARACTER, beforeLogin, { search: gpuTiming ? "?gpu-timing=1" : "" } );
+		phases.mark( "session" );
 		await page.evaluate( () => globalThis.__benchRuntime = globalThis.__playableRuntime );
 		await page.setViewportSize( VIEWPORT );
 		await revive( page );
-		await page.waitForTimeout( SETTLE_MS );
+		phases.mark( "revive" );
+		await settleWorld( page );
+		phases.mark( "settle" );
+		console.log( `  client ready: ${phases.report()}` );
 		if ( cpuRate !== 1 ) {
 			const cdp = await page.context().newCDPSession( page );
 			await cdp.send( "Emulation.setCPUThrottlingRate", { rate: cpuRate } );
@@ -530,6 +622,56 @@ export async function openClient(
 		throw error;
 	}
 	return { browser, page };
+}
+
+/*
+================
+settleWorld
+
+Waits until the world's streaming has been idle for SETTLE_QUIET_MS, at
+most SETTLE_MS: the load tail must not run into the first timed window,
+but a world that is already in place needs no fixed eight seconds (most
+of a short run's startup). The page polls on a timer, as a hidden tab
+must still be observed.
+================
+*/
+async function settleWorld( page ) {
+	await page.waitForFunction(
+		( { quietMs } ) => {
+			const stats = globalThis.__benchRuntime.worldStats?.();
+			const idle = !!stats && stats.pendingGroups === 0 && stats.pendingTextures === 0;
+			const now = performance.now();
+			if ( !idle ) globalThis.__benchIdleSince = undefined;
+			else globalThis.__benchIdleSince ??= now;
+			return idle && now - globalThis.__benchIdleSince >= quietMs;
+		},
+		{ quietMs: SETTLE_QUIET_MS },
+		{ timeout: SETTLE_MS, polling: SETTLE_POLL_MS }
+	).catch( error => {
+		if ( error?.name !== "TimeoutError" ) throw error;
+	} );
+}
+
+/*
+================
+createPhaseClock
+
+Times the client's startup phases (mark( name ) closes the phase since the
+last mark), so a slow start names its phase: "12.3 s (fixture 0.2,
+browser 0.9, ...)".
+================
+*/
+function createPhaseClock() {
+	const started = performance.now(), spans = [];
+	let last = started;
+	return {
+		mark: name => {
+			const now = performance.now();
+			spans.push( `${name} ${((now - last) / MS_PER_SECOND).toFixed( 1 )}` );
+			last = now;
+		},
+		report: () => `${((last - started) / MS_PER_SECOND).toFixed( 1 )} s (${spans.join( ", " )})`
+	};
 }
 
 /*
@@ -562,23 +704,53 @@ export async function selectFrameLimit( page, limit ) {
 
 /*
 ================
+pageMetrics
+
+Chrome's Performance.getMetrics for a CDP session as { name: value }
+(TaskDuration, JSHeapUsedSize, JSHeapTotalSize, Nodes, JSEventListeners,
+...). The session must have sent Performance.enable.
+================
+*/
+export async function pageMetrics( cdp ) {
+	const { metrics } = await cdp.send( "Performance.getMetrics" );
+	return Object.fromEntries( metrics.map( metric => [ metric.name, metric.value ] ) );
+}
+
+// --memory samples the heap this often inside a span: often enough to see a
+// sawtooth's peaks at a few collections a second, rare enough to cost the
+// page nothing measurable.
+const MEMORY_SAMPLE_MS = 250;
+
+/*
+================
 createCaptures
 
 Optional captures around spans of a run: a CPU profile and a sampled
 allocation profile per span (written to dir as NAME.cpuprofile and
-NAME.heapprofile), and one Chrome trace of the whole run. stop() returns
-the span's sampled allocation in bytes, or null without --heap.
+NAME.heapprofile), the JS heap's start, peak and end per span (memory),
+and one Chrome trace of the whole run. stop() returns the span's sampled
+allocation in bytes, or null without --heap; memorySpan() the last span's
+heap, or null without memory.
 ================
 */
 /**
  * @param {import("playwright-core").Page} page
- * @param {{ dir?: string | null, cpu?: boolean, heap?: boolean, trace?: string | null }} options
+ * @param {{ dir?: string | null, cpu?: boolean, heap?: boolean, memory?: boolean, trace?: string | null }} options
  */
-export async function createCaptures( page, { dir = null, cpu = false, heap = false, trace = null } = {} ) {
+export async function createCaptures(
+	page,
+	{ dir = null, cpu = false, heap = false, memory = false, trace = null } = {}
+) {
 	// A sampled trace already starts V8's internal CPU profiler. Keep each
 	// capture to one sampler; separate runs also make their overhead explicit.
 	if ( cpu && trace ) throw Error( "Choose --cpu or --trace per run; sampled traces already include CPU profiles" );
-	const cdp = cpu || heap ? await page.context().newCDPSession( page ) : null;
+	const cdp = cpu || heap || memory ? await page.context().newCDPSession( page ) : null;
+	if ( memory ) await cdp.send( "Performance.enable" );
+	let sampler = null, heapSamples = [], lastMemory = null;
+	const sampleHeap = async () => {
+		const metrics = await pageMetrics( cdp );
+		heapSamples.push( { used: metrics.JSHeapUsedSize, total: metrics.JSHeapTotalSize, nodes: metrics.Nodes } );
+	};
 	if ( dir ) await mkdir( dir, { recursive: true } );
 	if ( cpu ) {
 		await cdp.send( "Profiler.enable" );
@@ -597,6 +769,11 @@ export async function createCaptures( page, { dir = null, cpu = false, heap = fa
 		================
 		*/
 		async start() {
+			if ( memory ) {
+				heapSamples = [];
+				await sampleHeap();
+				sampler = setInterval( () => void sampleHeap().catch( () => {} ), MEMORY_SAMPLE_MS );
+			}
 			if ( cpu ) await cdp.send( "Profiler.start" );
 			if ( heap ) {
 				await cdp.send( "HeapProfiler.startSampling", {
@@ -612,6 +789,23 @@ export async function createCaptures( page, { dir = null, cpu = false, heap = fa
 		================
 		*/
 		async stop( name ) {
+			if ( memory ) {
+				clearInterval( sampler );
+				await sampleHeap();
+				const used = heapSamples.map( sample => sample.used );
+				lastMemory = {
+					startMB: used[0] / 1048576,
+					peakMB: Math.max( ...used ) / 1048576,
+					endMB: used[used.length - 1] / 1048576,
+					// Drops between samples are collections: the sum of what each
+					// freed is garbage made in the span, a floor on allocation.
+					collectedMB: used.reduce( ( sum, value, i ) =>
+						sum + Math.max( 0, (used[i - 1] ?? value) - value ), 0 ) /
+						1048576,
+					nodes: heapSamples[heapSamples.length - 1].nodes,
+					samples: used.length
+				};
+			}
 			if ( cpu ) {
 				const { profile } = await cdp.send( "Profiler.stop" );
 				await writeFile( `${dir}/${name}.cpuprofile`, JSON.stringify( profile ) );
@@ -623,6 +817,12 @@ export async function createCaptures( page, { dir = null, cpu = false, heap = fa
 		},
 		/*
 		================
+		memorySpan
+		================
+		*/
+		memorySpan: () => lastMemory,
+		/*
+		================
 		finish
 		================
 		*/
@@ -631,4 +831,16 @@ export async function createCaptures( page, { dir = null, cpu = false, heap = fa
 			await tracing.stop( { rawOutputPath: trace } );
 		}
 	};
+}
+
+/*
+================
+poseWorkOf
+
+The renderer's pose work counters (characters.ts stats().poseWork), or
+null when the page has no bench runtime or its renderer has none.
+================
+*/
+function poseWorkOf( page ) {
+	return page.evaluate( () => globalThis.__benchRuntime?.characterStats?.().poseWork ?? null );
 }

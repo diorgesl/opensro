@@ -11,6 +11,8 @@ package action
 import (
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/caravan"
+	"opensro.online/server/internal/game/honor"
+	"opensro.online/server/internal/game/world/battlearena"
 	"opensro.online/server/internal/game/world/calendar"
 	"sync"
 	"sync/atomic"
@@ -39,11 +41,13 @@ import (
 	"opensro.online/server/internal/game/social/crest"
 	"opensro.online/server/internal/game/social/guildwar"
 	"opensro.online/server/internal/game/social/union"
+	"opensro.online/server/internal/game/staff"
 	"opensro.online/server/internal/game/world/fortress"
 	"opensro.online/server/internal/game/world/optionalteleport"
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/game/world/skillobject"
 	"opensro.online/server/internal/game/world/townarea"
+	"opensro.online/server/internal/transport"
 )
 
 /*
@@ -60,20 +64,30 @@ barrier.
 ==================
 */
 type Runtime struct {
-	berserkActors     sync.Map // derived expiry index; character store owns state
-	spiritActors      sync.Map // attached Devil's Spirit lapse index (spiritability.go)
-	battleActors      sync.Map // battle-state expiry index (battlestate.go)
-	cosRefusalLog     sync.Map // cosground.go: cosRefusalKey -> *cosRefusalWindow (refusal log rollup)
-	cosRefusalTotals  sync.Map // cosground.go: cause string -> *atomic.Uint64 (refusal metric)
-	aggressionActors  sync.Map // scheduled counters; character owns aggression entries
-	caravanThiefMarks sync.Map // tradetiers.go (#2958): thief character id -> caravanThiefMark, session only
-	caravanStarDueMs  int64    // tradetiers.go (#2958): next 5-star caravan roster push
+	// ServerActorHit reports a player strike on a RuntimeOnly actor; fatal is
+	// the combat authority's own verdict (the actor's AI keeps a copy of HP).
+	ServerActorHit          func(division, victim, attacker string, damage int, fatal bool, nowMs int64)
+	berserkActors           sync.Map         // derived expiry index; character store owns state
+	spiritActors            sync.Map         // attached Devil's Spirit lapse index (spiritability.go)
+	balloonActors           sync.Map         // worn balloon buff watch (ballooneffect.go)
+	battleActors            sync.Map         // battle-state expiry index (battlestate.go)
+	cosRefusalLog           sync.Map         // cosground.go: cosRefusalKey -> *cosRefusalWindow (refusal log rollup)
+	cosRefusalTotals        sync.Map         // cosground.go: cause string -> *atomic.Uint64 (refusal metric)
+	diagnosticRefusalTotals sync.Map         // register.go: DiagnosticRefusal reason -> *atomic.Uint64 (#4222)
+	aggressionActors        sync.Map         // scheduled counters; character owns aggression entries
+	caravanThiefMarks       sync.Map         // tradetiers.go (#2958): thief character id -> caravanThiefMark, session only
+	caravanStarDueMs        int64            // tradetiers.go (#2958): next 5-star caravan roster push
+	hwanRosterDueMs         int64            // hwan.go: next Blue Berserk level roster push
+	hwanRosterSent          map[uint32]uint8 // hwan.go: the levels the last roster push named
 	// instanceWorlds tracks the instanced layers opened on demand
 	// (instance_world.go): the owning lease and deadline per layer.
 	instanceWorlds sync.Map // instanceWorldKey -> trackedInstanceWorld
 	// questGates holds the quest instances' standing exit gates
 	// (questgate.go).
 	questGates questGateBook
+	// templeTriggers is the Forgotten World in-world trigger state per
+	// layer (temple_trigger.go); empty with SRO_FORGOTTEN_WORLD_ENTRY off.
+	templeTriggers templeTriggerBook
 	// jobWeeks holds, per division, the last week JobWeekTick handed to the
 	// store (jobrank.go).
 	jobWeeks sync.Map
@@ -81,8 +95,16 @@ type Runtime struct {
 	marketProceedsAt atomic.Int64
 	// gmSpeeds holds each GM's /SETSPEED percent (gmspeed.go), session only.
 	gmSpeeds sync.Map
+	// logoutBlocks holds the characters a GM's /BLOCKLOGOUT keeps in the
+	// world (departure.go), until /ALLOWLOGOUT or a GameWorld restart.
+	logoutBlocks sync.Map
 	// GMSetSpeed admits /SETSPEED (port-only, SRO_GM_SETSPEED; off is native).
 	GMSetSpeed bool
+	// GMWeather admits /WEATHER (port-only, SRO_GM_WEATHER; off is native).
+	GMWeather bool
+	// CitySnow keeps the towns snowing (port-only, SRO_CITY_SNOW; off is
+	// native; seasonal_sky.go).
+	CitySnow bool
 	// GMItemForge admits /FORGE (port-only, SRO_GM_ITEM_FORGE, issue #1980;
 	// off is native: a retired client command the server does not honor).
 	GMItemForge bool
@@ -98,6 +120,31 @@ type Runtime struct {
 	// flagWarLive is the live Capture the Flag match book, keyed by
 	// division (flagwar_match.go).
 	flagWarLive flagWarMatches
+	// Styria is the Styria Clash schedule (port-only, #3648):
+	// SRO_STYRIA_CLASH_START_UTC and SRO_STYRIA_CLASH_MIN_PER_SIDE,
+	// wired from env. Read live by styriaSettings().
+	Styria StyriaSettings
+	// styria is the Styria Clash engine state (registration and
+	// match books), built by ConfigureStyria while SRO_STYRIA_CLASH
+	// is on; nil is the feature off (styria.go).
+	styria *styriaEvent
+	// BattleArenaSlots are the Battle Arena's daily windows (port-only,
+	// #3910): SRO_BATTLE_ARENA_SCHEDULE, wired from env; empty reads
+	// battlearena.DefaultSlots (battleArenaSlots).
+	BattleArenaSlots []battlearena.Slot
+	// battleArena is the Battle Arena registration lane, built by
+	// ConfigureBattleArena while SRO_BATTLE_ARENA is on; nil is the
+	// feature off (battlearena.go).
+	battleArena *battleArenaEvent
+	// battleArenaMatcher takes a closed window's applications by bucket
+	// (the match slice installs it; nil clears them, battleArenaClosed).
+	battleArenaMatcher func(battlearena.Slot, map[int][]battlearena.Entry) []simulation.DivisionFrames
+	// battleArenaFlip pins the matcher's coin in tests; nil flips a
+	// fair coin (battleArenaCoin).
+	battleArenaFlip func() bool
+	// battleArenaTicketRoll pins the arena ticket roll's 0-100 draw in
+	// tests; nil draws at random (battlearena_ticket.go).
+	battleArenaTicketRoll func() int
 	// TeamDeathTownRule sends a team death to the town rule (port-only,
 	// SRO_TEAM_DEATH_REVIVE off; the zero value is native, teamdeath.go).
 	TeamDeathTownRule bool
@@ -111,6 +158,9 @@ type Runtime struct {
 	// instead of tethering it (port-only, SRO_TRANSPORT_FOLLOW; false is
 	// native, transportfollow.go).
 	TransportFollow bool
+	// JobChangeCooldownOff lifts the Job War's 30-minute rejoin wait
+	// (SRO_JOB_CHANGE_COOLDOWN=off, test worlds; jobwar_jobchange.go).
+	JobChangeCooldownOff bool
 	// TransportFollowTether keeps the 100 m tether on a following
 	// transport (port-only, SRO_TRANSPORT_FOLLOW_TETHER; acts only with
 	// TransportFollow on, transportfollow.go).
@@ -174,6 +224,13 @@ type Runtime struct {
 	// settled marks (skillobjects.go, #3101).
 	skillObjectScopeMu    sync.Mutex
 	skillObjectScopeMarks map[string]skillObjectScopeMark
+	// summonFlowerReady holds the Magic POP flowers' in-memory reuse
+	// deadlines by character and item reference (summonflower.go,
+	// port-only, not native). Runtime-only and never persisted: an ended
+	// delay is pruned on the next read or insert, so the map holds one
+	// window's rows, not a process lifetime's.
+	summonFlowerMu    sync.Mutex
+	summonFlowerReady map[summonFlowerCooldownKey]int64
 	// staticRefs is the published static reference set
 	// (ground_references.go).
 	staticRefs staticRefCache
@@ -186,7 +243,25 @@ type Runtime struct {
 	// PublicationHold receives publication-gate holds at or above the
 	// slow threshold, labelled by their holder (wired to the transport
 	// metrics, transport.RecordPublicationHold).
-	PublicationHold   func(label string, elapsed time.Duration)
+	PublicationHold func(label string, elapsed time.Duration)
+	// CaravanHire answers the port-only caravan hire window's request
+	// (OpCaravanHireRequest); nil when AI caravans are off.
+	CaravanHire func(division string, c *enterworld.Character, payload []byte) []wire.Frame
+	// AttendanceRequest answers the port-only attendance request
+	// (wire.OpAttendanceCheckIn); nil when SRO_ATTENDANCE is off.
+	AttendanceRequest AttendanceRequestFunc
+	// UniqueHistoryRequest answers the port-only Unique History
+	// request (wire.OpUniqueHistoryRequest); nil when
+	// SRO_UNIQUE_HISTORY is off.
+	UniqueHistoryRequest UniqueHistoryRequestFunc
+	// DynamicRankingRequest answers the port-only Dynamic Ranking
+	// request (wire.OpDynamicRankingRequest); nil when
+	// SRO_DYNAMIC_RANKING is off.
+	DynamicRankingRequest DynamicRankingRequestFunc
+	// CaravanHireLabel names the caravan hire row an NPC offers this
+	// character ("" for none); select sends it as OpCaravanHireNpc so the
+	// client lists it first in the NPC's menu.
+	CaravanHireLabel  func(division string, c *enterworld.Character, npcCodename string) string
 	SkillObjects      skillobject.Registry
 	CanPlaceQuestTrap func(*enterworld.Character, string) ([]wire.Frame, bool)
 	CaptureQuestTrap  func(*enterworld.Character, string, string, func() bool) ([]wire.Frame, bool)
@@ -209,7 +284,7 @@ type Runtime struct {
 	// and copy kind across a tick hook's steps (tick_snapshots.go).
 	tickSnaps tickSnapshots
 	// keptCasts keeps EntryActionSpeed's cast copies across ticks,
-	// under the same epoch proof (tick_snapshots.go).
+	// under the consumed-input key (tick_snapshots.go, #4587).
 	keptCasts keptCastCopies
 
 	// partyAuras are open efr-kind-2 contexts. The tick owns joins.
@@ -235,9 +310,9 @@ type Runtime struct {
 	// cosAbnormals owns each summoned COS block (the character object on the pet).
 	cosAbnormals cosAbnormalStore
 
-	// cosDebuffs owns each summoned COS's hostile debuff words
-	// (cosdebuff.go): runtime state only, keyed as the blocks are.
-	cosDebuffs cosDebuffStore
+	// cosWords owns each summoned COS's installed effect words
+	// (coswords.go): runtime state only, keyed as the blocks are.
+	cosWords cosWordStore
 
 	// Selected is the 0x745A object-selection plane and the authority the
 	// matching 0x74B3 release consumes (select.go / targetrelease.go).
@@ -267,9 +342,29 @@ type Runtime struct {
 	sookArena *sookArenaRuntime
 	// roc runs the Roc worlds (roc.go); nil with SRO_ROC off.
 	roc *rocRuntime
+	// sanctums runs the temple sanctums' scheduled gates
+	// (temple_sanctum.go); nil with SRO_PHARAOH_TEMPLE off.
+	sanctums *sanctumRuntime
+	// tombGate is the Sarin gate's schedule (tombgate.go); nil with the
+	// shipped tomb off.
+	tombGate *tombGateRuntime
+	// macro opens the SRO Macro settings lane (macro.go); false, the
+	// default, is native: SRO_AUTO_MACRO off.
+	macro bool
 	// muhanChanges is the Muhan change pairing by change NPC codename
 	// (muhan_change.go). Port-only, not native: empty unless SRO_MUHAN is on.
 	muhanChanges map[string]muhanChange
+
+	// monsterScrollReady is the monster summon scrolls' shared gate,
+	// the next usable millisecond by character name (monstersummonscroll.go).
+	// Runtime-only, like the native per-user counter: a relog starts it
+	// over.
+	monsterScrollReady map[string]int64
+
+	// ammoReloadSmallest is the client's smallest-stack reload choice by
+	// character name (ammunitionpreference.go; port-only, not native).
+	// Runtime-only and never stored: a relog redeclares it at entry.
+	ammoReloadSmallest map[string]bool
 
 	// NpcSpawn scopes the 0x745A liveness gate's NPC-gid domain to the
 	// same env gates that put the roster on the wire (select.go); tests
@@ -280,6 +375,11 @@ type Runtime struct {
 	// independent copy so tests and future shard configuration cannot mutate
 	// another runtime or bootstrap's object list.
 	NpcRoster []simulation.NpcDef
+
+	// worldNpcs are the static NPCs that stand only in one world
+	// definition's layers (worldnpc.go), the runtime's own copy as for
+	// NpcRoster: the Muhan pairing gives its change NPCs Talk in place.
+	worldNpcs []simulation.WorldNpc
 	portals   *portalCatalog
 	// reverseMapPoints is the reverse return scroll's map table, empty
 	// unless SRO_REVERSE_RETURN_MAP is on (ConfigureReverseReturnMap).
@@ -290,15 +390,22 @@ type Runtime struct {
 	// gatePulleys maps a gate pulley's RefObjID to its gate's event zone
 	// (ConfigurePortals, fortress_gates.go).
 	gatePulleys map[uint32]uint32
+	// gateZones holds every event zone's id and type (eventzonedata
+	// Param1), the doorway rule's data (gate_blocking.go).
+	gateZones map[string]gateZone
 	// structureUpgrades is the siege structure upgrade table by codename
 	// (ConfigurePortals, fortress_upgrade.go).
 	structureUpgrades structureUpgradeTable
+	// siegeSummons is what each fortress's siege items may summon
+	// (ConfigurePortals, siege_tablet.go).
+	siegeSummons siegeSummonTable
 	// Fortresses is the fortress occupation and war-mode authority
 	// (ConfigurePortals installs it from siegefortress.txt).
 	Fortresses *fortress.Authority
-	// fortressForges are the forge rows by item (fortressForgeRows, set by
-	// ConfigurePortals; fortress_production.go prices orders).
-	fortressForges map[uint32]fortressForgeRow
+	// fortressForges are the forge rows by fortress and item
+	// (loadFortressForges, set by ConfigurePortals; fortress_production.go
+	// prices orders).
+	fortressForges fortressForgeTable
 	// Unions is the guild union authority the fortress war asks for the
 	// holder's allies (fortress_allies.go).
 	Unions       *union.Authority
@@ -316,6 +423,11 @@ type Runtime struct {
 	// FortressList is the lane's subtype-0 fortress list for a guild,
 	// re-sent to the owning guild when its war begins.
 	FortressList func(guildID int64) []byte
+	// WarGuilds is the lane's subtype-0x10 registry of a fortress's
+	// defending side (siege.Lane.WarGuilds), sent with the list when a
+	// war begins and at every capture: the set changes at both moments,
+	// and a client holding the login set rates attackers as defenders.
+	WarGuilds func(record fortress.Record) []byte
 	// fortressPhases are the fortress worlds' scheduled war phases.
 	fortressPhasesMu sync.Mutex
 	fortressPhases   []fortressPhase
@@ -323,6 +435,10 @@ type Runtime struct {
 	// tick (fortress_capture.go).
 	structureDeathsMu sync.Mutex
 	structureDeaths   []structureDeath
+	// questKillTurns are the party kill shares' rotations, per
+	// (party, quest): the native DivideType-0 share (reward.go).
+	questKillTurnsMu sync.Mutex
+	questKillTurns   map[questKillTurnKey]questKillTurnEntry
 	// FortressStore keeps the fortress structures' rows (fortress_persist.go).
 	FortressStore     enterworld.FortressStore
 	fortressPersistMu sync.Mutex
@@ -330,17 +446,36 @@ type Runtime struct {
 	// fortressRoster times the structure rosters (fortress_roster.go).
 	fortressRosterMu sync.Mutex
 	fortressRoster   fortressRosterClock
+	// fortressCamps owns which guild placed each standing camp
+	// (siege_manual.go).
+	fortressCamps fortressCampLedger
+	// fortressBarricades owns which guild built each standing barricade
+	// (fortress_construction.go, siege_manual.go): the owner a
+	// demolition compares (fortress_dismantle.go).
+	fortressBarricades fortressCampLedger
+	// fortressStoneDamage owns each fort stone's damage per guild, credited
+	// at hit time (fortress_stone_damage.go).
+	fortressStoneDamage fortressStoneDamage
+	// siegeObjects is the stored-row registry of the summoned siege
+	// objects standing in the world (fortress_siege_objects.go): which
+	// stored row each live gid answers to. Guarded by fortressPersistMu,
+	// with the structures' saved rows it is written beside.
+	siegeObjects map[siegeObjectKey]domain.FortressSiegeObjectRecord
 
-	// GachaCatalog is the strict v1.150 gachaitemset/gachanpcmap authority.
-	// The composition root installs it before Register admits 0x7338/0x7053.
+	// GachaCatalog is the strict gachaitemset/gachanpcmap authority: the
+	// v1.150 tables, or the v1.696 ones under EnvMagicPopV1696. The
+	// composition root installs it before Register admits 0x7338/0x7053.
 	GachaCatalog *gacha.Catalog
 	// GachaPoolV2 says the catalog carries the port-only prize pool
 	// (EnvGachaPoolV2); rolls are logged so the pool's supply is visible.
-	GachaPoolV2  bool
-	Alchemy      *alchemy.Catalog
-	AlchemyRoll  alchemy.Roll
-	compoundMu   sync.Mutex
-	compoundJobs map[compoundKey]compoundJob
+	GachaPoolV2 bool
+	// GachaLevelCap is the server level cap the v1.696 rows' column 16 is
+	// gated by (gacha.go).
+	GachaLevelCap int64
+	Alchemy       *alchemy.Catalog
+	AlchemyRoll   alchemy.Roll
+	compoundMu    sync.Mutex
+	compoundJobs  map[compoundKey]compoundJob
 	// compoundKeys is the advance pass's key scratch
 	// (alchemybatch.go): refilled under compoundMu on every tick step
 	// and consumed in line by the same pass, so a steady tick grows
@@ -353,8 +488,17 @@ type Runtime struct {
 	// storageAuthority owns the account warehouse (storage.go).
 	storageAuthority domain.StorageAuthority
 	petMu            sync.Mutex
+	// caravanStacks caches serverActorDesiredStacks per AI Trader (by
+	// lowercase name): the probe walks up to 140 rows through caravanTier.
+	caravanStacksMu sync.Mutex
+	caravanStacks   map[string]caravanStacksMemo
+	// caravanHadTransport: the AI Trader had a transport this life (a
+	// missing one then means it was killed, not never summoned).
+	caravanHadTransport map[string]bool
 	// petDiag throttles the attack pet fight log (petdiagnostics.go).
 	petDiag petDiagnostics
+	// petRecovery counts the pets resolved for want of a way (petrecovery.go).
+	petRecovery petRecoveryCounters
 	// placements counts non-walk placements inside a closed object
 	// (placementguard.go).
 	placements  placementGuard
@@ -407,6 +551,14 @@ type Runtime struct {
 	// pulseAreas are the owners of live pulse areas (skillpulsearea.go).
 	pulseAreas            pulseAreaClock
 	commerceReferenceSeed []wire.Frame
+	// structurePulses are the next pulse times of the standing fortress
+	// towers and stones, by division and structure
+	// (fortress_structure_pulse.go). Tick-owned.
+	structurePulses map[string]map[uint32]int64
+	// structureAuras are the standing holds of the fortress structures'
+	// holder-side auras, by division and structure
+	// (fortress_structure_aura.go). Tick-owned.
+	structureAuras map[string]map[uint32]*structureAuraHold
 
 	// UnlimitedItems names the item codenames whose use is never spent (the
 	// operator's beta starter kit, SRO_BETA_STARTER_KIT). Set once at wiring.
@@ -442,6 +594,11 @@ type Runtime struct {
 	castCopy func(divisionID string, character *enterworld.Character) *enterworld.Character
 	// MoveCOS delegates mounted movement to the sole movement/collision owner.
 	MoveCOS func(string, *enterworld.Character, uint32, []byte) []wire.Frame
+	// PostMove hands the movement owner a 0x7738 body as the session's
+	// own request, after the request that posted it is answered: the
+	// server walking a character the way their client would (the Battle
+	// Arena flag's approach, battlearena_flag.go). Nil posts nothing.
+	PostMove func(*transport.Session, []byte)
 	// MoveCOSPublished orders native mounted movement acknowledgement with
 	// its terminal collision event under the movement owner's operation lock.
 	MoveCOSPublished func(string, *enterworld.Character, wire.CosCommand, func([]wire.Frame))
@@ -511,6 +668,11 @@ type Runtime struct {
 	// not native, beta balance; owner 2026-10-20). The zero value is off.
 	SunRate progression.SunRate
 
+	// SunCurveFix widens the degree-8 Sun class of the rare table to the
+	// degree-9 class's effective width (port-only, not native; owner
+	// 2026-12-01). The zero value is off.
+	SunCurveFix bool
+
 	// ElixirDrops keeps every elixir out of monster drops (port-only, not
 	// native, beta balance; owner 2026-10-13). The zero value is native.
 	ElixirDrops progression.ElixirDrops
@@ -549,6 +711,27 @@ type Runtime struct {
 	// nothing extra.
 	NameChangeScroll bool
 
+	// MallEarnedTradable is the mall purchase rule (#4133,
+	// SRO_EARNED_SILK_TRADABLE; itemmall.go): a purchase paid wholly
+	// from earned silk delivers a tradable item. The zero value is
+	// native: every mall purchase is account-bound, whatever paid.
+	// Composition assigns EarnedSilkTradableFromEnv, whose shipped
+	// default is on.
+	MallEarnedTradable bool
+
+	// MallP2WScrollsOff keeps the pay-to-win scrolls out of the mall
+	// (SRO_MALL_P2W_SCROLLS_OFF, port-only, not native, owner
+	// 2026-11-28; commerce/mallp2wscrolls.go). The zero value is the
+	// shipped mall. Composition sets it before ConfigureMall.
+	MallP2WScrollsOff bool
+
+	// EquipSwitch enables each port-only equipment switch scroll by kind
+	// (SRO_WEAPON_SWITCH_SCROLL, SRO_ARMOR_SWITCH_SCROLL,
+	// SRO_ACCESSORY_SWITCH_SCROLL; commerce/equipswitch.go). A missing
+	// kind, and the nil zero value, is native: the donor item keeps its
+	// unsupported-use answer.
+	EquipSwitch map[commerce.EquipSwitchKind]bool
+
 	// SealDrops counts sealed drops for the weekly board (sealboard.go;
 	// port-only, not native). Nil, the default, counts nothing; the
 	// composition root installs the counter only when EnvSealBoard is on.
@@ -559,6 +742,16 @@ type Runtime struct {
 	// installs platform/jobhonor only when EnvJobHonor is on.
 	JobHonor     JobHonorSink
 	jobHonorRuns honorRuns
+	// JobHonorRoll is the honor ambush's own roll domain (jobhonor.go).
+	// Nil is the secure roll; never the caravan's domain, whose draws
+	// are the native bandits' and fall where they fall natively.
+	JobHonorRoll combat.Roll32767
+
+	// JobWar is the Job War event's hooks (jobwar.go; port-only, not
+	// native, SRO_JOB_WAR). Nil, the default, is the event off: every
+	// seam is a no-op and native behaviour is byte-identical. The
+	// composition root installs the event's hooks only when it is on.
+	JobWar JobWarHooks
 
 	// SunDrops counts Sun drops for the #2538 measurement cycle
 	// (sundrops.go; port-only, not native, count-only). Nil, the
@@ -615,6 +808,8 @@ type Runtime struct {
 	// TradeTiers rates caravans by cargo gold and raises Jangan route profit
 	// (tradetiers.go; port-only, not native). False is native.
 	TradeTiers bool
+	// CaravanTransportStepDown stops a moving trade transport on dismount (port-only, not native).
+	CaravanTransportStepDown bool
 	// AlexandriaHideD11Goods keeps degree-11 goods out of Alexandria's
 	// own shops (commerce/alexandriashops.go; port-only, not native).
 	// False is native: the original game sold them there (#2842).
@@ -623,6 +818,14 @@ type Runtime struct {
 	// warehouse gold deposit (goldcaps.go; port-only, not native). False is
 	// native: 1,000,000,000 and 100,000,000, with the native u32 offer wire.
 	RaisedGoldCaps bool
+	// StorageGoldDepositLimit is the shard's chosen warehouse deposit cap
+	// (goldcaps.go; port-only, not native). Zero keeps the switch's two
+	// values: 1,000,000,000 with RaisedGoldCaps, else the native 100,000,000.
+	StorageGoldDepositLimit uint64
+	// WideTradeGold admits exchange-window gold above 4,294,967,295 in the
+	// port's wide gold move (goldcaps.go; port-only, not native, #4264).
+	// False is native: one trade table holds at most the u32 range.
+	WideTradeGold bool
 	// TeleportGrace makes a teleport arrival untouchable for the revival's
 	// grace (teleportprotection.go; port-only, not native). False is native.
 	TeleportGrace bool
@@ -687,6 +890,13 @@ type Runtime struct {
 	// sookChristmasGroups and sookChristmasSnow are its window and
 	// snowfall states advanceEventGroups last saw; tick goroutine only.
 	sookChristmasGroups, sookChristmasSnow eventGroupWatch
+	// ChristmasDecoration is the towns' Christmas decoration and carols
+	// alone (port-only, not native; progression/christmas_decoration.go),
+	// on the Christmas switch in its own mode. The zero value is off.
+	ChristmasDecoration progression.ChristmasDecoration
+	// christmasDecorationGroups is its window state advanceEventGroups
+	// last saw; tick goroutine only.
+	christmasDecorationGroups eventGroupWatch
 	// pandora is the open Pandora's Boxes (pandorabox.go; port-only).
 	pandora pandoraBoxes
 	// HalloweenHelmetSeal seals the event helmets at the transfer doors
@@ -695,6 +905,16 @@ type Runtime struct {
 	HalloweenHelmetSeal progression.HalloweenHelmetSeal
 	// UniqueRules: the unique reward switches (progression/uniquerules.go; port-only, not native). Zero is native.
 	UniqueRules progression.UniqueRules
+	// LevelCap is the shard's SRO_LEVEL_CAP (90, 100 or 110) as read by
+	// progression.LevelCapFromEnv. With SRO_UNIQUE_MAX_LEVEL_LOOT on, it
+	// decides the degree a unique's equipment rolls at (monsterloot.go,
+	// uniqueDropTableLevel). The zero value is the native 90.
+	LevelCap int64
+	// UniqueCapDropLevel resolves the installed catalogue's level-cap drop
+	// level (loot.UniqueCapDropLevel). nil means that function. Production
+	// never sets it; a test injects a stub when the process carries no
+	// cap-110 class row, so no package state is swapped.
+	UniqueCapDropLevel func(levelCap uint8) uint8
 
 	// PetExpPace is the closed-beta growth multiplier for an attack pet's
 	// EXP gain, read at the owner's level (progression GrowthRates.ExpPace,
@@ -705,10 +925,17 @@ type Runtime struct {
 	// NasrunSocket opens the Devil's Spirit's fifth avatar socket
 	// (SRO_NASRUN; game/nasrun; port-only, not native). False is native.
 	NasrunSocket bool
-	// NasrunTokens pays Devil's Spirit tokens on unique kills
-	// (SRO_NASRUN; nasrun_tokens.go; port-only, not native). False is
-	// native: no kill pays a token.
+	// NasrunTokens enables unique tokens, lucky drops and mall withholding
+	// (SRO_NASRUN && SRO_NASRUN_UNIQUE_DROPS; port-only, not native).
+	// False pays no rewards and leaves the system's mall goods available.
 	NasrunTokens bool
+	// MagicCube admits deposit/withdraw and the non-empty sell /
+	// consignment refusals (SRO_MAGIC_CUBE; game/magiccube; port-only,
+	// not native, #3906). False is native: no Magic Cube ops.
+	MagicCube bool
+	// TombBoxes is SRO_TOMB_TREASURE_BOXES (tombbox.go, #4810): the
+	// Ch'in Tomb boxes open and tomb monsters drop their keys.
+	TombBoxes bool
 	// PetInventoryPages raises grab pet and transport bags to their
 	// configured pages, each kind on its own (companion inventorypages.go;
 	// port-only, not native; owner 2026-11-07). Zero is native.
@@ -735,9 +962,20 @@ type Runtime struct {
 	// quest progress cannot tear across a crash.
 	UpdateQuestInventory func(character *enterworld.Character) ([]wire.Frame, bool)
 	AdvanceQuestMinute   func(character *enterworld.Character) []wire.Frame
-	AdvanceQuestItem     func(*enterworld.Character, int64) []wire.Frame
-	ForgetQuestItem      func(*enterworld.Character)
-	UseQuestItem         func(*enterworld.Character, string, simulation.Spawn, int64) ([]wire.Frame, bool)
+	// AdvanceQuestSecond is the quest lane's per-second timed-quest
+	// pulse (#5740); nil until the quest owner is wired.
+	AdvanceQuestSecond func(character *enterworld.Character) []wire.Frame
+	AdvanceQuestItem   func(*enterworld.Character, int64) []wire.Frame
+	ForgetQuestItem    func(*enterworld.Character)
+	UseQuestItem       func(*enterworld.Character, string, simulation.Spawn, int64) ([]wire.Frame, bool)
+	// HwanLevel answers a character's Blue Berserk level (the quest owner's
+	// derived value, quest/hwan_level.go); nil is level 0 (hwan.go).
+	HwanLevel func(*enterworld.Character) uint8
+	// SetHwanLevel is the quest owner's /SETBERSERK seat (hwan.go); nil refuses.
+	SetHwanLevel func(*enterworld.Character, uint8) bool
+	// WalkAllowed is the quest arena's leash for position skills (the same hook movement holds a walk with,
+	// quest/hwan_arena.go): false for a pose the character may not move to; nil allows every pose.
+	WalkAllowed func(*enterworld.Character, simulation.Spawn) bool
 	// CapturedFollowerDied tells a capture-escort quest its captured monster
 	// died (a captured COS); called inside the owner's character door.
 	CapturedFollowerDied        func(*enterworld.Character) []wire.Frame
@@ -748,12 +986,46 @@ type Runtime struct {
 	// WalkInZoneAt names the walk-in event zone a live point stands in, or
 	// "" (movement.WaterValidator.WalkInZoneAt; walkin.go). Nil disables
 	// walk-in gates.
-	WalkInZoneAt    func(simulation.Spawn) string
+	WalkInZoneAt func(simulation.Spawn) string
+	// MovementQuery is the region manager's movement query
+	// (movement.WaterValidator.SpawnMoveTest): the native result
+	// bits of a walk from -> to and where it came to rest. The Battle
+	// Arena's ground-flag take asks it (battlearena_flag.go). Nil walks
+	// every line clear.
+	MovementQuery   func(from, to simulation.Spawn) simulation.MonsterSpawnMove
 	UpdateQuestKill func(
 		character *enterworld.Character,
 		monsterCodename string,
 		rarity uint8,
 	) ([]wire.Frame, bool)
+	// UpdateQuestKillFor credits one kill to the named quests of a
+	// character only (the party kill share, reward.go). Nil disables
+	// sharing; the solo kill always runs through UpdateQuestKill.
+	UpdateQuestKillFor func(
+		character *enterworld.Character,
+		monsterCodename string,
+		rarity uint8,
+		only map[uint32]bool,
+	) []wire.Frame
+	// NoteQuestKillChains runs the authored chains' kill watchers for
+	// the killer alone (they never follow a shared credit).
+	NoteQuestKillChains func(character *enterworld.Character, monsterCodename string) []wire.Frame
+	// QuestKillTakers lists the quests of a character that take one kill
+	// of (codename, rarity): RefID, the quest's DivideType and whether it
+	// gathers from the kill. Nil disables sharing.
+	QuestKillTakers func(
+		character *enterworld.Character,
+		monsterCodename string,
+		rarity uint8,
+	) []QuestKillTaker
+	// QuestMonsterDropsFor is QuestMonsterDrops restricted to the named
+	// quests: a shared kill's gather drops roll for the credited member.
+	QuestMonsterDropsFor func(*enterworld.Character, string, uint8, func() (uint32, error), map[uint32]bool) []inventory.ItemAmount
+	// QuestGatheringPickupRefused reports whether the character
+	// already holds the count of every gathering goal asking for the
+	// picked item, so the grant refuses the achieve-condition error
+	// instead of scooping past the count. Nil never refuses.
+	QuestGatheringPickupRefused func(character *enterworld.Character, itemCodename string) bool
 	// UpdateQuestTeleport reports a successful 0x7495 teleport use to
 	// the quest lane (the used-a-teleport event: the use kind and the
 	// gate's gid), raised once the move has landed, before the success
@@ -769,10 +1041,6 @@ type Runtime struct {
 	// instance raises its exit gate beside its boss (questgate.go). Nil
 	// reports nothing.
 	NoteQuestKillSite func(character *enterworld.Character, monsterCodename string, fell simulation.Spawn)
-
-	// FortressGuildRole supplies the optional fortress membership role used
-	// by siege-weapon equip requirements. Nil means no member record.
-	FortressGuildRole FortressGuildRoleResolver
 
 	// InsideClosedObject reports a pose inside an object no walk can enter
 	// (movement.WaterValidator.InsideClosedObject); nil disables the
@@ -821,6 +1089,15 @@ type Runtime struct {
 	// LineOfSight). Nil admits every line; the composition root wires it.
 	LineOfSight func(from simulation.Spawn, fromOwner simulation.NavOwner, to simulation.Spawn) bool
 
+	// TalkSight is the NPC talk test (port-only, #4125; owner ruling
+	// 2026-11-23: a native bug is not copied, and natively neither the
+	// client pick nor the server gate tests sight at all). Like
+	// LineOfSight, except a walk that arrives within talk distance also
+	// admits, so a merchant behind her stall counter stays usable while
+	// an NPC behind a wall does not (movement.Runtime.TalkSight). Nil
+	// admits every NPC; the composition root wires it.
+	TalkSight func(from simulation.Spawn, fromOwner simulation.NavOwner, to simulation.Spawn) bool
+
 	// ProposalPending reports an unanswered 0x3393 prompt of any lane for
 	// a character. The native transaction manager holds one per player
 	// (it inserts uniquely), so a second proposal is dropped.
@@ -849,6 +1126,11 @@ type Runtime struct {
 		nowMs int64,
 	) (bonusExp, bonusSkillExp int64, frames []wire.Frame)
 
+	// GrantFixedSkillExperience is the stat authority's door-free grant of a
+	// fixed skill-EXP reward paid as the server names it (the Battle Arena
+	// result): the growth rates never scale it. Nil pays no such reward.
+	GrantFixedSkillExperience func(character *enterworld.Character, skillExp int64) ([]wire.Frame, bool)
+
 	// RefundExperience is the stat authority's door-free refund of EXP lost
 	// at death (a resurrection's share). Unlike UpdateExperience it is not a
 	// gain, so the growth rates never scale it. Nil grants no refund.
@@ -866,6 +1148,17 @@ type Runtime struct {
 	// use, gated by the minimum level alone.
 	StatRecallWindows bool
 
+	// ResetScrolls holds which reset scrolls are on (commerce/resetscrolls.go,
+	// one switch each; port-only, not native). A scroll whose kind is
+	// missing or false is refused and kept.
+	ResetScrolls map[commerce.ResetScrollKind]bool
+
+	// RecallSkills is progression's door-free skill reset
+	// (progression/skillrecall.go): every paid skill forgotten, every
+	// mastery at 0, the SP back. False changes nothing. Nil refuses the
+	// skill reset scroll.
+	RecallSkills func(character *enterworld.Character) (progression.SkillRecall, bool)
+
 	// ApplyDeathPenalty is progression's door-free death updater: the EXP
 	// and SP a death costs (pkdeath.go resolves which). Combat invokes it
 	// from inside the fatal-HP character transaction.
@@ -880,6 +1173,13 @@ type Runtime struct {
 	// burst after the authority door closes. Pending pickups use captured
 	// delivery when configured; detached runtimes retain this actor fallback.
 	PushCharacterFrames func(divisionID, characterName string, frames []wire.Frame)
+	// StaffRoster is the division's staff tags and colours (the staff
+	// book plus the host allowlist; staff.go, port-only). Nil sends no
+	// roster, the native behaviour.
+	StaffRoster func(divisionID string) []staff.RosterEntry
+	// StaffSetNameplate keeps a staff member's /NAMEPLATE switch (the
+	// staff book's SetNameplate; port-only). Nil refuses the command.
+	StaffSetNameplate func(divisionID, character string, on bool) (bool, error)
 	// PushGuildFrames delivers one member's guild frames: its 0x3B29 deltas
 	// only to a session holding guildID's block, every other frame as
 	// PushCharacterFrames would (guild/baseline.go). Nil falls back to
@@ -937,10 +1237,10 @@ type Runtime struct {
 	// port-only): the Global Chatting line enters it, a GM ban purges the
 	// banned character's lines. Nil keeps both in-game only.
 	PublicChat *chatfeed.Feed
-	// ChatShadowMuted reports a staff shadow-muted account (shadowmute,
+	// ChatShadowMuted reports a staff shadow-muted line, by account or by word (shadowmute,
 	// port-only, not native): its Global Chatting line reaches only
 	// itself. Nil mutes no one.
-	ChatShadowMuted func(accountID string) bool
+	ChatShadowMuted func(accountID, text string) bool
 	// ChatItemLinks is the port-only SRO_CHAT_ITEM_LINKS switch for the
 	// Global Chatting line (globalchat.go); nil keeps the native tail.
 	ChatItemLinks *chat.ItemLinks
@@ -953,13 +1253,43 @@ type Runtime struct {
 	// (the reference server's Training Camp member record, [member+0x34]+0x54). Nil reports 0.
 	HonorPoints func(divisionID string, c *enterworld.Character) uint32
 
-	// SpendHonorPoints deducts cost from Training Camp honor points and broadcasts
-	// 0x3AC5 status 5 flag 3 (as the reference server's shop payment commit does).
+	// SpendHonorPointsInDoor debits cost Training Camp honor points from
+	// inside the purchase's own door and reports the new balance and the
+	// camp's members; the door's commit lands the debit with the goods.
 	// Nil refuses honor deductions.
-	SpendHonorPoints func(divisionID string, c *enterworld.Character, cost uint32) bool
+	SpendHonorPointsInDoor func(divisionID string, c *enterworld.Character, cost uint32) (uint32, []domain.TrainingCampMemberRecord, bool)
+
+	// NotifyHonorPointsSpent broadcasts a committed honor debit
+	// (0x3AC5 status 5 flag 3, as the reference server's shop payment does) to the
+	// buyer's camp members. Nil skips the notice.
+	NotifyHonorPointsSpent func(divisionID string, c *enterworld.Character, remaining uint32, members []domain.TrainingCampMemberRecord)
+
+	// HonorWallet is the Activity Honor currency (port-only, not native:
+	// SRO_ACTIVITY_HONOR, game/honor): set, an honor purchase checks and debits
+	// it inside the purchase's own door, so the payment and the goods
+	// commit together, and SpendHonorPointsInDoor is not called. Nil (the
+	// native default) debits the Academy member row inside the same door.
+	HonorWallet honor.Wallet
+
+	// HonorBuffRank is the Activity Honor buff entitlement (port-only,
+	// SRO_ACTIVITY_HONOR): set, every scene that goes live (a login, each
+	// teleport) reconciles the character's honor buffs against it, so a
+	// grant revoked by an evaluation cannot outlive the next arrival. Nil
+	// (the native default) adds no reconcile.
+	HonorBuffRank func(division string, charID int64) uint8
+
+	// HonorAwards is the Activity Honor engine's award door (port-only,
+	// SRO_ACTIVITY_HONOR; game/honor): an activity's honor reward is
+	// credited through it, once per (source, reference, character). Nil
+	// (the switch off, the native default) credits no activity honor.
+	HonorAwards HonorAwarder
+
+	// jobWarGoodsLifetime is the ground life of the Job War caravan's
+	// goods, in nanoseconds (sweep.go SetJobWarGoodsLifetime; 0: native).
+	jobWarGoodsLifetime atomic.Int64
 
 	// honorMu serializes shop purchases against HonorPoints + SettleTrade +
-	// SpendHonorPoints so concurrent 0x7034 requests cannot double-spend a
+	// the in-door honor debit so concurrent 0x7034 requests cannot double-spend a
 	// mentor's honor balance across the store door boundary. Always acquired
 	// outside store.mu.
 	honorMu sync.Mutex
@@ -1076,6 +1406,12 @@ type Runtime struct {
 	// instanceInvites holds the unanswered instance invitations, one
 	// per invited party member (instance_invite.go).
 	instanceInvites instanceInviteBook
+	// partySummons holds the unanswered party summon invitations, one
+	// per summoned party member (party_summon.go).
+	partySummons partySummonBook
+	// templeRecalls holds the unanswered Forgotten World recall prompts,
+	// one per invited party member (temple_attendant.go).
+	templeRecalls templeRecallBook
 	// InstanceEventSink receives instanced-world lifecycle events for
 	// the quest handler registry (instance_events.go); the composition
 	// root points it at the quest runtime's dispatch.
@@ -1120,6 +1456,7 @@ func NewRuntime(deps Dependencies, monsters *simulation.MonsterState) *Runtime {
 		Monsters:           monsters,
 		NpcSpawn:           npcSpawns,
 		NpcRoster:          append([]simulation.NpcDef(nil), npcSpawns.Roster...),
+		worldNpcs:          append([]simulation.WorldNpc(nil), npcSpawns.WorldNpcs...),
 		GachaRoll:          secureGachaRoll,
 		AlchemyRoll:        secureAlchemyRoll,
 		CombatRoll:         combat.SecureRoll32767,
@@ -1147,4 +1484,17 @@ func NewRuntime(deps Dependencies, monsters *simulation.MonsterState) *Runtime {
 	rt.FlagWarMatchStart = rt.startFlagWarMatch
 
 	return rt
+}
+
+/*
+================
+HonorAwarder
+
+What an activity needs of the Activity Honor engine (honor.Engine): one
+award, refused as a duplicate when its (source, reference, character)
+was already credited.
+================
+*/
+type HonorAwarder interface {
+	Award(a honor.Award) (honor.AwardResult, error)
 }

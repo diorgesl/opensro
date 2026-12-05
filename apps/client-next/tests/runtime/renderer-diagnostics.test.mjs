@@ -73,6 +73,10 @@ function diagnosticDevices( t, features = () => Promise.resolve( [] ) ) {
 		devices.push( row );
 		return {
 			phase: () => row.phase,
+			// A device still building its pipelines: the longest leg of a
+			// start (device-start.ts), so the recovery waits these tests
+			// step the clock through never read as a stalled start.
+			startStage: () => "pipelines",
 			recoverable: () => true,
 			error: () => null,
 			textureOptions() {},
@@ -80,6 +84,7 @@ function diagnosticDevices( t, features = () => Promise.resolve( [] ) ) {
 				row.video.push( value );
 			},
 			gpuTiming: () => null,
+			gpuWork: () => ({ submits: 0, uploadWrites: 0, uploadBytes: 0 }),
 			textureFeatures: () => rowFeatures,
 			geometry: () => null,
 			images: () => null,
@@ -171,7 +176,11 @@ test("texture features are empty once no device will learn them, so texture read
 	assert.equal( devices.length, 9, "eight recoveries are attempted" );
 	devices[8].phase = "failed";
 	renderer.frame( { width: 1024, height: 768 } );
-	assert.equal( devices.length, 9, "then the renderer gives up" );
+	// One more recovery remains: the software-adapter attempt (#4882).
+	assert.equal( devices.length, 10, "the software attempt follows the ladder" );
+	devices[9].phase = "failed";
+	renderer.frame( { width: 1024, height: 768 } );
+	assert.equal( devices.length, 10, "then the renderer gives up" );
 	assert.deepEqual( await renderer.textureFeatures(), [] );
 	renderer.dispose();
 });

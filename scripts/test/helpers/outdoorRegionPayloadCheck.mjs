@@ -25,6 +25,13 @@ Set SRO_OUTDOOR_PAYLOAD_VERDICT_CACHE=off to ignore and skip writing the
 cache (forces the full deep validation of every payload). A corrupt or
 stale cache file is discarded, never trusted.
 
+The cache is this test's own declared row (state-layout.json, role
+cache: deleting it costs a slower run, never a wrong one). It stays in
+the build state rather than a per-run scratch root on measured cost
+(#5005): the outdoor suite takes ~2.0 s warm against ~5.0 s cold, and
+the ~3 s the cache saves is over the ~2 s line where a scratch root
+would have cost nothing worth keeping. Re-time before moving it.
+
 ===========================================================================
 */
 
@@ -32,9 +39,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { gunzipSync } from "node:zlib";
+import { GZIP_SUFFIX } from "../../build/shared/compressionUtils.mjs";
+import { publishedFile } from "../../build/world/io.mjs";
 import { writeStateFile } from "../../build/shared/stateFile.mjs";
 import { buildStatePath } from "../../lib/generatedRoot.mjs";
 
@@ -261,7 +270,7 @@ statAll
 function statAll( publicRoot, tasks ) {
 	return Promise.all(
 		tasks.map( ( task ) =>
-			stat( publicFilePath( publicRoot, task.publicPath ) ).then(
+			stat( publishedFile( task.publicPath, publicRoot ) ).then(
 				( fileStat ) => ({ size: fileStat.size, mtimeMs: fileStat.mtimeMs }),
 				() => null
 			)
@@ -352,7 +361,7 @@ async function workerMain( data ) {
 	const lookups = needsObjectIndex ?
 		buildObjectIndexLookups(
 			JSON.parse(
-				await readFile( publicFilePath( data.publicRoot, data.objectIndexPublicPath ), "utf8" )
+				await readPublishedText( publishedFile( data.objectIndexPublicPath, data.publicRoot ) )
 			)
 		) :
 		null;
@@ -370,10 +379,10 @@ validateTask
 ================
 */
 async function validateTask( data, task, lookups ) {
-	const filePath = publicFilePath( data.publicRoot, task.publicPath );
+	const filePath = publishedFile( task.publicPath, data.publicRoot );
 	try {
 		const fileStat = await stat( filePath );
-		const text = await readFile( filePath, "utf8" );
+		const text = await readPublishedText( filePath );
 		const images = task.kind === "region" ?
 			validateRegionBundle( data, task, JSON.parse( text ), lookups ) :
 			validateMeshWrapper( task, JSON.parse( text ) );
@@ -425,19 +434,14 @@ function validateRegionBundle( data, task, bundle, lookups ) {
 	assert.equal( bundle.objects.resourceIndexPublicPath, data.objectIndexPublicPath );
 	assert.equal( bundle.objects.resources, undefined );
 
-	assert.equal( bundle.terrain.sectors.length, 1 );
-	assert.equal(
-		packRegion( bundle.terrain.sectors[0].sectorX, bundle.terrain.sectors[0].sectorY ),
-		expectedRegionId
-	);
-	assert.equal( bundle.terrainTextures.sectors.length, 1 );
-	assert.equal(
-		packRegion(
-			bundle.terrainTextures.sectors[0].sectorX,
-			bundle.terrainTextures.sectors[0].sectorY
-		),
-		expectedRegionId
-	);
+	// The one owned sector travels once, in the top-level blocks of the
+	// source frame checked above; a sector list would repeat them.
+	assert.equal( bundle.terrain.sectorCount, 1 );
+	assert.equal( bundle.terrain.sectors, undefined );
+	assert.equal( bundle.terrain.blocks.length, bundle.terrain.blockCount );
+	assert.equal( bundle.terrainTextures.sectorCount, 1 );
+	assert.equal( bundle.terrainTextures.sectors, undefined );
+	assert.equal( bundle.terrainTextures.blocks.length, bundle.terrainTextures.blockCount );
 	assert.equal( bundle.navmesh.regions.length, 1 );
 	assert.equal( bundle.navmesh.regions[0].regionId & 0xffff, expectedRegionId );
 	assert.equal( bundle.objects.sectors.length, 1 );
@@ -468,9 +472,8 @@ function validateRegionBundle( data, task, bundle, lookups ) {
 	}
 
 	const images = [];
-	const textureSector = bundle.terrainTextures.sectors[0];
-	if ( textureSector.lightmapPublicPath ) {
-		images.push( textureSector.lightmapPublicPath );
+	if ( bundle.terrainTextures.lightmapPublicPath ) {
+		images.push( bundle.terrainTextures.lightmapPublicPath );
 	}
 	for ( const tile of bundle.terrainTextures.tileCatalog.referencedTiles ) {
 		if ( tile.imagePublicPath ) {
@@ -502,11 +505,18 @@ function validateMeshWrapper( task, wrapper ) {
 
 /*
 ================
-publicFilePath
+readPublishedText
+
+The text of a published file as publishedFile names it: a gzip-only
+document (world/constants.mjs isGzipPrimaryJson: the outdoor region
+bundles and mesh wrappers here) exists only as its .json.gz, every other
+file as itself. The verdict cache keys on that file's size and mtime, so
+it is the .gz that must not move.
 ================
 */
-function publicFilePath( publicRoot, publicPath ) {
-	return path.join( publicRoot, publicPath.replace( /^\/+/, "" ) );
+async function readPublishedText( filePath ) {
+	const bytes = await readFile( filePath );
+	return (filePath.endsWith( GZIP_SUFFIX ) ? gunzipSync( bytes ) : bytes).toString( "utf8" );
 }
 
 /*

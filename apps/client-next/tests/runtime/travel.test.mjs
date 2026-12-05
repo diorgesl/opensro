@@ -10,13 +10,21 @@ modules the client ships, not a per-test bundle.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { defined } from "../helpers/defined.mjs";
 import { NATIVE_ONLY } from "../helpers/expanded-build.mjs";
+import { readPublishedAssetJsonSync } from "../../../../scripts/lib/publishedAsset.mjs";
+import {
+	crossCityTeleportEnabled,
+	loadCrossCityTeleportLinkRows
+} from "../../../../scripts/build/shared/crossCityTeleport.mjs";
+import {
+	janganTombTeleportEnabled,
+	loadJanganTombTeleportLinkRows
+} from "../../../../scripts/build/shared/janganTombTeleport.mjs";
+import { loadMuhanTeleportLinkRows, muhanEnabled } from "../../../../scripts/build/shared/muhan.mjs";
 const { travelMode, resetTravelRegion, gateRequest, isReturnScroll, isStallChangeItem } = await import(
 	"../../src/engine/foundation/gameplay/travel.ts"
 );
@@ -25,6 +33,10 @@ const { createWorldCore } = await import( "../../src/engine/runtime/simulation/w
 const { createPresentation } = await import( "../../src/engine/runtime/presentation/presentation.ts" );
 const { decodePortalCatalog, portalMenu, portalNotice } = await import(
 	"../../src/engine/foundation/gameplay/portal.ts"
+);
+const { noticeText } = await import( "../../src/engine/foundation/ui/notice-text.ts" );
+const { createGameplay } = await import(
+	"../../src/engine/runtime/simulation/worker/session/world/gameplay/gameplay.ts"
 );
 const { interactionApproach, interactionApproachTransition } = await import(
 	"../../src/engine/foundation/gameplay/interaction-approach.ts"
@@ -40,12 +52,34 @@ test("the 755E40 answer switch splits group 3 by subtype: scrolls cast, subtype 
 	assert.equal( isStallChangeItem( word( 4 ) | 2 ), false );
 	assert.equal( isReturnScroll( word( 4 ) ), false );
 });
+// The links of a native build: 85 retail plus the 5 Qin-Shi tomb gates.
+const RETAIL_AND_TOMB_LINKS = 90;
+// The port-only switches that add teleport links, with their rows.
+const LINK_SWITCHES = [
+	[ muhanEnabled, loadMuhanTeleportLinkRows ],
+	[ janganTombTeleportEnabled, loadJanganTombTeleportLinkRows ],
+	[ crossCityTeleportEnabled, loadCrossCityTeleportLinkRows ]
+];
+
+/*
+================
+switchedLinks
+
+The links the enabled port-only switches add to the published catalogue.
+================
+*/
+function switchedLinks() {
+	return LINK_SWITCHES.filter( ( [enabled] ) => enabled() )
+		.reduce( ( count, [, load] ) => count + load().rows.filter( columns => Number( columns[0] ) !== 0 ).length, 0 );
+}
+
 test( "primary portal menu resolves selected reference and authored destination IDs", NATIVE_ONLY, () => {
-	const raw = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/data/teleportData.json", "utf8" ) ),
+	const raw = readPublishedAssetJsonSync( "/assets/data/teleportData.json" ),
 		catalog = decodePortalCatalog( raw );
 	// 85 retail links plus the 5 between the Qin-Shi tomb floors' gates
-	// (GATE_JINSI_*, baked since #2043).
-	assert.equal( catalog.links.length, 90 );
+	// (GATE_JINSI_*, baked since #2043), plus the links of each port-only
+	// switch the build had on (buildTeleportDataAsset.mjs).
+	assert.equal( catalog.links.length, RETAIL_AND_TOMB_LINKS + switchedLinks() );
 	const text = {
 		"UIIT_CTL_TELEPORT_RESULT": "Teleport to [%s]area. [%d]gold",
 		"UIIT_CTL_TELEPORT_FREE_RESULT": "Teleport to [%s]area.",
@@ -84,8 +118,104 @@ test("portal refusal uses native quest/transport notices and strict reply framin
 		assert.throws( () => portalNotice( 0xb495, Uint8Array.from( p ) ) );
 	}
 });
+test("portal catalogue carries each link's required level and defaults an unlevelled row to none", () => {
+	const raw = {
+		format: "sro-teleportdata",
+		version: 1,
+		teleportRows: [
+			{ id: 1, npcRefObjId: 2011, nameSymbol: "SN_A", codeName: "GATE_A" },
+			{ id: 2, npcRefObjId: 0, nameSymbol: "SN_B", codeName: "GATE_B" },
+			{ id: 3, npcRefObjId: 0, nameSymbol: "SN_C", codeName: "GATE_C" }
+		],
+		linkRows: [
+			{ sourceId: 1, destinationId: 2, fee: 0, minLevel: 20, maxLevel: 999 },
+			// A catalogue published before the level was recorded
+			// decodes as unrestricted rather than failing the load.
+			{ sourceId: 1, destinationId: 3, fee: 5 }
+		]
+	};
+	const catalog = decodePortalCatalog( raw );
+	assert.equal( catalog.links[0]?.minLevel, 20 );
+	assert.equal( catalog.links[0]?.maxLevel, 999 );
+	assert.equal( catalog.links[1]?.minLevel, 0 );
+	assert.equal( catalog.links[1]?.maxLevel, 0 );
+	assert.throws( () =>
+		decodePortalCatalog( { ...raw, linkRows: [ { sourceId: 1, destinationId: 2, fee: 0, minLevel: -1 } ] } )
+	);
+});
+test("a noted level refusal names the required level after the native line; unnoted refusals stay native", () => {
+	const copy = key =>
+		key === "UIIT_MSG_INTERACTION_FAIL_OUT_OF_REQUIRED_LEVEL_FOR_TELEPORT" ?
+			"Cannot transport because n does not meet the requirement." :
+			key;
+	const noted = defined( portalNotice( 0xb495, Uint8Array.of( 2, 0x15 ), 20 ) );
+	assert.equal(
+		noticeText( copy, noted ),
+		"Cannot transport because n does not meet the requirement. [Lv: 20]"
+	);
+	assert.equal(
+		noticeText( copy, noted, "banner" ),
+		"Cannot transport because n does not meet the requirement. [Lv: 20]"
+	);
+	const unnoted = defined( portalNotice( 0xb495, Uint8Array.of( 2, 0x15 ) ) );
+	assert.equal( unnoted.suffix, undefined );
+	assert.equal( noticeText( copy, unnoted ), "Cannot transport because n does not meet the requirement." );
+	// A noted level never annotates another refusal.
+	assert.equal( defined( portalNotice( 0xb495, Uint8Array.of( 2, 0x10 ), 20 ) ).suffix, undefined );
+});
+test("a capped band names both ends, an open band names its minimum (#3541)", () => {
+	const suffix = ( minLevel, maxLevel ) =>
+		defined( portalNotice( 0xb495, Uint8Array.of( 2, 0x15 ), minLevel, maxLevel ) ).suffix;
+	// The 18 beginner gates refuse a player above 20: the tag says so.
+	assert.equal( suffix( 1, 20 ), " [Lv: 1-20]" );
+	// 999 is teleportlink's "no cap" (the Donwhang cave exit, 50-999).
+	assert.equal( suffix( 50, 999 ), " [Lv: 50]" );
+	assert.equal( suffix( 90, 0 ), " [Lv: 90]" );
+	assert.equal( suffix( 0, 0 ), undefined );
+});
+test("a gate refusal answers with the noted level once, then the note is retired", () => {
+	const g = createGameplay( () => {} );
+	g.bootstrap( {} );
+	g.seed( { gid: 1, regionId: 1, x: 0, y: 0, z: 0, heading: 0 } );
+	g.take();
+	g.noteGateTravel( 20 );
+	assert.equal( g.receive( { opcode: 0xb495, payload: Uint8Array.of( 2, 0x15 ) }, 0 ), true );
+	assert.equal( defined( defined( g.take() ).notices ).at( -1 )?.suffix, " [Lv: 20]" );
+	// The answer retired the note: a later walk-in refusal keeps the
+	// native line alone.
+	g.receive( { opcode: 0xb495, payload: Uint8Array.of( 2, 0x15 ) }, 0 );
+	assert.equal( defined( defined( g.take() ).notices ).at( -1 )?.suffix, undefined );
+	// A success retires it too.
+	g.noteGateTravel( 20 );
+	g.receive( { opcode: 0xb495, payload: Uint8Array.of( 1 ) }, 0 );
+	g.take();
+	g.receive( { opcode: 0xb495, payload: Uint8Array.of( 2, 0x15 ) }, 0 );
+	assert.equal( defined( defined( g.take() ).notices ).at( -1 )?.suffix, undefined );
+});
+test("gate travel notes the level for its refusal without changing the native request bytes", () => {
+	const sent = [];
+	const core = createWorldCore( frame => sent.push( frame ) );
+	core.bootstrap( bootstrap );
+	const latch = Buffer.alloc( 8 );
+	latch.writeUInt32LE( 7 );
+	core.receive( { opcode: 0x32a6, payload: latch }, 0 );
+	drain( core );
+	core.command( { kind: "travel-gate", gid: 7, type: 2, target: 9, minLevel: 1, maxLevel: 20 }, 0 );
+	// The noted level never reaches the wire.
+	assert.deepEqual(
+		sent.at( -1 ),
+		gateRequest( { kind: "travel-gate", gid: 7, type: 2, target: 9 } )
+	);
+	core.receive( { opcode: 0xb495, payload: Uint8Array.of( 2, 0x15 ) }, 0 );
+	core.step( 0 );
+	const batch = drain( core );
+	const states = (batch?.events ?? []).filter( e => e.kind === "gameplay" ).map( e => e.state );
+	const notices = states.flatMap( s => s.notices ?? [] );
+	assert.equal( notices.at( -1 )?.suffix, " [Lv: 1-20]" );
+	core.dispose();
+});
 const bootstrap = {
-	protocolVersion: 2,
+	protocolVersion: 3,
 	nativeResult: 1,
 	refObjSnapshot: [],
 	localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 0x694f, x: 10, y: 20, z: 30, angle: 0 } }
@@ -214,13 +344,13 @@ test("loading mode dispatch includes rebirth, destinations, thief, legacy custom
 	) {
 		assert.ok(
 			travelLoadingQuads( 1024, 768, { mode, region: 0x694f }, 2, .5 )[1].texture.endsWith(
-				"loading_" + name + ".png"
+				"loading_" + name + ".texture"
 			)
 		);
 	}
 	const q = travelLoadingQuads( 1024, 768, { mode: 6, region: 0x694f }, 1, .5 );
 	assert.equal( q.length, 4 );
-	assert.ok( q[1].texture.endsWith( "loading_form.png" ) );
+	assert.ok( q[1].texture.endsWith( "loading_form.texture" ) );
 });
 
 test("inventory admission precedes mode changes and nonzero appearance cooldown suppresses mode 6", () => {
@@ -317,7 +447,9 @@ test("loading completion restores destination mode after initial entry, rebirth 
 		core.receive( reset, 0 );
 		const travel = drain( core ).events.find( e => e.kind === "travel" ).travel;
 		assert.equal( travel.mode, 2 );
-		assert.ok( travelLoadingQuads( 1024, 768, travel, 1, .5 )[1].texture.endsWith( "loading_constantinople.png" ) );
+		assert.ok(
+			travelLoadingQuads( 1024, 768, travel, 1, .5 )[1].texture.endsWith( "loading_constantinople.texture" )
+		);
 		core.dispose();
 	}
 });
@@ -433,7 +565,7 @@ test("an NPC is selected inside 240 units and approached to 240 from farther awa
 });
 test("native I64 fee strings resolve the full integer format and shared tax calculation", () => {
 	const catalog = decodePortalCatalog(
-		JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/data/teleportData.json", "utf8" ) )
+		readPublishedAssetJsonSync( "/assets/data/teleportData.json" )
 	);
 	const rows = portalMenu( catalog, 2011, key => key === "UIIT_CTL_TELEPORT_RESULT" ? "%s %I64d" : key, {
 		taxRate: 10
@@ -479,6 +611,41 @@ test("the Jangan gate folds the Qin-Shi tomb floors under one row, floor 4 by co
 	// The tomb's own gates keep the native flat menu.
 	assert.deepEqual( portalMenu( catalog, 23280, copy ), [
 		{ id: "npc-portal:130", label: "SN_ZONE_26005" }
+	] );
+});
+
+test("the Jangan gate folds the Sky Temple fields under one Shambhala row (port-only)", () => {
+	const row = ( id, codeName, npcRefObjId, nameSymbol ) => ({ id, codeName, npcRefObjId, nameSymbol, regionId: 0 });
+	const link = ( sourceId, destinationId, fee ) => ({ sourceId, destinationId, fee });
+	const catalog = decodePortalCatalog( {
+		format: "sro-teleportdata",
+		version: 1,
+		teleportRows: [
+			row( 1, "GATE_CH", 2094, "SN_ZONE_22001" ),
+			row( 2, "GATE_WC", 2095, "SN_ZONE_22002" ),
+			row( 349, "GATE_OTHER_SKYTEMPLE_A", 43803, "RN_OTHER_SKYTEMPLE_A_01" ),
+			row( 352, "GATE_OTHER_SKYTEMPLE_D", 43806, "RN_OTHER_SKYTEMPLE_D_01" )
+		],
+		linkRows: [
+			link( 1, 2, 5000 ),
+			link( 1, 349, 0 ),
+			link( 1, 352, 0 ),
+			link( 349, 1, 0 )
+		]
+	} );
+	const copy = key =>
+		key === "UIIT_CTL_TELEPORT_RESULT" ? "%s %d" : key === "UIIT_CTL_TELEPORT_FREE_RESULT" ? "%s" : key;
+	assert.deepEqual( portalMenu( catalog, 2094, copy ), [
+		{ id: "npc-portal:2", label: "SN_ZONE_22002 5000" },
+		{ id: "npc-portal-group:sky-temple", label: "Shambhala" }
+	] );
+	assert.deepEqual( portalMenu( catalog, 2094, copy, { group: "sky-temple" } ), [
+		{ id: "npc-portal:349", label: "RN_OTHER_SKYTEMPLE_A_01" },
+		{ id: "npc-portal:352", label: "RN_OTHER_SKYTEMPLE_D_01" }
+	] );
+	// A field's own gate keeps the flat menu back to Jangan.
+	assert.deepEqual( portalMenu( catalog, 43803, copy ), [
+		{ id: "npc-portal:1", label: "SN_ZONE_22001" }
 	] );
 });
 

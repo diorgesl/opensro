@@ -15,7 +15,13 @@ Thanks for helping rebuild Silkroad Online! OpenSRO is a full client and server,
    - A claim lasts 72 hours. Pushing to a pull request that links the issue keeps it alive, and commenting `/claim` again renews it by hand.
    - Comment `/unclaim` if you stop. An idle claim is released on its own once it expires.
    - One account holds at most two claims at a time. Finish or `/unclaim` one before you claim a third.
+     An issue your own open pull request already links (`Fixes #N`) does not count: claim it past the cap, and it takes no slot.
    - Investigation work counts. Claim the issue before you start reading the binaries.
+5. **Read the priority labels as player impact.** The label is set on the issue by the impact on players, not by the size of the fix or who writes it:
+   - `priority: critical`: players can't get in, get thrown out, or a live event is wrong. It goes in the next release, and an open critical regression holds the release.
+   - `priority: high`: work the team takes before anything else.
+   - `priority: medium`: scheduled backlog, after the highs.
+   - `priority: low`: nice to have, with no player impact waiting.
 
 ---
 
@@ -56,7 +62,7 @@ Also:
 
 ## ✍️ 4. Write code that reads like the rest
 
-- 🎨 **id Software (Quake III) style:** a banner at the top of every file saying what it owns, a banner on every function, plain data and functions, explicit `Init` / `Shutdown` / `Frame` lifecycles, named constants for every magic number. Details and examples are in [AGENTS.md](https://github.com/opensro-dev/opensro/blob/main/AGENTS.md).
+- 🎨 **id Software (Quake III) style:** a banner at the top of every file saying what it owns, a banner on every function, plain data and functions, explicit `Init` / `Shutdown` / `Frame` lifecycles, named constants for every magic number in one block at the top of the file, and at most two levels of nesting in a function (an early return, `continue` or a helper instead). Details and examples are in [AGENTS.md](https://github.com/opensro-dev/opensro/blob/main/AGENTS.md).
 - 🧹 **Formatting:** `pnpm exec dprint fmt <path>` for JavaScript/TypeScript, `gofmt` for Go. Files are UTF-8 without a BOM, with LF line endings.
 - 🔍 **Search before you edit** (`rg`): find every caller and test of what you change, and reuse an existing helper instead of adding a second one.
 - 📏 **Files over 1000 lines** are split only at a real responsibility boundary.
@@ -106,6 +112,10 @@ Also:
   `Player-note:` trailer of the merged commit, so a note left only in the pull
   request's text never reaches players. `Player-note-retract: #<pr>` withdraws
   every note of that pull request, so restate the ones that stay.
+- **A note about a setting states what the shard ships.** A port-only
+  setting changes nothing for players until the shipped settings turn it
+  on, so its note waits for the change that does. #4924's "The level cap is
+  now 100" described a value the shard never shipped (it holds 90).
 - **Say whether an open browser tab still copes.** A release that keeps the
   browser protocol leaves every open tab running the old client. A commit
   that changes what a tab receives or decodes carries the trailer
@@ -122,6 +132,9 @@ Also:
   this are kept with the operator's release tooling (F6's COS bag cap
   broke a strict decoder).
 - **Link the issue or bug report** (for example `BUG-064`) it fixes.
+- **Name every open item's issue.** Anything the body lists as not ported,
+  left open or not covered names the issue that tracks it, or says why it
+  needs none (done since, native has none, owner's decision).
 - **Mark non-native behaviour** and name its flag (section 3).
 - Keep secrets out of commits and pull requests: tokens, passwords, webhook URLs.
 

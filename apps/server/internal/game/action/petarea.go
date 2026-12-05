@@ -87,8 +87,10 @@ func (rt *Runtime) petAreaTargets(step petCombatStep, primary petCombatTarget, s
 	}
 	world := domain.CharacterWorldInstance(step.snapshot)
 	soldier := step.ref.TidWord>>11 == domain.MercenaryBand
+	// A Battle Arena world's check reads no aggression weight
+	// (battlearena_attack.go), so no arena victim is pre-refused on one.
 	admitPlayer := func(live *enterworld.Character) bool {
-		return soldier || !areaTargetAggressionRefusal(live)
+		return soldier || battleArenaWorld(live) || !areaTargetAggressionRefusal(live)
 	}
 	for _, present := range rt.PopulationPlayers(step.key.division, step.nowMs) {
 		if present.World != world || !worldgeom.SamePlane(present.Spawn.RegionID, from.RegionID) {
@@ -103,13 +105,19 @@ func (rt *Runtime) petAreaTargets(step petCombatStep, primary petCombatTarget, s
 		if snapshot == nil || snapshot.DeletePending {
 			continue
 		}
-		// Natively same-team player targets are excluded before owner permission.
-		// INFERENCE: apply that companion rule to secondary owners and their
-		// companions too, so area selection cannot bypass team protection.
-		if rt.companionTeamRefusal(step.snapshot, snapshot) != 0 {
+		// A Battle Arena world's check alone judges the victim, the COS
+		// attacking (battlearena_attack.go).
+		if code, arena := rt.battleArenaCompanionRefusal(step.key.division, step.snapshot, step.pet,
+			petCombatTarget{combatTarget: combatTarget{snapshot: snapshot}}, step.nowMs); arena {
+			if code != 0 {
+				continue
+			}
+		} else if rt.companionTeamRefusal(step.snapshot, snapshot) != 0 {
+			// Natively same-team player targets are excluded before owner permission.
+			// INFERENCE: apply that companion rule to secondary owners and their
+			// companions too, so area selection cannot bypass team protection.
 			continue
-		}
-		if soldier {
+		} else if soldier {
 			if !rt.worldPlayerEnemy(step.key.division, step.snapshot, snapshot) {
 				continue
 			}
@@ -158,7 +166,12 @@ victims under one token, and one finalize closes the action.
 ================
 */
 func (rt *Runtime) strikePetTargets(step petCombatStep, primary petCombatTarget, skill enterworld.SkillRow) (petStrikeResult, bool) {
-	secondary := rt.petAreaTargets(step, primary, skill)
+	var secondary []petCombatTarget
+	if step.huntTier == 0 {
+		secondary = rt.petAreaTargets(step, primary, skill)
+	} else {
+		skill.ActionArea = enterworld.SkillOffensiveArea{}
+	}
 	step.percent = fullAreaPercent
 	first, ok := rt.strikePetTarget(step, primary, skill)
 	if !ok {
@@ -224,7 +237,9 @@ func (rt *Runtime) strikePetTargets(step petCombatStep, primary petCombatTarget,
 		}
 		rt.petGearProcs(step.key.division, step.state.character, step.pet.GID, primary.gid, primary.at, false, step.nowMs)
 	}
-	rt.wolfHuntRend(step, primary, first.strike)
+	if step.trained != nil && primary.monster != nil && petStrikeDamaged(first.strike) && companion.PetKind(step.pet.Codename) == "Wolf" {
+		rt.wolfBloodAttack(step, wolfBloodPet, primary.gid)
+	}
 	rt.wolfExecuteAttack(step.key.division, step.state.character, step.pet.GID, 0, wolfTargets, step.nowMs)
 	step.state.public = append(step.state.public, public...)
 	return petStrikeResult{frames: append(simFrames(append(public, actor...)), echoFrames...), actor: actor, fatal: first.fatal}, true

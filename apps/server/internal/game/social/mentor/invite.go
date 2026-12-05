@@ -29,6 +29,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/transport"
 )
@@ -117,8 +118,30 @@ type InviteRuntime struct {
 	// skill buffs (20160..20163) against their camp's EvaluationRank.
 	SyncMasterHonorBuffs func(divisionID string, charID int64, evaluationRank uint8)
 
+	// HonorRankRows answers the Honor Ranking window (0x72D0) in place of
+	// the camp store's ranking: port-only Activity Honor's weekly
+	// ranking (SRO_ACTIVITY_HONOR, game/honor). Nil, the native default, ranks
+	// the camps.
+	HonorRankRows func(divisionID string) []domain.TrainingCampHonorRanking
+
+	// HonorRankPointsColumn sends the port-only 0x3FD5 before each 0xB2D0,
+	// telling the browser client the count column holds honor points
+	// (SRO_ACTIVITY_HONOR). False, the native default, sends 0xB2D0 alone.
+	HonorRankPointsColumn bool
+
 	// Now is the clock the 30 s answer window runs on.
 	Now func() time.Time
+
+	// TargetBusy reports a character held busy (a Battle Arena flag
+	// action of theirs); a busy invite target is refused {2, 0x06}.
+	// Nil in detached tests: nobody is busy.
+	TargetBusy func(divisionID string, target *enterworld.Character) bool
+
+	// StorageKeeperInReach answers the camp opening's last test: the
+	// actor's selected NPC is the storage keeper and stands within
+	// range. Wiring points it at the action runtime. Nil in detached
+	// tests: the keeper is taken as present.
+	StorageKeeperInReach func(divisionID string, actor *enterworld.Character) bool
 }
 
 /*
@@ -438,11 +461,11 @@ the client's own master-is-me path depends on - and the kind-0 master
 of a camp opened at the NPC, with student headroom), the target
 must resolve by world gid within the actor's division, be someone
 else, not delete-pending, ONLINE (the prompt needs a live session),
-campless and inside the student band. Then the target gets the 0x3393
-type-9 prompt and the proposal parks in the pending table - NOTHING
-commits here; the membership moves only when the target's accept
-consent arrives. Every refusal stays silent
-(no invite-request refusal carrier is pinned toward the actor).
+campless and inside the student band, and not busy. Then the target
+gets the 0x3393 type-9 prompt and the proposal parks in the pending
+table - NOTHING commits here; the membership moves only when the
+target's accept consent arrives. Every refusal stays silent but the
+busy target's 0xB6B1 {2, 0x06}.
 ==================
 */
 func (r *InviteRuntime) handleInvite(s *transport.Session, opcode uint16, payload []byte) {
@@ -522,6 +545,15 @@ func (r *InviteRuntime) handleInvite(s *transport.Session, opcode uint16, payloa
 	}
 	if characterLevel(target) > StudentMaxLevel {
 		log.Debugf("mentor: 0x76B1 (invite) refused for %s: target %s level %d over the 0x28 student band", actor.Name, target.Name, characterLevel(target))
+		return
+	}
+	// The reference server's target check opens with the target's busy
+	// byte, after the level bands: a busy target answers 0x6806, the
+	// one invite refusal this lane sends (the busy requester's own
+	// request never gets here: the busy dispatcher drops it).
+	if r.TargetBusy != nil && r.TargetBusy(divisionID, target) {
+		log.Debugf("mentor: 0x76B1 (invite) refused for %s: target %s is busy", actor.Name, target.Name)
+		_ = s.Send(OpTCInviteResponse, []byte{InviteResultRefused, InviteTargetBusy})
 		return
 	}
 	targetSession, online := r.presence.SessionByName(divisionID, target.Name)

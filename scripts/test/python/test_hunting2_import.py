@@ -8,7 +8,12 @@ one-monster nests on the default world, and a switch off reaps
 exactly what the marker enrolled.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+from core import pin_file
+from core import shard_switch
+from content import later_tables
+import later_fixtures
 import hashlib
 import json
 import os
@@ -18,8 +23,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import hunting2_import as hunting2  # noqa: E402
-import jupiter_import as jupiter  # noqa: E402
+from content import hunting2_import as hunting2
+from content import jupiter_import as jupiter
 
 REGION_A = 25000
 REGION_B = 25001
@@ -74,7 +79,7 @@ def skill_row(identity, code):
 # ================
 class Hunting2ImportTest(unittest.TestCase):
 	def setUp(self):
-		jupiter._verified_archives.clear()
+		pin_file.forget_verified_archives()
 
 	# ================
 	# fixture
@@ -87,15 +92,14 @@ class Hunting2ImportTest(unittest.TestCase):
 	# ================
 	def fixture(self, base, extra_rows=(), extra_placements=()):
 		v1696, native, output = base / "v1696", base / "native", base / "output"
-		text_root = output / hunting2.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		v1696.mkdir()
-		native.mkdir()
+		pk2_fixture.native_client(native, {})
 		native_char = ["0"] * 104
 		native_char[1], native_char[2] = "100", "MOB_NATIVE"
-		(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char]))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-		(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char]})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
 		(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
 		(text_root / "skilleffect.txt").write_bytes(utf16([
 			["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
@@ -115,10 +119,8 @@ class Hunting2ImportTest(unittest.TestCase):
 				["9001", str(REGION_A), "10", "20", "30"],
 				["9002", str(-(65536 - REGION_B)), "40", "50", "60"],
 				["9003", str(OUTSIDE), "1", "2", "3"]] + list(extra_placements)),
-			"characterdata.txt": utf16([["characterdata_6000.txt"]]),
-			"characterdata_6000.txt": utf16([inside, restaged, outside] + extra),
-			"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-			"skilldata_6000.txt": utf16([skill_row(7001, "MSKILL_HUNTING2_TEST")]),
+			**later_fixtures.sharded("characterdata.txt", {"characterdata_6000.txt": [inside, restaged, outside] + extra}),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_6000.txt": [skill_row(7001, "MSKILL_HUNTING2_TEST")]}),
 			"textdata_object.txt": utf16([
 				["1", "UIO_OBJ_MOB_TQ_INSIDE", "x", "x", "Inside kind", "f", "x", "a", "b", "c"],
 				["2", "UIO_OBJ_MOB_SD_RESTAGED", "x", "x", "Restaged kind", "t", "x", "a", "b", "c"]]
@@ -178,7 +180,7 @@ class Hunting2ImportTest(unittest.TestCase):
 	def test_import_writes_shard_population_and_marker(self):
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, text_root, pins = self.fixture(Path(root))
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on"}):
 					summary = hunting2.add_monsters(v1696, native, output)
 			self.assertEqual(summary["families"]["field"]["nests"], 3)
@@ -190,6 +192,10 @@ class Hunting2ImportTest(unittest.TestCase):
 			self.assertTrue(all(row["MaxCount"] == 1 and row["Radius"] == hunting2.cap110.CLIENT_NEST_RADIUS and
 				row["GenerateRadius"] == hunting2.cap110.CLIENT_NEST_GENERATE_RADIUS for row in population["Rows"]))
 			self.assertEqual(population["Rows"][0]["Controls"]["SightRange"], 100)
+			# Its shards are listed in the tree's index, the view every later
+			# layer's standing read follows (#4843).
+			self.assertIn(hunting2.CHARACTER_SHARD, later_tables.Archive.tree(text_root).files("characterdata.txt"))
+			self.assertIn(hunting2.SKILL_SHARD, later_tables.Archive.tree(text_root).files("skilldata.txt"))
 			shard = (text_root / hunting2.CHARACTER_SHARD).read_bytes().decode("utf-16")
 			self.assertIn("MOB_TQ_INSIDE", shard)
 			self.assertIn("MOB_SD_RESTAGED", shard)
@@ -205,11 +211,14 @@ class Hunting2ImportTest(unittest.TestCase):
 	def test_off_rebuild_reaps_owned_outputs(self):
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, text_root, pins = self.fixture(Path(root))
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on"}):
 					hunting2.add_monsters(v1696, native, output)
 				with mock.patch.dict(os.environ, {"SRO_HUNTING2": ""}):
 					self.assertEqual(hunting2.add_monsters(v1696, native, output), {"enabled": False})
+			# Switched off, the index lines go with the shards.
+			self.assertNotIn(hunting2.CHARACTER_SHARD, later_tables.Archive.tree(text_root).files("characterdata.txt"))
+			self.assertNotIn(hunting2.SKILL_SHARD, later_tables.Archive.tree(text_root).files("skilldata.txt"))
 			for name in (hunting2.CHARACTER_SHARD, hunting2.SKILL_SHARD, hunting2.FIELD_FILE):
 				self.assertFalse((text_root / name).exists())
 			self.assertFalse((output / hunting2.MARKER).exists())
@@ -225,10 +234,81 @@ class Hunting2ImportTest(unittest.TestCase):
 		placed = [["9004", str(REGION_A), "7", "8", "9"]]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, text_root, pins = self.fixture(Path(root), extra, placed)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on"}):
 					with self.assertRaises(ValueError):
 						hunting2.add_monsters(v1696, native, output)
+
+	# ================
+	# standing_row
+	#
+	# A tree row (an earlier layer's shard) for a kind the set places.
+	# ================
+	def standing_row(self, text_root, code, identity, level, grade=0):
+		row = ["0"] * 120
+		row[1], row[2], row[15], row[57] = str(identity), code, str(grade), str(level)
+		(text_root / "characterdata.txt").write_bytes(later_fixtures.index("characterdata_5000.txt", "characterdata_7000.txt"))
+		(text_root / "characterdata_7000.txt").write_bytes(utf16([row]))
+
+	# ================
+	# test_a_kind_the_tree_holds_is_placed_on_its_own_row
+	#
+	# r203: 49 of the set's 71 kinds already stand in the tree; staging
+	# them again collided with their published ids.
+	# ================
+	def test_a_kind_the_tree_holds_is_placed_on_its_own_row(self):
+		with tempfile.TemporaryDirectory() as root:
+			v1696, native, output, text_root, pins = self.fixture(Path(root))
+			self.standing_row(text_root, "MOB_TQ_INSIDE", 300, 80)
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
+				with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on"}):
+					summary = hunting2.add_monsters(v1696, native, output)
+			shard = (text_root / hunting2.CHARACTER_SHARD).read_bytes().decode("utf-16")
+			self.assertNotIn("MOB_TQ_INSIDE", shard)
+			self.assertIn("MOB_SD_RESTAGED", shard)
+			self.assertNotIn("MOB_TQ_INSIDE", summary["characters"])
+			population = json.loads((text_root / hunting2.FIELD_FILE).read_text(encoding="utf-8"))
+			placed = [row["Codename"] for row in population["Rows"]]
+			self.assertEqual(placed.count("MOB_TQ_INSIDE"), 2)
+			self.assertEqual(placed.count("MOB_SD_RESTAGED"), 1)
+
+	# ================
+	# test_a_tree_kind_outside_the_window_refuses
+	#
+	# The server admits a nest by its kind's row (admitHunting2); a tree
+	# row outside the window would place a nest the server drops.
+	# ================
+	def test_a_tree_kind_outside_the_window_refuses(self):
+		with tempfile.TemporaryDirectory() as root:
+			v1696, native, output, text_root, pins = self.fixture(Path(root))
+			self.standing_row(text_root, "MOB_TQ_INSIDE", 300, 30)
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
+				with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on"}):
+					with self.assertRaisesRegex(ValueError, "MOB_TQ_INSIDE"):
+						hunting2.add_monsters(v1696, native, output)
+
+
+	# ================
+	# test_a_tomb_overlay_kind_is_placed_on_its_row_while_the_tomb_is_on
+	#
+	# r203g: five of the set's MOB_TQ_* kinds are rows of the Qin-Shi
+	# overlay the server appends while SRO_QINSHI_TOMB is on (the shard
+	# default); staging them too made the bake refuse a duplicate
+	# codename. Off, the overlay stands nowhere and the kind is staged.
+	# ================
+	def test_a_tomb_overlay_kind_is_placed_on_its_row_while_the_tomb_is_on(self):
+		overlay = ["0"] * 120
+		overlay[1], overlay[2], overlay[15], overlay[57] = "14808", "MOB_TQ_INSIDE", "0", "91"
+		for tomb, staged in (("on", False), ("off", True)):
+			with tempfile.TemporaryDirectory() as root:
+				v1696, native, output, text_root, pins = self.fixture(Path(root))
+				with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins), 						mock.patch.object(hunting2.shard_switch, "overlay_rows", return_value=[overlay]):
+					with mock.patch.dict(os.environ, {"SRO_HUNTING2": "on", shard_switch.QINSHI_TOMB_FLAG: tomb}):
+						hunting2.add_monsters(v1696, native, output)
+				shard = (text_root / hunting2.CHARACTER_SHARD).read_bytes().decode("utf-16")
+				self.assertEqual("MOB_TQ_INSIDE" in shard, staged, tomb)
+				population = json.loads((text_root / hunting2.FIELD_FILE).read_text(encoding="utf-8"))
+				self.assertEqual([row["Codename"] for row in population["Rows"]].count("MOB_TQ_INSIDE"), 2, tomb)
 
 
 if __name__ == "__main__":

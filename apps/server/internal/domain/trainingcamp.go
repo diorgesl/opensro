@@ -114,13 +114,18 @@ type TrainingCampAdmissionResult struct {
 
 // TrainingCampOpening is the policy input for opening a camp at the NPC
 // (the v1.188 camp opening check and its manager): the master's level floor
-// and the gold fee the opening burns. The gameplay package supplies both;
+// and the gold fee the opening burns. The gameplay package supplies them;
 // the store applies them with the debit and the new rows under one lock.
+// KeeperInReach is the gameplay lane's answer to the opening's last test:
+// the master stands in a talk with a storage keeper (the NPC check the
+// reference server runs after its opening validation). The store cannot
+// see NPCs, so the lane measures reach and the door enforces the answer.
 type TrainingCampOpening struct {
-	MasterCharID int64
-	MinLevel     int64
-	Fee          int64
-	NowMs        int64
+	MasterCharID  int64
+	MinLevel      int64
+	Fee           int64
+	KeeperInReach bool
+	NowMs         int64
 }
 
 // TrainingCampOpenRefusal is why OpenCamp refused. The gameplay package maps
@@ -142,6 +147,10 @@ const (
 	TrainingCampOpenInCamp
 	// TrainingCampOpenReopenWait: within the 7-day disband cooldown (0x681C).
 	TrainingCampOpenReopenWait
+	// TrainingCampOpenNoKeeper: no storage keeper within reach. The
+	// reference server runs this NPC test after its opening validation
+	// and before the creation burns the fee.
+	TrainingCampOpenNoKeeper
 )
 
 // TrainingCampOpenResult is the committed opening: the new camp, its one
@@ -194,7 +203,6 @@ type TrainingCampLeaveRefusal uint8
 const (
 	TrainingCampLeaveAccepted TrainingCampLeaveRefusal = iota
 	TrainingCampLeaveUnavailable
-	TrainingCampLeaveDead
 	TrainingCampLeaveNotInCamp
 	TrainingCampLeaveIsMaster
 	TrainingCampLeaveWait24h
@@ -216,7 +224,6 @@ type TrainingCampKickRefusal uint8
 const (
 	TrainingCampKickAccepted TrainingCampKickRefusal = iota
 	TrainingCampKickUnavailable
-	TrainingCampKickDead
 	TrainingCampKickNotInCamp
 	TrainingCampKickNotMaster
 	TrainingCampKickTargetNotFound
@@ -327,6 +334,10 @@ type TrainingCampStore interface {
 	// SpendHonorPoints deducts cost from the character's camp HonorPoints in one
 	// transaction and returns the new balance and the camp's member list.
 	SpendHonorPoints(divisionID string, charID int64, cost uint32) (uint32, []TrainingCampMemberRecord, bool)
+	// SpendHonorPointsInDoor is SpendHonorPoints for a caller already inside a
+	// store door: the debit lands under the caller's lock and the caller's
+	// commit persists it, so a shop's honor payment and its goods land together.
+	SpendHonorPointsInDoor(divisionID string, charID int64, cost uint32) (uint32, []TrainingCampMemberRecord, bool)
 	// WriteMemberBuffs replaces the cumulated-buff state of the listed
 	// members of one camp under one lock (flush, pass and clear all land
 	// here). Members not in the camp are skipped; false means the camp

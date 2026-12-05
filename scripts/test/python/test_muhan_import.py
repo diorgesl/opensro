@@ -7,7 +7,10 @@ v1.696 kinds its waves name by level (exactly one per level), writes
 the wave file, and a switch off reaps exactly what the marker enrolled.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+from core import pin_file
+import later_fixtures
 import hashlib
 import json
 import os
@@ -17,8 +20,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import jupiter_import as jupiter  # noqa: E402
-import muhan_import as muhan  # noqa: E402
+from content import jupiter_import as jupiter
+from content import muhan_import as muhan
 
 WORLDS = {
 	"103": {"CodeName": "GROUP_MUHAN_SOLO_75", "Type": 0, "Regions": [27091, 27092]},
@@ -34,6 +37,9 @@ WORLDS = {
 # sit on it: the levels the fixture's waves can name.
 NEEDED_LEVELS = (74, 75, 76, 84, 85, 86, 94, 95, 96, 104, 105, 106)
 # The one change pairing the fixture carries (the source repeats rows).
+# The one name every v1.696 change form carries; the client has no text
+# row for it (muhan_import.add_monsters).
+FORM_SYMBOL = "SN_MOB_MUHAN_SOLO_A_75"
 TRANSFORM = {"NpcCodename": "NPC_MUHAN_CHANGE_SOLO_75_A", "SkillCodename": "SKILL_MUHAN_A_75_BUFF01",
 	"MonsterCodename": "MOB_MUHAN_CHANGE_SOLO_75_A"}
 
@@ -119,7 +125,7 @@ def nest(code, nest_id, world, region=27091):
 # ================
 def export_document(waves):
 	return {
-		"source": "fixture", "sourceSha256": muhan.POPULATION_SOURCE_SHA256,
+		"source": "fixture", "sourceSha256": muhan.POPULATION_SOURCE_SHA256, "nestTable": "Tab_RefNest_Back",
 		"worlds": {key: {**row, "Regions": list(row["Regions"])} for key, row in WORLDS.items()},
 		"waves": waves,
 		"npcNests": [nest("NPC_MUHAN_SOLO_75_MANAGER", 39604, 103), nest("NPC_MUHAN_CHANGE_SOLO_75_A", 39605, 103)],
@@ -132,38 +138,38 @@ def export_document(waves):
 # ================
 class MuhanImportTest(unittest.TestCase):
 	def setUp(self):
-		jupiter._verified_archives.clear()
+		pin_file.forget_verified_archives()
 
 	# ================
 	# fixture
 	#
 	# A scratch world: a fake v1.696 root (one Media.pk2), a native
 	# root, an output textdata with native rows, and a population
-	# export whose waves name twelve levels.
+	# export whose waves name twelve levels. Like the v1.696 client,
+	# its object text has no row for FORM_SYMBOL, nor for any symbol in
+	# untranslated.
 	# ================
-	def fixture(self, base, kinds, waves, extra_rows=()):
+	def fixture(self, base, kinds, waves, extra_rows=(), untranslated=()):
 		v1696, native, output, source = base / "v1696", base / "native", base / "output", base / "source"
-		text_root = output / muhan.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		v1696.mkdir()
-		native.mkdir()
+		pk2_fixture.native_client(native, {})
 		source.mkdir()
 		native_char = ["0"] * 104
 		native_char[1], native_char[2] = "100", "MOB_NATIVE"
-		(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char]))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-		(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char]})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
 		(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
 		(text_root / "skilleffect.txt").write_bytes(utf16([
 			["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
 		extra = list(extra_rows)
 		media = {
-			"characterdata.txt": utf16([["characterdata_6000.txt"]]),
-			"characterdata_6000.txt": utf16(kinds + extra),
-			"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-			"skilldata_6000.txt": utf16([skill_row(7001, "MSKILL_MUHAN_TEST"), skill_row(7002, "SKILL_MUHAN_A_75_BUFF01")]),
+			**later_fixtures.sharded("characterdata.txt", {"characterdata_6000.txt": kinds + extra}),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_6000.txt": [skill_row(7001, "MSKILL_MUHAN_TEST"), skill_row(7002, "SKILL_MUHAN_A_75_BUFF01")]}),
 			"textdata_object.txt": utf16(
-				[[str(1 + at), row[5], "x", "x", row[5], "f", "x", "a", "b", "c"] for at, row in enumerate(kinds + extra)]),
+				[[str(1 + at), row[5], "x", "x", row[5], "f", "x", "a", "b", "c"] for at, row in enumerate(kinds + extra)
+					if row[5] not in {FORM_SYMBOL, *untranslated}]),
 			"skilleffect.txt": utf16([
 				["#section", "characterinfo"]]
 				+ [[row[2]] + ["0"] * 12 for row in kinds + extra]
@@ -187,7 +193,7 @@ class MuhanImportTest(unittest.TestCase):
 		rows.append(later_row("NPC_MUHAN_CHANGE_SOLO_75_A", "UIO_OBJ_NPC_MUHAN_CHANGE_SOLO_75_A", 0))
 		# The change form sits on a wave level (75): it must still never
 		# become that level's wave kind.
-		rows.append(later_row("MOB_MUHAN_CHANGE_SOLO_75_A", "UIO_OBJ_MOB_MUHAN_CHANGE_SOLO_75_A", 75))
+		rows.append(later_row("MOB_MUHAN_CHANGE_SOLO_75_A", FORM_SYMBOL, 75))
 		return rows
 
 	# ================
@@ -267,6 +273,21 @@ class MuhanImportTest(unittest.TestCase):
 			muhan.project_waves(bad)
 
 	# ================
+	# test_a_wave_kind_without_a_name_refuses_by_symbol
+	#
+	# Only the change forms may go unnamed: a wave kind whose name the
+	# later client does not translate is a broken client, named.
+	# ================
+	def test_a_wave_kind_without_a_name_refuses_by_symbol(self):
+		with tempfile.TemporaryDirectory() as root:
+			v1696, native, output, source, _, pins = self.fixture(Path(root), self.kinds(), export_waves(),
+				untranslated=("UIO_OBJ_MOB_MUHAN_L84",))
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
+				with mock.patch.dict(os.environ, {"SRO_MUHAN": "on"}):
+					with self.assertRaisesRegex(ValueError, r"missing muhan monster names: \['UIO_OBJ_MOB_MUHAN_L84'\]"):
+						muhan.add_monsters(v1696, native, output, source)
+
+	# ================
 	# test_import_writes_shard_waves_and_marker
 	# ================
 	def test_import_writes_shard_waves_and_marker(self):
@@ -277,7 +298,7 @@ class MuhanImportTest(unittest.TestCase):
 		]
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), self.kinds(), export_waves(), extra)
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_MUHAN": "on"}):
 					summary = muhan.add_monsters(v1696, native, output, source)
 			self.assertEqual(sorted(summary["characters"].values()), list(range(101, 116)))
@@ -320,14 +341,14 @@ class MuhanImportTest(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as root:
 			kinds = self.kinds() + [later_row("MOB_MUHAN_L75_TWIN", "UIO_OBJ_MOB_MUHAN_L75_TWIN", 75)]
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), kinds, export_waves())
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_MUHAN": "on"}):
 					with self.assertRaises(ValueError):
 						muhan.add_monsters(v1696, native, output, source)
 		with tempfile.TemporaryDirectory() as root:
 			kinds = [row for row in self.kinds() if row[2] != "MOB_MUHAN_L85"]
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), kinds, export_waves())
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_MUHAN": "on"}):
 					with self.assertRaises(ValueError):
 						muhan.add_monsters(v1696, native, output, source)
@@ -338,7 +359,7 @@ class MuhanImportTest(unittest.TestCase):
 	def test_off_rebuild_reaps_owned_outputs(self):
 		with tempfile.TemporaryDirectory() as root:
 			v1696, native, output, source, text_root, pins = self.fixture(Path(root), self.kinds(), export_waves())
-			with mock.patch.object(jupiter, "archive_pins", return_value=pins):
+			with pin_file.stand_in_pins(pin_file.V1696.pin_file, pins):
 				with mock.patch.dict(os.environ, {"SRO_MUHAN": "on"}):
 					muhan.add_monsters(v1696, native, output, source)
 				with mock.patch.dict(os.environ, {"SRO_MUHAN": ""}):

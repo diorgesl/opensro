@@ -6,18 +6,18 @@ formats.mjs - native asset compilation
 ===========================================================================
 */
 import { readMeshCloth } from "../../shared/meshCloth.mjs";
+import { readBmsSectionOffsets } from "../../shared/bmsSections.mjs";
 import { parseModDataSection } from "../../shared/bsrModifiers.mjs";
 import path from "node:path";
 import { sha256Hex } from "../../shared/hash.mjs";
 import { readCountedString } from "../../shared/jmxBinaryReader.mjs";
+import { readBsrMeshSection } from "../../shared/bsrMeshSection.mjs";
 import { SIGNATURE_BYTES } from "../constants.mjs";
 import { cleanFloat, ensureAvailable, readSignature } from "../jmx/common.mjs";
-import { normalizeAssetPath } from "../paths.mjs";
+import { normalizeAssetPath } from "../../shared/assetPaths.mjs";
 
 export const BSR_SIGNATURE = "JMXVRES 0109";
 export const BMS_SIGNATURE = "JMXVBMS 0110";
-// BSR header dword +0x2C bit 0: render-mesh entries carry a collision dword.
-const BSR_MESH_COLLISION_FLAGS = 1;
 export const BMT_SIGNATURE = "JMXVBMT 0102";
 export const BMS_STATIC_VERTEX_BYTES = 44;
 export const BMS_STATIC_VERTEX_BYTES_WITH_SECONDARY_UV = 52;
@@ -25,7 +25,6 @@ export const BMS_STATIC_VERTEX_BYTES_WITH_SECONDARY_UV = 52;
 const BMS_VERTEX_FLAG_SECONDARY_UV = 0x400;
 
 const MAX_BSR_MATERIALS = 256;
-const MAX_BSR_MESHES = 512;
 const MAX_BMS_VERTICES = 1_000_000;
 const MAX_BMS_TRIANGLES = 1_000_000;
 const MAX_BMT_MATERIALS = 1024;
@@ -44,15 +43,7 @@ export function parseJmxResourceBsr( buffer, sourcePath = "<memory>" ) {
 	const primaryMeshPath = readOptionalCountedPath( buffer, headerOffsets[7], sourcePath );
 	const authoredBoxes = readBsrAuthoredBoxes( buffer, headerOffsets[7] );
 	const materials = readBsrMaterialSection( buffer, headerOffsets[0], sourcePath );
-	// Header dword +0x2C (headerOffsets[8]) bit 0: every render-mesh path is
-	// followed by its camera-collision dword (CResObject_LoadFromArchive A4FF00
-	// -> CPrimMesh_ReadSegmentCollisionFlag A7CAB0).
-	const renderMeshes = readBsrMeshSection(
-		buffer,
-		headerOffsets[1],
-		sourcePath,
-		(headerOffsets[8] & BSR_MESH_COLLISION_FLAGS) !== 0
-	);
+	const renderMeshes = readBsrMeshSection( buffer, headerOffsets, sourcePath );
 	const meshPaths = uniqueNormalizedPaths( [ primaryMeshPath, ...renderMeshes.paths ].filter( Boolean ) );
 
 	return {
@@ -95,7 +86,7 @@ export function parseJmxBmsStaticMesh( buffer, sourcePath = "<memory>" ) {
 	const signature = readSignature( buffer, BMS_SIGNATURE, sourcePath );
 	ensureAvailable( buffer, 0, 0x3c, sourcePath );
 
-	const headerOffsets = readUInt32Array( buffer, 0x0c, 12 );
+	const headerOffsets = readBmsSectionOffsets( buffer, sourcePath );
 	const metadata = readBmsMetadata( buffer, sourcePath );
 	const vertices = readBmsStaticVertices( buffer, headerOffsets[0], headerOffsets[1], metadata, sourcePath );
 	const triangles = readBmsTriangleIndices( buffer, headerOffsets[2], headerOffsets[3], sourcePath );
@@ -134,6 +125,15 @@ export function parseJmxBmsStaticMesh( buffer, sourcePath = "<memory>" ) {
 // The v1.150 writer (CPrimMtrl_Serialize @00a62d90 -> 00a62cc0) has no such
 // field, and none of the 2374 v1.150 BMTs sets the bit; all 214 v1.696 BMTs
 // parse to their exact length with it (scan 2026-11-12, the word always 0).
+//
+// The v2.355 export also holds sets whose writer raised the flag WITHOUT
+// writing the field (25 of 4620 sets, every flagged material in the file;
+// 4 sets carry the field). No flag or tail byte tells them apart, and no
+// file mixes the two, so the layout is a per-file fact: read the set with
+// the field, and only when that reading does not land exactly at the end,
+// read it without. A set neither reading consumes exactly is refused.
+// Inference (no later reader was available to disassemble); scan
+// 2026-11-29, 0 sets where both readings fit.
 const BMT_NORMAL_MAP_FLAG = 0x2000;
 
 /*
@@ -147,15 +147,42 @@ kept as data only and is not a texture dependency.
 export function parseJmxBmtMaterialSet( buffer, sourcePath = "<memory>" ) {
 	const signature = readSignature( buffer, BMT_SIGNATURE, sourcePath );
 	ensureAvailable( buffer, SIGNATURE_BYTES, 4, sourcePath );
-
-	let offset = SIGNATURE_BYTES;
-	const materialCount = buffer.readUInt32LE( offset );
-	offset += 4;
-
+	const materialCount = buffer.readUInt32LE( SIGNATURE_BYTES );
 	if ( materialCount > MAX_BMT_MATERIALS ) {
 		throw new Error( `${sourcePath}: suspicious BMT material count ${materialCount}` );
 	}
 
+	let materials;
+	try {
+		materials = readBmtMaterials( buffer, materialCount, true, sourcePath );
+	} catch ( withField ) {
+		try {
+			materials = readBmtMaterials( buffer, materialCount, false, sourcePath );
+		} catch {
+			throw withField;
+		}
+	}
+
+	return {
+		sourcePath: normalizeAssetPath( sourcePath ),
+		signature,
+		byteLength: buffer.length,
+		materialCount,
+		materials
+	};
+}
+
+/*
+================
+readBmtMaterials
+
+One reading of the material list: normalMapField says whether a flagged
+material carries the later normal-map field. Throws unless the reading
+consumes the buffer exactly.
+================
+*/
+function readBmtMaterials( buffer, materialCount, normalMapField, sourcePath ) {
+	let offset = SIGNATURE_BYTES + 4;
 	const materials = [];
 	for ( let materialIndex = 0; materialIndex < materialCount; materialIndex += 1 ) {
 		const byteOffset = offset;
@@ -193,7 +220,7 @@ export function parseJmxBmtMaterialSet( buffer, sourcePath = "<memory>" ) {
 		offset += 3;
 
 		let normalMap = null;
-		if ( flags & BMT_NORMAL_MAP_FLAG ) {
+		if ( normalMapField && (flags & BMT_NORMAL_MAP_FLAG) ) {
 			const normalMapName = readCountedString( buffer, offset, sourcePath );
 			offset = normalMapName.nextOffset;
 			ensureAvailable( buffer, offset, 4, sourcePath );
@@ -224,14 +251,7 @@ export function parseJmxBmtMaterialSet( buffer, sourcePath = "<memory>" ) {
 	if ( offset !== buffer.length ) {
 		throw new Error( `${sourcePath}: consumed ${offset} bytes but file has ${buffer.length}` );
 	}
-
-	return {
-		sourcePath: normalizeAssetPath( sourcePath ),
-		signature,
-		byteLength: buffer.length,
-		materialCount,
-		materials
-	};
+	return materials;
 }
 
 /*
@@ -338,58 +358,6 @@ function readBsrMaterialSection( buffer, offset, sourcePath ) {
 	}
 
 	return { count, setIds, paths, consumedBytes: offset };
-}
-
-/*
-================
-readBsrMeshSection
-
-The render-mesh list: a count, then each counted path. When the resource
-header sets BSR_MESH_COLLISION_FLAGS, each path is followed by a dword that
-CPrimMesh_ReadSegmentCollisionFlag (A7CAB0) stores at +0x1E8: zero excludes
-the mesh from camera and segment rays (CPrimGroup_IntersectSegment A40044).
-Without the flag no dword exists and every mesh keeps the constructor's
-default, 1 (CPrimMesh_Constructor A859B0); cameraCollision is then omitted.
-================
-*/
-function readBsrMeshSection( buffer, offset, sourcePath, collisionFlags ) {
-	ensureAvailable( buffer, offset, 4, sourcePath );
-	const count = buffer.readUInt32LE( offset );
-	offset += 4;
-
-	if ( count > MAX_BSR_MESHES ) {
-		throw new Error( `${sourcePath}: suspicious BSR mesh count ${count}` );
-	}
-
-	const paths = [];
-	/** @type {boolean[] | undefined} */
-	const cameraCollision = collisionFlags ? [] : undefined;
-	for ( let index = 0; index < count; index += 1 ) {
-		const item = readCountedString( buffer, offset, sourcePath );
-		if ( !isBmsPath( item.value ) ) {
-			throw new Error(
-				`${sourcePath}: BSR mesh entry ${index} at ${offset} is not a BMS path: ${JSON.stringify( item.value )}`
-			);
-		}
-		paths.push( item.value );
-		offset = item.nextOffset;
-		if ( cameraCollision ) {
-			ensureAvailable( buffer, offset, 4, sourcePath );
-			cameraCollision.push( buffer.readUInt32LE( offset ) !== 0 );
-			offset += 4;
-		}
-	}
-
-	return { count, paths, cameraCollision, consumedBytes: offset };
-}
-
-/*
-================
-isBmsPath
-================
-*/
-function isBmsPath( value ) {
-	return /(?:^|[\\/])prim[\\/]mesh[\\/].+\.bms$/i.test( normalizeAssetPath( value ) );
 }
 
 /*

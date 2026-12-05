@@ -18,10 +18,12 @@ import (
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/gacha"
 	"opensro.online/server/internal/game/item/wire"
 	"opensro.online/server/internal/game/world/simulation"
+	"opensro.online/server/internal/game/world/styria"
 	"opensro.online/server/internal/transport"
 )
 
@@ -116,6 +118,39 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 	rt.deps.Update(character, "npc-action-hide", func() bool {
 		return rt.retireHide(divisionID, character, rt.Now().UnixMilli())
 	})
+	// Then, ahead of every test of the request itself, the native talk
+	// refuses IM_BUSY while the player's interaction state is busy: an
+	// exchange open, a stall kept, or a stall being visited (stallBusy,
+	// the same interaction state the movement lane reads). The hide is
+	// already retired above: the handler ends the active skill instance
+	// before it reads the interaction byte.
+	if rt.stallBusy(divisionID, character.Name) {
+		return npcFunctionRefusal(errCodeKeeperBusy), "an exchange, a stall or a stall visit is open"
+	}
+	// The same byte's window values refuse the talk request: a shop or
+	// warehouse function already open answers IM_BUSY to the menu. The
+	// function openings themselves replace the byte (a shop ends an
+	// open warehouse), so only the talk mask reads 5/6 as busy. The
+	// client closes the window (its target release) before it asks
+	// again, and its own interaction lock drops world clicks while a
+	// window stands, so in legitimate play this answers only forged or
+	// replayed requests.
+	if mask == simulation.NpcTalkFlagTalk && rt.Selected != nil && rt.Selected.AnyFunctionOpen(divisionID, character.Name) {
+		return npcFunctionRefusal(errCodeKeeperBusy), "an NPC function window is already open"
+	}
+	// The byte's alchemy arm: a compound batch still executing its steps
+	// on the character's clock refuses the talk the same way.
+	if mask == simulation.NpcTalkFlagTalk {
+		if _, running := rt.compoundJob(compoundKey{divisionID, character.Name}); running {
+			return npcFunctionRefusal(errCodeKeeperBusy), "an alchemy batch is running"
+		}
+	}
+	// The reference server's second busy test (the PC's motion-change lock
+	// check): an attack lock or a committed front action answers the
+	// same IM_BUSY, so a talk mid-swing or mid-cast is refused.
+	if rt.PlayerAttackLocked(divisionID, character.Name) || rt.objectActionCommitted(divisionID, character.Name) {
+		return npcFunctionRefusal(errCodeKeeperBusy), "the player's motion is locked by an attack or a committed action"
+	}
 	if selected, ok := rt.Selected.Get(divisionID, character.Name); !ok || selected != gid {
 		// The named object is not the bound one, so the request resolves
 		// to no object: the native no-object answer (code 3).
@@ -123,12 +158,11 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 	}
 	// A warehouse ticket's room (storage.go) opens without an NPC.
 	if mask == simulation.NpcTalkFlagStorage && rt.storageAuthority != nil && rt.remoteStorageOpen(divisionID, character, gid) {
+		if holder, held := rt.accountStorageHolder(divisionID, character); held {
+			rt.closeStorageSession(divisionID, character.Name)
+			return npcFunctionRefusal(errCodeKeeperBusy), "the account warehouse is open for " + holder
+		}
 		return []wire.Frame{{Opcode: wire.OpNpcInteractionAck, Payload: wire.EncodeNpcInteractionAck(mask)}}, ""
-	}
-	// Port-only, not native (#3349): a Muhan change NPC is a nest entity,
-	// not a roster NPC, and its Talk is the change (muhan_change.go).
-	if change, instance, isChange := rt.muhanChangeAt(divisionID, character, gid); isChange {
-		return rt.handleMuhanChangeTalk(divisionID, character, change, instance, mask)
 	}
 	npc, ok := rt.npcForCurrentViewer(divisionID, character, gid)
 	if !ok {
@@ -142,6 +176,11 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 	if !rt.npcWithinHitRange(divisionID, character, npc) {
 		return npcFunctionTooFar(), fmt.Sprintf("NPC %s is beyond its interaction range", npc.Codename)
 	}
+	// Port-only, not native (#3349): a Muhan change NPC's Talk is the
+	// change (muhan_change.go).
+	if change, isChange := rt.muhanChanges[npc.Codename]; isChange {
+		return rt.handleMuhanChangeTalk(divisionID, character, change, npc, mask)
+	}
 
 	switch mask {
 	case simulation.NpcTalkFlagTalk:
@@ -150,12 +189,17 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 			// answer (code 3) retires the request.
 			return npcFunctionRefusal(selectObjectNotFound), fmt.Sprintf("NPC %s has no npcchat base-speech symbol", npc.Codename)
 		}
-		if rt.NpcQuests.Options != nil || rt.sookArena != nil {
+		if rt.NpcQuests.Options != nil || rt.sookArena != nil || rt.styria != nil || rt.TombBoxes {
 			var options []NpcQuestOption
 			if rt.NpcQuests.Options != nil {
 				options = rt.NpcQuests.Options(divisionID, character, npc.Codename)
 			}
-			options = append(options, rt.sookTalkOptions(npc.Codename)...)
+			options = append(options, rt.sookTalkOptions(npc.Codename, character.GMPrivilege)...)
+			// Port-only (#3648): the Styria Clash arena manager's
+			// application rows, while its switch is on.
+			options = append(options, rt.styriaTalkOptions(divisionID, character, npc.Codename)...)
+			// Port-only switch (#4810): a Ch'in Tomb box's open row.
+			options = append(options, rt.tombBoxTalkOptions(npc.Codename)...)
 			if len(options) != 0 {
 				symbols := make([]string, 0, len(options))
 				for _, option := range options {
@@ -175,6 +219,14 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 				frames := []wire.Frame{{
 					Opcode: wire.OpNpcDialog, Payload: wire.EncodeNpcDialogOptions(prompt, symbols),
 				}}
+				// Port-only (#3648): the arena manager's conversation
+				// carries the talker's Styria status, so the client's
+				// registration window opens current.
+				if rt.styria != nil && npc.Codename == styria.ManagerCodename {
+					if frame, ok := rt.styriaStatusFrame(divisionID, character); ok {
+						frames = append(frames, frame)
+					}
+				}
 
 				return frames, ""
 			}
@@ -209,8 +261,12 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 		}
 		// The storage function state, and the warehouse session the moves
 		// check (storage.go), which outlives later selections.
+		// One open room per account (accountStorageHolder, port-only).
+		if holder, held := rt.accountStorageHolder(divisionID, character); held {
+			return npcFunctionRefusal(errCodeKeeperBusy), "the account warehouse is open for " + holder
+		}
 		rt.Selected.OpenFunction(divisionID, character.Name, gid)
-		rt.openStorageSession(divisionID, character.Name, gid)
+		rt.openAccountStorageSession(divisionID, character, gid)
 		return []wire.Frame{{Opcode: wire.OpNpcInteractionAck, Payload: wire.EncodeNpcInteractionAck(mask)}}, ""
 	case simulation.NpcTalkFlagMagicOption:
 		// B338 lock 0x80000000 opens the avatar grant window beside the
@@ -256,7 +312,7 @@ func (rt *Runtime) npcForCurrentViewer(divisionID string, character *enterworld.
 		func() simulation.WorldState { return simulation.SeedWorldState(character) },
 	)
 	viewer := world.LiveSpawnAt(rt.Now().UnixMilli())
-	for _, npc := range rt.NpcRoster {
+	for _, npc := range rt.fieldRoster(character) {
 		if npc.ObjectID != gid {
 			continue
 		}
@@ -264,6 +320,10 @@ func (rt *Runtime) npcForCurrentViewer(divisionID string, character *enterworld.
 			return simulation.NpcDef{}, false
 		}
 		return npc, true
+	}
+	// A static world NPC of the viewer's own world (worldnpc.go).
+	if npc := rt.worldNpcAt(character, gid); npc != nil && simulation.NpcVisibleAt(*npc, viewer) {
+		return *npc, true
 	}
 	return simulation.NpcDef{}, false
 }
@@ -299,5 +359,21 @@ func (rt *Runtime) npcVisibleTo(divisionID string, character *enterworld.Charact
 		simulation.WorldKey(divisionID, character.Name),
 		func() simulation.WorldState { return simulation.SeedWorldState(character) },
 	)
-	return simulation.NpcVisibleAt(npc, world.LiveSpawnAt(rt.Now().UnixMilli()))
+	return simulation.RosterStandsIn(domain.CharacterWorldInstance(character)) &&
+		simulation.NpcVisibleAt(npc, world.LiveSpawnAt(rt.Now().UnixMilli()))
+}
+
+/*
+================
+fieldRoster
+
+The static roster as this character's world holds it: the whole roster
+in the field world, nothing in any other (simulation.RosterStandsIn).
+================
+*/
+func (rt *Runtime) fieldRoster(character *enterworld.Character) []simulation.NpcDef {
+	if !simulation.RosterStandsIn(domain.CharacterWorldInstance(character)) {
+		return nil
+	}
+	return rt.NpcRoster
 }

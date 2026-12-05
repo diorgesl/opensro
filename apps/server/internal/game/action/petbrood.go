@@ -176,14 +176,14 @@ only a moving row opens the update door (#2139).
 func crowRechargeRow(live *enterworld.CharacterCOS, now int64) (domain.PetRowCooldown, bool) {
 	row := companion.AdvanceCharges(live.Training.Rows[1], now)
 	var learned companion.SkillDef
+	mods := companion.ModifiersFor(live)
 	for _, def := range companion.SkillsForPet(live) {
-		if def.EffectName() == companion.BroodSkill && companion.Level(live, def) > 0 && def.Option > learned.Option {
+		if def.EffectName() == companion.BroodSkill && companion.EffectiveLevel(live, def, mods) > 0 && def.Option > learned.Option {
 			learned = def
 		}
 	}
 	if learned.ID != 0 {
 		// Initialize once from the highest book; earlier books must not start a slower recharge.
-		mods := companion.ModifiersFor(live)
 		row = companion.BroodRow(row, learned, companion.EffectiveLevel(live, learned, mods), now, mods)
 	}
 	return row, row != live.Training.Rows[1]
@@ -492,7 +492,7 @@ func (rt *Runtime) advanceCrowBroodSession(key petOwnerKey, state *petSession, n
 				if state.combat == nil {
 					rt.cancelPetCombat(childKey, child, now)
 				} else if child.combat == nil || child.combat.target != state.combat.target {
-					rt.orderPetAttack(key.division, state.character, rt.characterSnapshot(key.division, state.character), gid, state.combat.target, now, rt.tickDoors())
+					rt.relayPetAttack(key.division, state.character, gid, state.combat.target, now, rt.tickDoors())
 				}
 			}
 			state.public = append(state.public, output...)
@@ -584,7 +584,7 @@ func (rt *Runtime) advanceCrowBroodSession(key petOwnerKey, state *petSession, n
 			if state.combat == nil {
 				rt.cancelPetCombat(childKey, child, now)
 			} else if child.combat == nil || child.combat.target != state.combat.target {
-				rt.orderPetAttack(key.division, state.character, rt.characterSnapshot(key.division, state.character), pet.GID, state.combat.target, now, rt.tickDoors())
+				rt.relayPetAttack(key.division, state.character, pet.GID, state.combat.target, now, rt.tickDoors())
 			}
 		}
 	}

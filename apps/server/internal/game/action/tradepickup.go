@@ -144,7 +144,7 @@ func (rt *Runtime) grantTradeGoodsPickup(g pickupGrant) OpResult {
 		bag.Rows = rowsFromInvItems(inv.Items())
 		body := wire.ItemBody{TradeOwner: granted.TradeOwner, TypeFlags: granted.TypeFlags, RefObjID: granted.RefObjID,
 			Quantity: granted.Quantity, Plus: granted.Plus, VarianceBits: granted.VarianceBits,
-			Durability: granted.Durability, MagicOptions: granted.MagicOptions}
+			Durability: granted.Durability, MagicOptions: granted.MagicOptions, Data: granted.Data}
 		plain := wire.EncodePickupItemResult(grant.DestSlot, body)
 		receipt := wire.NewWriter(len(plain) + 4).U8(1).U8(wire.MoveTypeCosPickup).U32(cart.GID).Bytes(plain[2:]).Payload()
 		// The picker's burst is the bag pickup's (PickupItemGrantFrames) with
@@ -167,7 +167,9 @@ func (rt *Runtime) grantTradeGoodsPickup(g pickupGrant) OpResult {
 		// Job honor (jobhonor.go): a thief's haul opens a new run under
 		// the victim's decay. A trader's run opens only with a purchase,
 		// so dropping and picking up one's own goods never resets the cap.
-		if enterworld.DressedJob(c) == domain.JobThief {
+		// Port-only (D7, jobwar_goods.go): marked event goods open no run
+		// and never spoil one.
+		if enterworld.DressedJob(c) == domain.JobThief && !jobWarMarked(item.TradeOwner) {
 			rt.openStealRun(c, rt.goodsVictim(division, item.TradeOwner), item.LostTo, rt.Now())
 		}
 	}
