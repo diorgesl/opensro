@@ -17,14 +17,13 @@ retired whole-tree key and logged no reason).
 ===========================================================================
 */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { generatedRoot, publicRoot } from "../world/paths.mjs";
 import { containedPublicFile } from "../shared/assetPaths.mjs";
 import { writeJsonIfChanged } from "../shared/jsonOut.mjs";
 import { compareText } from "../shared/textOrder.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
-import { exportsCodeHash } from "../shared/codeStamp.mjs";
 import {
 	EFFECT_PROGRAM_INDEX,
 	effectMeshFile,
@@ -63,6 +62,8 @@ const VIEWER_MANIFESTS = [
 // The client tree the draw entry and the viewer's data live under; sibling
 // modules resolve the same tree from this folder for their own entries.
 const CLIENT = path.resolve( import.meta.dirname, "../../../apps/client-next" );
+// The client sources drawCodeHash keys a still on.
+const CLIENT_CODE = /\.(ts|tsx|mjs|js|wgsl|css|json)$/;
 
 /*
 ================
@@ -165,17 +166,26 @@ export async function portraitKeyParts( builderFile, readAsset = readPortraitAss
 ================
 drawCodeHash
 
-The code a still's bytes can depend on: exportsCodeHash over the
-viewer's draw entry (startViewerRuntime), whose reach is the viewer
-composition - the presentation, the renderer and their foundations.
+The code a still's bytes can depend on: every client source file and the
+viewer page, until the exports reach over the viewer's draw entry
+(startViewerRuntime) can read TypeScript.
 The whole client tree keyed the stills before #5204 item 3 PR B, so
 r204m's six UI files redrew all 1,102 stills (89 s of a no-asset
 freeze); the closure a draw recorded is retired with it.
 ================
 */
 async function drawCodeHash( client ) {
-	const entry = path.join( client, "src/engine/runtime/viewer-runtime.ts" );
-	return exportsCodeHash( [ { file: entry, names: [ "startViewerRuntime" ] } ] );
+	// shortcut: exportsCodeHash cannot seed viewer-runtime.ts (reachScripts
+	// parses .mjs/.js only, so a .ts seed always throws), so the whole client
+	// tree keys the draw again; any client change redraws every still. Go
+	// back to the exports reach once the reach walk reads TypeScript.
+	const names = (await readdir( path.join( client, "src" ), { recursive: true } )).sort( compareText );
+	const parts = [ await readFile( path.join( client, "viewer.html" ) ) ];
+	for ( const name of names ) {
+		if ( !CLIENT_CODE.test( name ) ) continue;
+		parts.push( Buffer.from( name + "\0" ), await readFile( path.join( client, "src", name ) ) );
+	}
+	return sha256Hex( Buffer.concat( parts ) );
 }
 
 /*
