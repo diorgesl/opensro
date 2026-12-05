@@ -126,8 +126,12 @@ func installPlayerOperations(api *agentapi.API, game *gameplayPlane, hub *transp
 	if game.mutes != nil {
 		muteChat, unmuteChat, kick = conductOperations(game, game.mutes, shard, read)
 	}
+	var staffHooks *agentapi.StaffOperations
+	if game.staff != nil {
+		staffHooks = staffOperations(game, *game.staff, shard)
+	}
 	return api.InstallPlayerOperations(agentapi.PlayerOperations{
-		MuteChat: muteChat, UnmuteChat: unmuteChat, Kick: kick,
+		MuteChat: muteChat, UnmuteChat: unmuteChat, Kick: kick, Staff: staffHooks,
 		Token: strings.TrimSpace(string(bytes)), AuditPath: filepath.Join(state, "operator-audit.jsonl"), Read: read,
 		ClearPK: func(request agentapi.PlayerOperation) (any, error) {
 			if err := control.run(request.Character, "PK clear", func() error {
@@ -184,6 +188,27 @@ func installPlayerOperations(api *agentapi.API, game *gameplayPlane, hub *transp
 				return nil, fmt.Errorf("item grant persistence failed; inspect storage before retrying")
 			}
 			return read(request.Character)
+		},
+		RemoveItem: func(request agentapi.PlayerOperation) (any, error) {
+			if authority.Health().LastError != "" {
+				return nil, fmt.Errorf("storage is unhealthy; item removal refused")
+			}
+			removed, err := game.items.OperatorRemoveItem(shard, request.Character, uint8(request.Slot))
+			if err != nil {
+				return nil, err
+			}
+			if authority.Health().LastError != "" {
+				return nil, fmt.Errorf("item removal persistence failed; inspect storage before retrying")
+			}
+			result, err := read(request.Character)
+			if err != nil {
+				return nil, err
+			}
+			// The audit's completion line names what left the bag: the
+			// slot it sat in, its codename and its stack count.
+			result.(map[string]any)["removedItem"] = map[string]any{
+				"slot": removed.Slot, "codename": removed.Codename, "count": removed.Quantity}
+			return result, nil
 		},
 		GrantSilk: func(request agentapi.PlayerOperation) (any, error) {
 			if authority.Health().LastError != "" {

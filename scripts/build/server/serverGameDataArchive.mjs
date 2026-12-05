@@ -1,14 +1,34 @@
+/*
+===========================================================================
+
+serverGameDataArchive.mjs - the server game-data archive (.srogz)
+
+The one owner of the archive format the GameWorld boots from: a gzip of
+"SROGDB1
+", a file count, and (path, size, bytes) records with a
+manifest.json naming every file's digest. build writes it, read parses and
+checks it in full, validate and extract are built on read.
+
+===========================================================================
+*/
+
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
-import { constants, createGzip, gunzipSync } from "node:zlib";
+import { createGzip, gunzipSync } from "node:zlib";
 import { compareText } from "../shared/textOrder.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
+import { publishBytesAtomically } from "../shared/atomicPublish.mjs";
 
 const ARCHIVE_MAGIC = Buffer.from( "SROGDB1\n", "ascii" );
 const MAX_ARCHIVE_FILES = 100_000;
+// zlib's default level. Measured on a release variant's 644 MB stream
+// (#4337): level 9 took 18.1 s for 142.0 MiB, level 6 6.4 s for 143.3 MiB.
+// The server data step sits on the release's critical path, and one more
+// MiB of upload costs far less than 12 s.
+const ARCHIVE_GZIP_LEVEL = 6;
 
 export async function buildServerGameDataArchive( bundleRoot, archivePath = `${bundleRoot}.srogz` ) {
 	const files = await listRelativeFiles( bundleRoot );
@@ -21,7 +41,7 @@ export async function buildServerGameDataArchive( bundleRoot, archivePath = `${b
 	await rm( temporaryPath, { force: true } );
 	const output = createWriteStream( temporaryPath, { flags: "wx" } );
 	const gzip = createGzip( {
-		level: constants.Z_BEST_COMPRESSION,
+		level: ARCHIVE_GZIP_LEVEL,
 		mtime: 0
 	} );
 	gzip.pipe( output );
@@ -61,7 +81,16 @@ export async function buildServerGameDataArchive( bundleRoot, archivePath = `${b
 	};
 }
 
-export async function validateServerGameDataArchive( archivePath ) {
+/*
+================
+readServerGameDataArchive
+
+The archive parsed and checked in full (magic, records, manifest, every
+digest): the one reader of the format, which validate and extract share.
+Returns the records by lower-cased path.
+================
+*/
+export async function readServerGameDataArchive( archivePath ) {
 	const compressed = await readFile( archivePath );
 	const raw = gunzipSync( compressed );
 	let offset = 0;
@@ -113,7 +142,38 @@ export async function validateServerGameDataArchive( archivePath ) {
 			fail( `archive digest mismatch for ${descriptor.path}` );
 		}
 	}
-	return { fileCount: count, expandedBytes: raw.length };
+	return { records, fileCount: count, expandedBytes: raw.length };
+}
+
+/*
+================
+validateServerGameDataArchive
+================
+*/
+export async function validateServerGameDataArchive( archivePath ) {
+	const { fileCount, expandedBytes } = await readServerGameDataArchive( archivePath );
+	return { fileCount, expandedBytes };
+}
+
+/*
+================
+extractServerGameDataArchive
+
+Writes the checked archive's files under outRoot, only those whose path
+starts with prefix when one is given (the published-id pin reads the
+served textdata/ of a release, #4337). Returns the files written.
+================
+*/
+export async function extractServerGameDataArchive( archivePath, outRoot, prefix = "" ) {
+	const { records } = await readServerGameDataArchive( archivePath );
+	let written = 0;
+	for ( const { relativePath, contents } of records.values() ) {
+		if ( !relativePath.startsWith( prefix ) ) continue;
+		const target = path.join( outRoot, ...relativePath.split( "/" ) );
+		await publishBytesAtomically( target, contents, { skipIfUnchanged: false, claim: false } );
+		written += 1;
+	}
+	return written;
 }
 
 async function listRelativeFiles( root ) {

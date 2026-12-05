@@ -66,6 +66,12 @@ type rewardRoster struct {
 	// companionKill: the fatal hit came from a pet or COS, which the
 	// original's quest kill event never credits (creditQuestKillInsideDoor).
 	companionKill bool
+	// arenaKiller, when arenaKillerSet, replaces the settlement's actor
+	// as the Battle Arena's killer (battleArenaMonsterKill): a status
+	// tick's death names the fatal tick's attacker, nil when that tick
+	// carries none (monsterabnormal.go). Rewards keep the actor.
+	arenaKiller    *enterworld.Character
+	arenaKillerSet bool
 }
 
 /*
@@ -206,6 +212,19 @@ func withinPartyRewardRange(a, b simulation.Spawn) bool {
 
 /*
 ================
+rewardRecipientPresent
+
+Whether an actor may take a kill's experience: alive, in the kill's world and
+within the party share range of the spot it is measured from (the winner for
+a party, the killer for a solo contributor).
+================
+*/
+func (rt *Runtime) rewardRecipientPresent(division string, a rewardActor, world uint32, spot simulation.Spawn, now int64) bool {
+	return a.world == world && enterworld.CharacterAlive(a.character) && withinPartyRewardRange(spot, rt.rewardActorPose(division, a, now))
+}
+
+/*
+================
 isPartyMonster
 
 The reference server's party-monster test: the rarity byte's high nibble is exactly
@@ -304,7 +323,7 @@ func recipientDivisionFrames(division string, recipients []RecipientFrames) []si
 	for _, recipient := range recipients {
 		batch := simulation.DivisionFrames{DivisionID: division, OnlyCharacterID: recipient.CharacterID}
 		for _, frame := range recipient.Frames {
-			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, Scope: frame.Scope})
+			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, OnceKey: frame.OnceKey, Scope: frame.Scope})
 		}
 		out = append(out, batch)
 	}
@@ -321,6 +340,15 @@ type monsterSettlement struct {
 	otherPublic         []wire.Frame
 	others              []RecipientFrames
 	drops               []grounditem.Item
+	// questShares: the quest-kill shares this settlement's door
+	// deferred (#4883). The lane that held the door runs them
+	// (settleQuestKillShares) before it publishes the kill.
+	questShares []questKillShareJob
+	// achievementKills: this settlement's credited kills for the
+	// achievement tracker (#3502 slice C). The lane that held the
+	// door runs them (trackAchievementKills) beside the quest-kill
+	// shares.
+	achievementKills []achievementKill
 }
 
 /*
@@ -375,8 +403,19 @@ never reaches the board.
 */
 func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterworld.Character, roster rewardRoster, impact simulation.MonsterDamageResult, pose monster.Pose, now int64, countSeals bool) monsterSettlement {
 	var out monsterSettlement
-	if !impact.Fatal || impact.Instance.Ref.TrainingDummy {
+	if !impact.Fatal || impact.Instance.Ref.Scripted() {
 		return out
+	}
+	// Port-only (#3910): a kill inside a Battle Arena match's layer
+	// scores for the arena (battlearena_score.go).
+	arenaKiller := actor
+	if roster.arenaKillerSet {
+		arenaKiller = roster.arenaKiller
+	}
+	out.public = append(out.public, rt.battleArenaMonsterKill(division, arenaKiller, impact,
+		simulation.Spawn{RegionID: pose.RegionID, X: pose.X, Y: pose.Y, Z: pose.Z}, now)...)
+	if actor != nil && countSeals && !roster.companionKill && !impact.Instance.Ref.Structure {
+		rt.refreshWolfHunt(division, actor)
 	}
 	arena := rt.sookPopulation(division, impact.Population)
 	if arena != nil {
@@ -420,6 +459,11 @@ func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterw
 	tokenFrames, tokenOthers := rt.payNasrunTokensInsideDoor(division, actor, roster, impact, died, arena != nil, now)
 	out.actorFrames = append(out.actorFrames, tokenFrames...)
 	out.others = append(out.others, tokenOthers...)
+	// Port-only, not native (nasrun_drops.go): the Devil's Spirit lucky
+	// drops, rolled for the same contributors as the tokens.
+	dropFrames, dropOthers := rt.payNasrunLuckyDropsInsideDoor(division, actor, roster, impact, died, arena != nil, now)
+	out.actorFrames = append(out.actorFrames, dropFrames...)
+	out.others = append(out.others, dropOthers...)
 	groups := monsterRewardGroups(impact.Contributions, roster.actors)
 	var winner uint32
 	var best uint32
@@ -444,6 +488,18 @@ func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterw
 		var factors []float32
 		if g.party == nil {
 			a := roster.actors[g.representative]
+			// Port-only, not native (owner 2026-11-28; native defects are
+			// fixed): the v1.188 server pays a solo damage row with no
+			// presence test (its kill walk checks only that the
+			// attacker is a logged-in player, and the rows are cleared only
+			// when the monster is released), so a player who died and went
+			// back to town still earned the kill. A solo contributor other
+			// than the killer now has to be alive, in the killer's world and
+			// within share range of it, as a party member has to be.
+			if actor != nil && a.character != actor && !rt.rewardRecipientPresent(division, a,
+				domain.CharacterWorldInstance(actor), rt.rewardActorPose(division, rewardActor{character: actor}, now), now) {
+				continue
+			}
 			members = []rewardActor{a}
 			factor := float32(1)
 			if a.party != nil {
@@ -455,7 +511,7 @@ func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterw
 			factors = []float32{factor}
 		} else {
 			for _, gid := range g.party.Members {
-				if a, ok := roster.actors[gid]; ok && a.world == originWorld && enterworld.CharacterAlive(a.character) && withinPartyRewardRange(origin, rt.rewardActorPose(division, a, now)) {
+				if a, ok := roster.actors[gid]; ok && rt.rewardRecipientPresent(division, a, originWorld, origin, now) {
 					members = append(members, a)
 				}
 			}
@@ -566,9 +622,12 @@ func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterw
 		}
 	}
 	if !roster.companionKill && actor != nil && arena == nil {
-		frames, drops := rt.creditQuestKillInsideDoor(division, actor, impact.Instance, pose, now)
+		frames, drops, share := rt.creditQuestKillInsideDoor(division, actor, impact.Instance, pose, now)
 		out.actorFrames = append(out.actorFrames, frames...)
 		out.drops = append(out.drops, drops...)
+		if share != nil {
+			out.questShares = append(out.questShares, *share)
+		}
 	}
 	// Port-only, not native (killstats.go): the kill counts once, in
 	// the fatal actor's band - or the winning representative's when a
@@ -580,9 +639,73 @@ func (rt *Runtime) settleMonsterInsideDoorCounted(division string, actor *enterw
 		}
 	}
 	rt.countKillStatKill(killer, now)
+	// The Forgotten World's in-world triggers see every fatal settlement,
+	// including a companion's killing blow (the roster's winning
+	// representative is then the pet's owner). This is the one hook, so a
+	// kill counts once however it died.
+	if killer != nil {
+		rt.triggerTempleKill(division, killer, impact.Instance, now)
+	}
 	// The winter Snow Slave Hunting Event counts the kill
 	// (winter_missions.go).
 	rt.reportWinterKill(division, killer, impact.Instance, now)
+	// The achievement tracker (achievements.go, #3502 slice C) sees
+	// the same credited kill: a hunted monster only - the GM kill
+	// lane settles with the counting switch off, and a conjured
+	// monster is not hunted, the seal board's rule for the loot
+	// counted above.
+	if countSeals && killer != nil && !impact.Instance.GMSpawned {
+		out.achievementKills = append(out.achievementKills, achievementKill{killer: killer, monsterRefObjID: impact.Instance.Ref.RefObjID, nowMs: now})
+	}
 	rt.Monsters.ArmNestFromReward(division, impact.Instance.Gid, count)
+	// A linked god's death struck its body dead in the same killer's
+	// name (the impact carries the strike): the body settles here as
+	// the killer's own kill, folded into the same publication.
+	if linked := impact.LinkedFatal; linked != nil && linked.Fatal {
+		rt.settleLinkedBody(division, actor, roster, linked, now, countSeals, &out)
+	}
 	return out
+}
+
+/*
+================
+settleLinkedBody
+
+Settles a struck linked body (impact.LinkedFatal) at its own resting
+place as the same killer's kill: its drops, experience and quest
+shares fold into the god's settlement, its death frame joins the
+kill's frames, and its defeat is queued like any kill's so the corpse
+retires on the same clock.
+================
+*/
+func (rt *Runtime) settleLinkedBody(division string, actor *enterworld.Character, roster rewardRoster, linked *simulation.MonsterDamageResult, now int64, countSeals bool, out *monsterSettlement) {
+	pose := monster.Pose{}
+	if mover, exists := rt.Monsters.Mover(division, linked.Instance.Gid); exists {
+		pose = mover.LivePoseAt(now, nil)
+	}
+	body := rt.settleMonsterInsideDoorCounted(division, actor, roster, *linked, pose, now, countSeals)
+	out.absorbLinked(body)
+	frame := monsterLifeDeadFrame(linked.Instance.Gid)
+	out.actorFrames = append(out.actorFrames, frame)
+	out.public = append(out.public, frame)
+	rt.queueMonsterDefeat(division, linked.Instance.Gid, now+monsterDeathPresentationRetention.Milliseconds())
+}
+
+/*
+================
+absorbLinked
+
+Folds a linked body's settlement into its god's: every lane of
+frames, the drops and the deferred quest shares join the same
+publication.
+================
+*/
+func (out *monsterSettlement) absorbLinked(body monsterSettlement) {
+	out.actorFrames = append(out.actorFrames, body.actorFrames...)
+	out.public = append(out.public, body.public...)
+	out.otherPublic = append(out.otherPublic, body.otherPublic...)
+	out.others = append(out.others, body.others...)
+	out.drops = append(out.drops, body.drops...)
+	out.questShares = append(out.questShares, body.questShares...)
+	out.achievementKills = append(out.achievementKills, body.achievementKills...)
 }

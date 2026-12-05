@@ -385,6 +385,7 @@ TestItemOwnedCompanionBagTransferCommitsBothCanonicalContainers
 */
 func TestItemOwnedCompanionBagTransferCommitsBothCanonicalContainers(t *testing.T) {
 	c, refs := persistentSummonFixture()
+	refs.staticItemSource["ITEM_CH_SWORD_01_A_RARE"].NativeFields = enterworld.NewNativeFields(map[string]float64{"canTrade": 1})
 	rt, _ := newTestRuntime(c, refs)
 	useSummonerFixture(t, rt, c, 24, refs.staticItemSource["SUMMON_PICKUP"])
 	gid := c.Companions()[0].GID
@@ -662,16 +663,16 @@ func TestPetSummonInBattleAnswersBattleBeforeBusy(t *testing.T) {
 
 /*
 ================
-TestTransportSummonInBattleAnswersBattleBeforeBusy
+TestTransportSummonCastingInBattleAnswersBusyBeforeBattle
 
-The transport summoner carries the same refusal order as the
-persistent lane: the battle state is tested before the casting and
-motion-change locks, so a player casting in a fight hears the battle
-notice for a horse scroll too; the open cast answers busy once the
-fight is over.
+The reference server's riding and transport summoner tests the
+motion-change lock before the battle state, its last check
+(vehicleSummonAdmission): a player casting in a fight hears busy, not
+the battle notice, for a horse scroll; the open cast answers busy once
+the fight is over as well.
 ================
 */
-func TestTransportSummonInBattleAnswersBattleBeforeBusy(t *testing.T) {
+func TestTransportSummonCastingInBattleAnswersBusyBeforeBattle(t *testing.T) {
 	rt, _, c, target := newCombatTestRuntime(t, 100000)
 	items := cosTestItemSource{staticItemSource: rt.deps.ItemReferences().(staticItemSource),
 		characters: map[string]*enterworld.CharacterRef{}}
@@ -694,7 +695,7 @@ func TestTransportSummonInBattleAnswersBattleBeforeBusy(t *testing.T) {
 		t.Fatal("fixture did not open a casting instance in battle", started)
 	}
 	use := wire.NewWriter(3).U8(horseSlot).U16(horse.TypeFlags()).Payload()
-	assertItemUseRefusedUnchanged(t, rt, c, use, cosSummonInBattle)
+	assertItemUseRefusedUnchanged(t, rt, c, use, cosSummonBusy)
 	c.BattleUntilMs = 0
 	assertItemUseRefusedUnchanged(t, rt, c, use, cosSummonBusy)
 }

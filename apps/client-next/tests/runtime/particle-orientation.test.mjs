@@ -11,12 +11,12 @@ that resulting element orientation. Identity-only fixtures miss both errors.
 import "../helpers/native-source-loader.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readPublishedAssetBytesSync } from "../../../../scripts/lib/publishedAsset.mjs";
 import { publicRoot } from "../../../../scripts/build/world/paths.mjs";
+import { createCatalogEffects } from "../helpers/effect-programs.mjs";
+import { readEffectCatalogSync } from "../../../../scripts/lib/effectCatalog.mjs";
 const { advanceParticleGraph } = await import( "../../src/engine/foundation/animation/particle-graph.ts" );
 const { createParticleGraph } = await import( "../../src/engine/foundation/animation/particle-graph-slots.ts" );
 const { particleElements } = await import( "../helpers/particle-slots.mjs" );
-const { createEffectPrograms } = await import( "../../src/engine/runtime/assets/worker/effects/program/program.ts" );
 const { identity } = await import( "../../src/engine/foundation/rendering/world-math.ts" );
 
 /*
@@ -98,13 +98,12 @@ test("scheduled rotation does not run before its authored frame", () => {
 });
 
 test("every published rare effect preserves ordered BAN and rotation commands", () => {
-	const bytes = readPublishedAssetBytesSync( "assets/effects/programs.json", publicRoot );
-	const catalog = JSON.parse( new TextDecoder().decode( bytes ) );
-	let effects = 0, rotations = 0, positions = 0;
-	const compiler = createEffectPrograms();
-	for ( const [path, source] of Object.entries( catalog.effects ) ) {
+	const published = readEffectCatalogSync( publicRoot );
+	let effects = 0, rotations = 0, positions = 0, authoredRotations = 0, authoredPositions = 0;
+	const compiler = createCatalogEffects();
+	for ( const [path, source] of Object.entries( published.effects ) ) {
 		if ( !path.startsWith( "system/system_rare" ) ) continue;
-		const { model } = compiler.decode( bytes, path );
+		const { model } = compiler.decode( published, path );
 		const nodes = [];
 		const visit = node => {
 			nodes.push( node );
@@ -124,14 +123,20 @@ test("every published rare effect preserves ordered BAN and rotation commands", 
 				expected.map( op => [ op.name, op.flags ] ),
 				path
 			);
+			authoredRotations += expected.filter( op => op.name === "SetBANRot" ).length;
+			authoredPositions += expected.filter( op => op.name === "SetBANPos" ).length;
 			rotations += actual.filter( op => op.name === "SetBANRot" ).length;
 			positions += actual.filter( op => op.name === "SetBANPos" ).length;
 		}
 		effects++;
 	}
 	assert.ok( effects > 0 );
-	assert.equal( rotations, 49 );
-	assert.equal( positions, 49 );
+	// Every authored BAN command reaches the graph, whatever the tree holds:
+	// a pinned count (49 on the base tree) broke as soon as a release
+	// published more rare effects.
+	assert.ok( authoredRotations > 0 && authoredPositions > 0 );
+	assert.equal( rotations, authoredRotations );
+	assert.equal( positions, authoredPositions );
 });
 
 test("BAN accumulation and constant rotation preserve their different native operand orders", () => {

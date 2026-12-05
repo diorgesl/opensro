@@ -13,8 +13,10 @@ switch is off.
 package action
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,11 +30,13 @@ import (
 )
 
 const (
-	spiritTestCodename   = "ITEM_MALL_AVATAR_M_NASRUN"
-	spiritTestConfusion  = 31143
-	spiritTestIgnore     = 31151
-	spiritTestPlus       = 3
-	spiritTestLifeSecond = 3600
+	spiritTestCodename    = "ITEM_MALL_AVATAR_M_NASRUN"
+	spiritTestConfusion   = 31143
+	spiritTestDestroy     = 31144
+	spiritTestIgnore      = 31151
+	spiritTestIgnoreRank2 = 31152
+	spiritTestPlus        = 3
+	spiritTestLifeSecond  = 3600
 )
 
 /*
@@ -76,8 +80,9 @@ func TestWornSpiritLendsItsSkillsUntilItLapses(t *testing.T) {
 	if domain.SkillLearned(c, spiritTestConfusion) {
 		t.Fatal("the Spirit's skill is learned before it is worn")
 	}
-	if result := rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot}); result.Frames[0].Payload[0] != 1 {
-		t.Fatalf("wear: %+v", result)
+	wear := rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot})
+	if wear.Frames[0].Payload[0] != 1 {
+		t.Fatalf("wear: %+v", wear)
 	}
 	s := c.AvatarInventory.Spirit
 	if s == nil || s.Plus != spiritTestPlus || s.HPPercent != 18 || s.Block != 1 || len(s.Skills) != 2 {
@@ -85,6 +90,14 @@ func TestWornSpiritLendsItsSkillsUntilItLapses(t *testing.T) {
 	}
 	if !domain.SkillLearned(c, spiritTestConfusion) || !domain.SkillLearned(c, spiritTestIgnore) {
 		t.Fatal("a worn +3 Spirit does not lend Confusion and Ignore 1")
+	}
+	// The entry bootstrap derives the same list from the stored rows (#4384).
+	if got := rt.SpiritSkillsAt(testDivision, c); !slices.Equal(got, s.Skills) {
+		t.Fatalf("entry spirit skills = %v, want %v", got, s.Skills)
+	}
+	// The owner's skill strip learns the lent skills with the move (#4384).
+	if got := spiritSkillsSent(t, wear.Frames); !slices.Equal(got, s.Skills) {
+		t.Fatalf("spirit skills sent = %v, want %v", got, s.Skills)
 	}
 	// Not yet: a tick before the expiry keeps it.
 	rt.advanceSpirits(clock.Now().UnixMilli())
@@ -110,8 +123,12 @@ TestSpiritTakenOffLendsNothing
 func TestSpiritTakenOffLendsNothing(t *testing.T) {
 	c, rt, _ := abilityCharacter(t, true)
 	rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot})
-	if result := rt.HandleItemMove(testDivision, c, []byte{0x23, nasrun.SpiritSlot, 20}); result.Frames[0].Payload[0] != 1 {
-		t.Fatalf("take off: %+v", result)
+	off := rt.HandleItemMove(testDivision, c, []byte{0x23, nasrun.SpiritSlot, 20})
+	if off.Frames[0].Payload[0] != 1 {
+		t.Fatalf("take off: %+v", off)
+	}
+	if got := spiritSkillsSent(t, off.Frames); got == nil || len(got) != 0 {
+		t.Fatalf("spirit skills sent on take off = %v, want an empty list", got)
 	}
 	if c.AvatarInventory.Spirit != nil || domain.SkillLearned(c, spiritTestIgnore) {
 		t.Fatalf("a removed Spirit still lends: %+v", c.AvatarInventory.Spirit)
@@ -156,20 +173,20 @@ an instant buff of dura, msid 1 and reqi 14 1.
 */
 func spiritSkillTable(t *testing.T) *enterworld.TextdataSkills {
 	t.Helper()
-	row := func(id uint32, code, activity string, tail ...uint32) string {
+	row := func(id, group uint32, level, code, activity string, tail ...uint32) string {
 		fields := make([]string, 118)
 		for i := range fields {
 			fields[i] = "0"
 		}
-		// Each row its own group, as the client's (881 Confusion, 883
-		// Ignore): a shared group would share the cooldown.
-		fields[0], fields[1], fields[2], fields[3], fields[4], fields[5] = "1", strconv.FormatUint(uint64(id), 10), strconv.FormatUint(uint64(id), 10), code, "x", code
-		fields[7], fields[8], fields[14], fields[34], fields[47] = "1", activity, "1800000", "1", "3"
+		fields[0], fields[1], fields[2], fields[3], fields[4], fields[5] = "1", strconv.FormatUint(uint64(id), 10), strconv.FormatUint(uint64(group), 10), code, "x", code
+		fields[7], fields[8], fields[14], fields[34], fields[47] = level, activity, "1800000", "1", "3"
 		for _, col := range []int{50, 51, 57, 58, 59} {
 			fields[col] = "255"
 		}
 		if activity == "2" {
 			fields[11], fields[12], fields[13], fields[18] = "166", "1", "800", "1795162206"
+		} else {
+			fields[14], fields[18], fields[60] = "1200000", "-872415232", "1"
 		}
 		fields[61], fields[62], fields[63], fields[64], fields[65], fields[68] = "x.ddj", "SN_X", "xxx", "SN_X_TT_DESC", "xxx", "3"
 		for i, word := range tail {
@@ -180,8 +197,10 @@ func spiritSkillTable(t *testing.T) *enterworld.TextdataSkills {
 	const dura, dru, hst3, reqi, msid = 0x64757261, 0x647275, 0x68737433, 0x72657169, 0x6d736964
 	dir := t.TempDir()
 	rows := []string{
-		row(spiritTestConfusion, "SKILL_MALL_NASRUN_THEDEVILCONFUSION_01", "2", dura, 600000, dru, 20, 20, hst3, 10, reqi, 14, 1),
-		row(spiritTestIgnore, "SKILL_MALL_NASRUN_MOBDEFENCEIGNORE_01", "1", dura, 300000, msid, 1, reqi, 14, 1),
+		row(spiritTestConfusion, 881, "1", "SKILL_MALL_NASRUN_THEDEVILCONFUSION_01", "2", dura, 600000, dru, 20, 20, hst3, 10, reqi, 14, 1),
+		row(spiritTestDestroy, 882, "1", "SKILL_MALL_NASRUN_DESTROYTHEDEVIL_01", "2", dura, 600000, dru, 30, 30, hst3, 20, reqi, 14, 1),
+		row(spiritTestIgnore, 883, "1", "SKILL_MALL_NASRUN_MOBDEFENCEIGNORE_01", "1", dura, 300000, msid, 1, reqi, 14, 1),
+		row(spiritTestIgnoreRank2, 883, "2", "SKILL_MALL_NASRUN_MOBDEFENCEIGNORE_02", "1", dura, 300000, msid, 2, reqi, 14, 1),
 	}
 	if err := os.WriteFile(filepath.Join(dir, "skilldata.txt"), []byte("shard_a.txt\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -197,9 +216,9 @@ func spiritSkillTable(t *testing.T) *enterworld.TextdataSkills {
 TestWornSpiritsSkillsCastAndApply
 
 End to end: without the Spirit, Devil's Confusion is not the character's;
-with the +3 Spirit worn it casts and speeds the character up, and the
-Ignore skill raises the ignore-defence chance (0xBC) by its msid. Taking
-the Spirit off ends both.
+with the +3 Spirit worn it casts and speeds the character up, its dru
+raises both damage-rate pairs, and the Ignore skill raises the
+ignore-defence chance (0xBC) by its msid. Taking the Spirit off ends both.
 ================
 */
 func TestWornSpiritsSkillsCastAndApply(t *testing.T) {
@@ -212,10 +231,33 @@ func TestWornSpiritsSkillsCastAndApply(t *testing.T) {
 	}
 	rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot})
 	_, run := worldSpeeds(rt, c)
+	// The caster's damage rates (0x80..0x83: the physical pair, then the
+	// magical pair) before the buff, for the dru assertions below.
+	rates := func() [4]float32 {
+		stats, _, err := rt.playerCombatStats(testDivision, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out [4]float32
+		for i, param := range []uint16{0x80, 0x81, 0x82, 0x83} {
+			v, _ := stats.Param(param)
+			out[i] = v
+		}
+		return out
+	}
+	baseRates := rates()
 	if result := castSelf(rt, c, spiritTestConfusion); !openedCast(result) {
 		t.Fatalf("Devil's Confusion refused: %q %+v", result.DiagnosticRefusal, result.Frames)
 	}
 	landCast(rt, clock, skills, spiritTestConfusion)
+	// The buff's dru {20, 20} raises both damage-rate pairs by 20 while
+	// it holds (#4407: the v1.188 buff installer; word 0 on the physical
+	// pair 0x80/0x81, word 1 on the magical pair 0x82/0x83).
+	for i, got := range rates() {
+		if want := baseRates[i] + 20; got != want {
+			t.Fatalf("damage rate 0x%02x = %v under Devil's Confusion, want %v (base %v + dru 20)", 0x80+i, got, want, baseRates[i])
+		}
+	}
 	if _, faster := worldSpeeds(rt, c); faster <= run {
 		t.Fatalf("run speed %v after Devil's Confusion, was %v: hst3 never landed", faster, run)
 	}
@@ -237,6 +279,75 @@ func TestWornSpiritsSkillsCastAndApply(t *testing.T) {
 	}
 	if _, after := worldSpeeds(rt, c); after != run {
 		t.Fatalf("run speed %v after the Spirit came off, want %v", after, run)
+	}
+	if got := rates(); got != baseRates {
+		t.Fatalf("damage rates %v after the Spirit came off, want the base %v: the dru outlived its buff", got, baseRates)
+	}
+}
+
+/*
+================
+TestPlusSixSpiritIgnoreSkillCastsInstantlyWithSignedOverlap
+
+A +6 Spirit lends Destroy the Devil and Monster Defence Ignore 2 (staged
+with signed column 18 "-872415232" = 0xCC000000). Ignore 2 casts
+immediately without clearing an active combat intent, sets 0xBC to 2,
+arms the 0xCC shared cooldown, and ends when the Spirit comes off.
+================
+*/
+func TestPlusSixSpiritIgnoreSkillCastsInstantlyWithSignedOverlap(t *testing.T) {
+	c, rt, _ := abilityCharacter(t, true)
+	c.MissionInventory[0].Plus = 6
+	skills := spiritSkillTable(t)
+	rt.deps.(*enterworld.Deps).Skills = skills
+	c.CurrentMP = testInt64(10000)
+
+	wear := rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot})
+	if len(wear.Frames) == 0 || wear.Frames[0].Payload[0] != 1 {
+		t.Fatalf("wear +6 Spirit: %+v", wear)
+	}
+	wantSkills := []uint32{spiritTestDestroy, spiritTestIgnoreRank2}
+	if s := c.AvatarInventory.Spirit; s == nil || s.Plus != 6 || !slices.Equal(s.Skills, wantSkills) {
+		t.Fatalf("worn +6 Spirit effect = %+v, want skills %v", s, wantSkills)
+	}
+
+	rt.setCombatIntent(basicAttackIntent{DivisionID: testDivision, CharacterName: c.Name, TargetGid: 99999})
+	result := castSelf(rt, c, spiritTestIgnoreRank2)
+	if !openedCast(result) {
+		t.Fatalf("Ignore 2 refused: %q %+v", result.DiagnosticRefusal, result.Frames)
+	}
+	if !hasSkillEffect(rt, c.Name, spiritTestIgnoreRank2) {
+		t.Fatal("Ignore 2 did not attach immediately")
+	}
+	if intent, exists := rt.combatIntentFor(testDivision, c.Name); !exists || intent.TargetGid != 99999 {
+		t.Fatalf("instant Ignore 2 cleared active combat intent: %+v (%v)", intent, exists)
+	}
+	stats, _, err := rt.playerCombatStats(testDivision, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := stats.Param(0xbc); v != 2 {
+		t.Fatalf("ignore-defence chance %v after Ignore 2, want 2", v)
+	}
+	if c.SharedSkillCooldowns[0xCC] == 0 {
+		t.Fatalf("Ignore 2 did not arm the 0xCC shared cooldown: %v", c.SharedSkillCooldowns)
+	}
+
+	again := castSelf(rt, c, spiritTestIgnoreRank2)
+	if len(again.Frames) != 1 || !bytes.Equal(again.Frames[0].Payload, []byte{2, 0x05}) {
+		t.Fatalf("second Ignore 2 press = %+v, want cooldown refusal 0x3005", again.Frames)
+	}
+
+	rt.HandleItemMove(testDivision, c, []byte{0x23, nasrun.SpiritSlot, 20})
+	if hasSkillEffect(rt, c.Name, spiritTestIgnoreRank2) {
+		t.Fatal("Ignore 2 outlived its Spirit")
+	}
+	stats, _, err = rt.playerCombatStats(testDivision, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := stats.Param(0xbc); v != 0 {
+		t.Fatalf("ignore-defence chance %v after Spirit came off, want 0", v)
 	}
 }
 
@@ -268,4 +379,64 @@ func openedCast(result OpResult) bool {
 		}
 	}
 	return false
+}
+
+/*
+================
+spiritSkillsSent
+
+The skill ids of the one Spirit skill frame among frames: nil when none
+was sent, an empty list for an empty frame.
+================
+*/
+func spiritSkillsSent(t *testing.T, frames []wire.Frame) []uint32 {
+	t.Helper()
+	var out []uint32
+	found := false
+	for _, frame := range frames {
+		if frame.Opcode != wire.OpSpiritSkills {
+			continue
+		}
+		if found {
+			t.Fatal("two Spirit skill frames")
+		}
+		found = true
+		out = []uint32{}
+		r := wire.NewReader(frame.Payload)
+		count, err := r.U8()
+		for i := 0; err == nil && i < int(count); i++ {
+			var id uint32
+			if id, err = r.U32(); err == nil {
+				out = append(out, id)
+			}
+		}
+		if err != nil || r.Done() != nil {
+			t.Fatalf("malformed Spirit skill frame % x", frame.Payload)
+		}
+	}
+	return out
+}
+
+/*
+================
+TestWornSpiritCarriesItsStoneOption
+
+A Spirit carrying the stone's option (MATTR_NASRUN_UMDU) gives its
+wearer the extra damage on uniques once worn; the combat projection reads
+it from the worn Spirit's effect.
+================
+*/
+func TestWornSpiritCarriesItsStoneOption(t *testing.T) {
+	c, rt, _ := abilityCharacter(t, true)
+	c.MissionInventory[0].MagicOptions = []uint64{enterworld.EncodeMagicOption(enterworld.NasrunUniqueDamageParamID, enterworld.NasrunUniqueDamageMax)}
+	if wear := rt.HandleItemMove(testDivision, c, []byte{0x24, 20, nasrun.SpiritSlot}); wear.Frames[0].Payload[0] != 1 {
+		t.Fatalf("wear: %+v", wear)
+	}
+	if s := c.AvatarInventory.Spirit; s == nil || s.UniqueDamagePercent != enterworld.NasrunUniqueDamageMax {
+		t.Fatalf("worn Spirit effect = %+v", s)
+	}
+	stats, _, err := rt.playerCombatStats(testDivision, c)
+	if err != nil || stats.UniqueDamagePercent != enterworld.NasrunUniqueDamageMax {
+		t.Fatalf("combat stats unique damage = %d, %v", stats.UniqueDamagePercent, err)
+	}
 }

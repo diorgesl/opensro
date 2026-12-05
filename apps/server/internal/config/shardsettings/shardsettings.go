@@ -10,8 +10,10 @@ variables from it, and sro-catalogue resolves the settings it publishes
 from it, so the site describes the shard a default deploy runs. The
 GameWorld itself never reads this table: its own unset value stays native.
 
-The job file repeats each default in its variable block (for a manual
-"nomad job run"); a test pins the two equal.
+The table-filled values reach the job as one map, JobEnvVariable (env
+name to value), which the job merges into the GameWorld's environment
+(opensro-ops #683): a new row needs no edit to the private job file,
+which this repository cannot see. Built settings stay job variables.
 
 Port-only beta rules (SRO_BETA_*) default native here (#606): off, rate 1,
 no bands. A deployment names its own beta values in its environment; ours
@@ -21,7 +23,10 @@ are config/shard-settings.json, which the release passes to sro-nomad.
 */
 package shardsettings
 
-import "strings"
+// The GameWorld job's variable that carries every table-filled setting
+// as environment name to value (opensro-ops #683, gameworld.nomad.hcl
+// merges it into the task's env).
+const JobEnvVariable = "shard_env"
 
 /*
 ================
@@ -60,6 +65,9 @@ const (
 	ValueBetaSilk
 	// ValueBetaGrowthBands is progression.ParseGrowthBands's band list.
 	ValueBetaGrowthBands
+	// ValueHwanKnob is quest.HwanKnobsFromEnv's parser for the setting's own
+	// variable (the Blue Berserk quest knobs).
+	ValueHwanKnob
 )
 
 /*
@@ -83,13 +91,18 @@ type Setting struct {
 var Settings = []Setting{
 	// Port-only, not native: Event So-ok's solo survival arena. Build and
 	// server read the same switch: the Alexandria variant build imports
-	// the arena's Colosseum region (scripts/colosseum_import.py, #3931).
+	// the arena's Colosseum region (scripts/content/colosseum_import.py, #3931).
 	{Env: "SRO_SOOK_SURVIVAL_ARENA", NomadVar: "sook_survival_arena", Default: "off"},
 	// The arena's tunables, bounded by the game/tunables registry: the
 	// seconds between checkpoint chests (30..300) and a chest's capacity
 	// (1..200).
 	{Env: "SRO_SOOK_CHECKPOINT_SECONDS", NomadVar: "sook_checkpoint_seconds", Default: "300"},
 	{Env: "SRO_SOOK_CHEST_CAPACITY", NomadVar: "sook_chest_capacity", Default: "200"},
+	// Port-only, not native: the v1.696 SRO Macro settings lane (0x7554,
+	// 0xB554, 0x3555; internal/game/macro, #3907). Off sends nothing.
+	// Owner, 2026-11-21: on in the next release. Off is native in code;
+	// on is this shard's deployed value.
+	{Env: "SRO_AUTO_MACRO", NomadVar: "auto_macro", Default: "on"},
 	// The catalogue publishes the expansion's derived pet-gear drops
 	// while it runs (items.json's petGear rows, droptables.json's
 	// petGear rule), so it is a catalogue setting (#2542).
@@ -106,12 +119,24 @@ var Settings = []Setting{
 	// before the native totals went live keep the beta's 5,000 budget; new
 	// characters train under the native totals. "off" is native for all.
 	{Env: "SRO_BETA_MASTERY_EARLY", NomadVar: "beta_mastery_early", Default: "off", Validation: ValueSwitch},
-	// Port-only, not native: the 110 cap. Owner, 2026-10-27: the default is
-	// the native 90 (the non-native rule: the off value is native); the
-	// cap-110 expansion names 110 when it ships (#1751).
+	// Port-only, not native: the raised caps. Owner, 2026-10-27: the default
+	// is the native 90 (the non-native rule: the off value is native); the
+	// cap-110 expansion names 110 when it ships (#1751), and the degree-10
+	// stop names 100 (owner, 2026-11-30).
 	{Env: "SRO_LEVEL_CAP", NomadVar: "level_cap", Default: "90", Catalogue: true},
 	// Port-only, not native: database-authored Alexandria field population.
 	{Env: "SRO_CAP110_MONSTERS", NomadVar: "cap110_monsters", Default: "off", Catalogue: true},
+	// Port-only, not native (owner 2026-11-25, #4393: "default off, and
+	// off on server"): monsters of level 95-110 roll a Seal of Star of
+	// their level's degree at the native level-94 rare rate
+	// (loot/highlevelseals.go). Natively no rare row exists above 94.
+	{Env: "SRO_HIGH_LEVEL_SEALS", NomadVar: "high_level_seals", Default: "off", Catalogue: true},
+	// Port-only, not native (owner, 2026-12-04, #5681): while on, ordinary
+	// monsters above SRO_LEVEL_CAP stand one level below it, their stats
+	// taken down the typical level curve plus a small bonus
+	// (monster/levelclamp.go). "off" is native; the catalogue publishes
+	// the clamped levels, HP and drops.
+	{Env: "SRO_MOB_LEVEL_CLAMP", NomadVar: "mob_level_clamp", Default: "off", Catalogue: true},
 	// Port-only, not native: the level-100 slice of that population,
 	// admitted for hunting separately (#1741); switches on with the
 	// cap-110 catalogue (#1607).
@@ -133,7 +158,24 @@ var Settings = []Setting{
 	// Build time only: honor_items.py and honor_shops.py read it when the
 	// server data is built. Degrees 10-11 need SRO_CAP110_ITEMS too.
 	{Env: "SRO_HONOR_GOODS", NomadVar: "honor_goods", Default: "off"},
+	// Port-only, not native (#2846; owner 2026-11-25, on): the Alexandria
+	// variant's shops stock the port's own degree 10-11 goods - the full
+	// degree 10-11 alchemy band and its gear passes - instead of only what
+	// one official source had active. Build time only:
+	// build_alexandria_variant.py reads it when the server data is built.
+	{Env: "SRO_ALEXANDRIA_PORT_STOCK", NomadVar: "alexandria_port_stock", Default: "off"},
 	{Env: "SRO_CAP110_SKILLS", NomadVar: "cap110_skills", Default: "off"},
+	// Port-only, not native: the Blue Berserk quest chains (the 95/100
+	// Army and Military Tests and the Alexandria 105/110 steps) with what
+	// exists only for them. Consumed at build time (cap110_quest_*.py read
+	// it with SRO_LEVEL_CAP=110); the built quest tables are the switch the
+	// GameWorld sees. Server only: the catalogue reads the built data.
+	{Env: "SRO_CAP110_QUESTS", NomadVar: "cap110_quests", Default: "off"},
+	// Port-only, not native: operator knobs of those quests (quest/hwanknobs.go).
+	// Unset is the original behaviour; a malformed value refuses the boot.
+	{Env: "SRO_HWAN_NIYA_CAPTURE_RATES", NomadVar: "hwan_niya_capture_rates", Default: "", Validation: ValueHwanKnob},
+	{Env: "SRO_HWAN_SUN_RELIC", NomadVar: "hwan_sun_relic", Default: "", Validation: ValueHwanKnob},
+	{Env: "SRO_HWAN_3_FAST_DROP", NomadVar: "hwan_3_fast_drop", Default: "off", Validation: ValueHwanKnob},
 	// Port-only, not native: the later client's mall avatars (outfits, hats,
 	// attachments). Cosmetic, so the owner approved it on by default
 	// (2026-11-04). Build time only, like the two above: mall_avatar_import.py
@@ -155,25 +197,54 @@ var Settings = []Setting{
 	// (#1800). Needs SRO_CAP110_MONSTERS (its drops ride the shared
 	// cap-110 loot catalogue).
 	{Env: "SRO_CAP110_QINSHI", NomadVar: "cap110_qinshi", Default: "off", Catalogue: true},
-	// Port-only, not native: the temple band population and its 22
-	// instanced worlds (#1800 step 3). Needs SRO_CAP110_MONSTERS (the
+	// Port-only, not native: Forgotten World (the GOD temple worlds:
+	// Togui Village, Flame Mountain, the Shipwreck), its population and its
+	// 22 instanced worlds (#1800 step 3). It loads the worlds; entering
+	// them is SRO_FORGOTTEN_WORLD_ENTRY. Needs SRO_CAP110_MONSTERS (the
 	// importer writes cap110-temple.txt only on that pairing, and the
 	// consumer refuses the same pairing at load). "off" is native.
 	{Env: "SRO_CAP110_TEMPLE", NomadVar: "cap110_temple", Default: "off", Catalogue: true},
+	// Port-only, not native: the v1.188 way into Forgotten World (pillars,
+	// Dimension Holes, the owner's gate, the re-entry keeper). Requires
+	// SRO_CAP110_TEMPLE; the loader refuses it alone. "off" is native.
+	{Env: "SRO_FORGOTTEN_WORLD_ENTRY", NomadVar: "forgotten_world_entry", Default: "off", Catalogue: true},
+	// Port-only, not native (owner 2026-12-04): the 91-100 Shipwreck and
+	// its Holes admit level 90, so the level-90 cap can use the band's
+	// pillars (world/temple/shipwreck90.go). "off" keeps the native 91.
+	{Env: "SRO_SHIPWRECK_FROM_90", NomadVar: "shipwreck_from_90", Default: "off", Catalogue: true},
+	// Port-only, not native (owner 2026-12-04, #5690): the Forgotten
+	// World re-entry cooldown in whole minutes (1 to 300): the Dimension
+	// Hole's COOLTIME, written into the item rows when the server data
+	// is built (scripts/content/temple_entry_import.py), and the
+	// GROUP_INS_GOD keeper (temple.EntryCooldownMs) share the one
+	// length. Empty, or not a whole number in range, is the native 300.
+	{Env: "SRO_FORGOTTEN_WORLD_COOLDOWN_MINUTES", NomadVar: "forgotten_world_cooldown_minutes", Default: ""},
 	// Port-only, not native: the Sky Temple fields A-D population from the
 	// v1.696 client (monster/skytemple.go). The fields ride the Alexandria
 	// variant build; the switch admits their kinds here. "off" is native.
 	{Env: "SRO_SKYTEMPLE", NomadVar: "skytemple", Default: "off", Catalogue: true},
 	// Port-only switch, native content: the Roc chain from the later
 	// clients (#3399). The Alexandria variant build stages its kinds,
-	// gates and quests (scripts/roc_import.py); the switch admits the
+	// gates and quests (scripts/content/roc_import.py); the switch admits the
 	// quest kinds' nests here (monster/roc.go). "off" is native.
 	{Env: "SRO_ROC", NomadVar: "roc", Default: "off", Catalogue: true},
+	// Port-only switch, native content: the Ch'in Tomb's four treasure
+	// boxes on its second floor, their open event and the key drop from
+	// tomb monsters (game/tombbox, #4810). The later client deleted the
+	// boxes, so "off" (no box, no key) is the default. Not a catalogue
+	// setting: the catalogue publishes no NPC talk or event drop.
+	{Env: "SRO_TOMB_TREASURE_BOXES", NomadVar: "tomb_treasure_boxes", Default: "off"},
 	// Port-only, not native: the Arabia continent population and its
 	// dungeon world from the v1.696 client (monster/arabia.go). The
 	// continent rides the Alexandria variant build; the switch admits
 	// their kinds here. "off" is native.
 	{Env: "SRO_ARABIA", NomadVar: "arabia", Default: "off", Catalogue: true},
+	// Port-only, not native: the Baghdad dungeon and its boss lair
+	// (worlds 112/113), split out of SRO_ARABIA so a shard opens the
+	// dungeon apart from the continent (#4134). The import still rides
+	// the Arabia build; this switch registers the dungeon worlds and
+	// admits their nests and gates. "off" is native.
+	{Env: "SRO_BAGHDAD_DUNGEON", NomadVar: "baghdad_dungeon", Default: "off", Catalogue: true},
 	// Port-only, not native: the Jupiter field population and its world
 	// (#3267). Build and server read the same switch; off leaves every
 	// imported row out of the build and the population unread.
@@ -192,31 +263,46 @@ var Settings = []Setting{
 	// (#3270). Build and server read the same switch; off leaves
 	// every imported row out of the build and the population unread.
 	{Env: "SRO_HUNTING2", NomadVar: "hunting2", Default: "off", Catalogue: true},
-	// Port-only, not native: the Styria Clash arena map (#3272): its four
-	// regions' terrain and navmesh from the v1.696 client. Build only for
-	// now: no server code reads it until the Battle Arena engine (#3648)
-	// lands behind the same switch. Not a catalogue setting: the map
-	// adds no monsters or worlds. "off" is native.
+	// Port-only, not native: the Styria Clash arena (#3272): its four
+	// regions' terrain and navmesh from the v1.696 client at build, and
+	// the Battle Arena engine (#3648) on the server - the arena manager,
+	// registration, teams and the match instance in world 107. Build and
+	// server read the same switch. Not a catalogue setting: the map
+	// adds no monsters. "off" is native.
 	{Env: "SRO_STYRIA_CLASH", NomadVar: "styria_clash", Default: "off"},
+	// Port-only, not native: the Battle Arena (#3910): the Score, Flag
+	// and Occupy regions' terrain and navmesh from the v1.696 client at
+	// build time, and the server's registration, matches, rewards and
+	// coin store behind the same switch. Not a catalogue setting: the
+	// arena worlds register only while it is on. "off" is native.
+	{Env: "SRO_BATTLE_ARENA", NomadVar: "battle_arena", Default: "off"},
 	// Port-only, not native: AI caravan and thief agents on the Jangan -
-	// Donwhang - Hotan highway (#3650, epic #3704). Slice 1 sends no
-	// frames to a client and pays no reward. Its brain settings
+	// Donwhang - Hotan highway (#3650, epic #3704): server-owned
+	// Traders, Hunters and Thieves players meet, rob and hire, with the
+	// hire window and party lead frames (0x3FCF/0x7FCF, 0x3FD0, 0x3FD1)
+	// and escort rewards (docs/features/AI_CARAVANS.md). Its brain settings
 	// (SRO_AGENT_*) are deliberately not job variables: the LLM brain is
 	// off by owner decision and refuses any URL that is not loopback
 	// (caravanai.LoopbackURL). Not a catalogue setting: the catalogue
 	// publishes no agent state. "off" is native.
 	{Env: "SRO_AI_CARAVANS", NomadVar: "ai_caravans", Default: "off"},
+	// Port-only, not native: the gold one AI agent's hire (and each
+	// hour's extension) costs under SRO_AI_CARAVANS; a whole
+	// 1..100000000 (caravanai.ParseHireFee). Owner, 2026-11-26: a shard
+	// setting, 1500000 by default. It bites only while the agents run.
+	{Env: "SRO_CARAVAN_HIRE_FEE", NomadVar: "caravan_hire_fee", Default: "1500000"},
 	// Port-only, not native: the Constantinople fortress area from the
 	// v1.696 client (enterworld/fortressdata.go, #3275). Build and
 	// server read the same switch; off leaves every imported row out of
 	// the build and the fortress unregistered. Not a catalogue setting:
 	// the catalogue publishes no fortress state.
 	{Env: "SRO_FORT_CONSTANTINOPLE", NomadVar: "fort_constantinople", Default: "off"},
-	// Port-only, not native: the Bandit and Hotan fortresses from the
-	// v1.188 client (enterworld/fortressdata.go, #3886), one switch each.
-	// Build and server read the same switch; off leaves every imported
-	// row out of the build. Not catalogue settings, as Constantinople.
-	{Env: "SRO_FORT_BIJEOKDAN", NomadVar: "fort_bijeokdan", Default: "off"},
+	// Port-only, not native: the Hotan fortress from the v1.188 client
+	// (enterworld/fortressdata.go, #3886). Build and server read the
+	// same switch; off leaves every imported row out of the build. Not
+	// a catalogue setting, as Constantinople. The Bandit fortress has
+	// no row here: it is later-native content the game ships (#3586),
+	// so it stands in every build and needs no switch.
 	{Env: "SRO_FORT_HOTAN", NomadVar: "fort_hotan", Default: "off"},
 	// Port-only, not native: the export-world areas from the pinned
 	// content archive (#3329). Build and server read the same switch;
@@ -237,15 +323,25 @@ var Settings = []Setting{
 	// Port-only, not native: the Christmas event's snow and town
 	// decoration (progression/christmas.go). Off is native.
 	{Env: "SRO_CHRISTMAS_EVENT", NomadVar: "christmas_event", Default: "off"},
+	// Port-only, not native (#3533): the EventBot host for automated
+	// chat events (social/eventbot). Off is native: nobody answers to
+	// the name EventBot and nothing is announced. The schedule file
+	// itself is named by SRO_EVENT_BOT_FILE, an operator path rather
+	// than a shard rule, like the maintenance gate's file.
+	{Env: "SRO_EVENT_BOT", NomadVar: "event_bot", Default: "off"},
 	{Env: "SRO_CHRISTMAS_EVENT_WINDOW", NomadVar: "christmas_event_window", Default: ""},
 	// Port-only, not native: which Christmas event the switch runs,
-	// "winter" (Winter Princess and Knights) or "so_ok_2006" (So-Ok's Christmas Gift,
+	// "winter" (Winter Princess and Knights), "so_ok_2006" (So-Ok's Christmas Gift)
+	// or "decoration" (the towns' decoration and carols alone,
 	// progression/christmas_mode.go), and the 2006 event's box chance in
 	// percent and gift weights (CODENAME=WEIGHT,...; empty keeps the
 	// owner's table).
 	{Env: "SRO_CHRISTMAS_EVENT_MODE", NomadVar: "christmas_event_mode", Default: "winter"},
 	{Env: "SRO_CHRISTMAS_SOOK_BOX_CHANCE", NomadVar: "christmas_sook_box_chance", Default: "1.5"},
 	{Env: "SRO_CHRISTMAS_SOOK_GIFTS", NomadVar: "christmas_sook_gifts", Default: ""},
+	// Port-only, not native: the winter event's gift of the week
+	// (progression/christmas_weekly.go); off, So-ok rolls her table alone.
+	{Env: "SRO_CHRISTMAS_WEEKLY_GIFTS", NomadVar: "christmas_weekly_gifts", Default: "off"},
 	// The reference shard's climate weather (world/climate): every
 	// region's rain, snow and clear cycle. On by default, as natively; off
 	// sends no weather and every client stays clear.
@@ -253,12 +349,23 @@ var Settings = []Setting{
 	{Env: "SRO_BETA_SILK", NomadVar: "beta_silk", Default: "off", Validation: ValueBetaSilk},
 	{Env: "SRO_MALL_STARTER_SILK", NomadVar: "mall_starter_silk", Default: "700"},
 	{Env: "SRO_BETA_SILK_ACTIVE_ONLY", NomadVar: "beta_silk_active_only", Default: "off", Validation: ValueSwitch},
+	// Port-only, not native (#4133, owner decision 2026-11-23): an Item
+	// Mall purchase paid wholly from earned silk is tradable. "off" is
+	// native: every mall item stays bound, whatever paid for it.
+	{Env: "SRO_EARNED_SILK_TRADABLE", NomadVar: "earned_silk_tradable", Default: "on"},
 	// Port-only, not native: maintenance refusals answer MAINTENANCE instead
 	// of SHARD_OFFLINE (#2331). The one value fills both jobs: sro-nomad
 	// passes it to the Agent too (agentVariables), so the two can never
 	// answer different codes in the same window. Both read it with
 	// agentapi.MaintenanceMessageFromEnv (on, 1 or true).
 	{Env: "SRO_MAINTENANCE_MESSAGE", NomadVar: "maintenance_message", Default: "off"},
+	// Port-only, not native (#3925): announced-but-unopened shards (the
+	// catalog's disabled entries) also list on the Agent's title server
+	// list as coming soon, carrying no transport URL. Only the Agent
+	// reads it (agentVariables); the GameWorld job carries the value
+	// inertly like every table row. agentapi.ComingSoonShardsFromEnv
+	// (on, 1 or true).
+	{Env: "SRO_COMING_SOON_SHARDS", NomadVar: "coming_soon_shards", Default: "off"},
 	// Grab and growth pets at four fifths of their run speed (#320): never
 	// deployed, so the deployment default stays native.
 	{Env: "SRO_PET_PACING", NomadVar: "pet_pacing", Default: "off"},
@@ -271,6 +378,11 @@ var Settings = []Setting{
 	{Env: "SRO_PET_INVENTORY_PAGES", NomadVar: "pet_inventory_pages", Default: "on"},
 	{Env: "SRO_GRAB_PET_INVENTORY_PAGES", NomadVar: "grab_pet_inventory_pages", Default: ""},
 	{Env: "SRO_TRANSPORT_PET_INVENTORY_PAGES", NomadVar: "transport_pet_inventory_pages", Default: ""},
+	// Owner, 2026-11-21: eight warehouse pages, and eight guild storage
+	// pages at level 5 scaled down the levels (domain/storagepages.go).
+	// Unset or "off" is native in code; "8" is this shard's deployed value.
+	{Env: "SRO_STORAGE_PAGES", NomadVar: "storage_pages", Default: "8"},
+	{Env: "SRO_GUILD_STORAGE_PAGES", NomadVar: "guild_storage_pages", Default: "8"},
 	{Env: "SRO_STORAGE_AUTO_STACK", NomadVar: "storage_auto_stack", Default: "on"},
 	// Owner, 2026-11-07: Alt+click links an item into a chat line. Off is
 	// native: chat lines are text only. The limit is a tunable (game/tunables).
@@ -285,6 +397,28 @@ var Settings = []Setting{
 	{Env: "SRO_FAST_DEN_RETURN", NomadVar: "fast_den_return", Default: "on"},
 	// Port-only, off by default: a unique's attackers see its damage ranking.
 	{Env: "SRO_UNIQUE_DAMAGE_RANK", NomadVar: "unique_damage_rank", Default: "off"},
+	// Port-only, not native (#3531): the in-game Unique Status window's
+	// feed - every unique's alive/dead state, death time and killer,
+	// composed from the same owners as the public API's uniques page
+	// (game/uniquestatus). Off, no frame is ever sent.
+	{Env: "SRO_UNIQUE_STATUS", NomadVar: "unique_status", Default: "off"},
+	// Port-only, not native (#4961): the in-game Unique History window's
+	// answer - the latest recorded unique kills (name, killer, time)
+	// from the same ledger the public API's uniques page reads
+	// (game/uniquehistory). Off, the request is ignored and no frame is
+	// sent. No respawn data is ever published.
+	{Env: "SRO_UNIQUE_HISTORY", NomadVar: "unique_history", Default: "off"},
+	// Port-only, not native (#4962): the Main Menu entries (Event
+	// Schedule, Achievements, Changelog) the client lists in its Main
+	// Menu window. Off, the world-entry bootstrap never names the
+	// menu and the entries stay absent whatever the client saved.
+	{Env: "SRO_MAIN_MENU", NomadVar: "main_menu", Default: "off"},
+	// Port-only, not native (#4960): the in-game Dynamic Ranking
+	// window's answer - the shard's top fifty by level and by unique
+	// kills from the same roster and ledger the public API's rankings
+	// read (game/dynamicranking). Off, the request is ignored and no
+	// frame is sent.
+	{Env: "SRO_DYNAMIC_RANKING", NomadVar: "dynamic_ranking", Default: "off"},
 	// Owner, 2026-10-15: a login inside a closed object (a tree trunk) is
 	// rescued to the nearest open ground.
 	{Env: "SRO_CLOSED_OBJECT_RESCUE", NomadVar: "closed_object_rescue", Default: "on"},
@@ -325,6 +459,18 @@ var Settings = []Setting{
 	// Owner, 2026-10-27: the name-change scroll (#1689, port-only, not
 	// native; "off" is native: the scroll is neither sold nor usable).
 	{Env: "SRO_NAME_CHANGE_SCROLL", NomadVar: "name_change_scroll", Default: "off"},
+	// Owner, 2026-11-21: the stat and skill reset scrolls (port-only, not
+	// native; "off" is native: the scroll is neither sold nor usable).
+	{Env: "SRO_STAT_RESET_SCROLL", NomadVar: "stat_reset_scroll", Default: "off"},
+	{Env: "SRO_SKILL_RESET_SCROLL", NomadVar: "skill_reset_scroll", Default: "off"},
+	// Owner, 2026-11-04: the weapon switch scroll (port-only, not native;
+	// "off" is native: the scroll is neither sold nor usable).
+	{Env: "SRO_WEAPON_SWITCH_SCROLL", NomadVar: "weapon_switch_scroll", Default: "off"},
+	// Owner, 2026-11-21: the armor and accessory switch scrolls (port-
+	// only, not native; "off" is native: the scroll is neither sold nor
+	// usable).
+	{Env: "SRO_ARMOR_SWITCH_SCROLL", NomadVar: "armor_switch_scroll", Default: "off"},
+	{Env: "SRO_ACCESSORY_SWITCH_SCROLL", NomadVar: "accessory_switch_scroll", Default: "off"},
 	// Owner, 2026-10-25: count kills and EXP per online hour by level
 	// band for the staff console (#1639, port-only, not native; "off"
 	// counts nothing and the economy route answers 404).
@@ -338,7 +484,14 @@ var Settings = []Setting{
 	// The Devil's Spirit's fifth avatar socket (#3456, port-only, not
 	// native; "off" is native: avatar storage keeps four slots). The same
 	// switch imports the Spirit's item rows at build time.
-	{Env: "SRO_NASRUN", NomadVar: "nasrun", Default: "off"},
+	{Env: "SRO_NASRUN", NomadVar: "nasrun", Default: "off", Catalogue: true},
+	// Port-only, not native (#4360): unique-only Spirits and jewels,
+	// their lucky drops and honor token shops. Requires SRO_NASRUN too.
+	{Env: "SRO_NASRUN_UNIQUE_DROPS", NomadVar: "nasrun_unique_drops", Default: "off", Catalogue: true},
+	// The mall Magic Cube (#3906, port-only, not native; "off" is native:
+	// no deposit/withdraw, no sell/consignment refusal). The same switch
+	// imports the sixteen cube rows at build time (scripts/content/magic_cube_import.py).
+	{Env: "SRO_MAGIC_CUBE", NomadVar: "magic_cube", Default: "off"},
 	// Owner, 2026-11-08: the connection census - staff census reads and
 	// the public people counts (#2716/#2717, opensro-web#78; port-only,
 	// not native; "off" opens no journal and installs no census route).
@@ -377,9 +530,23 @@ var Settings = []Setting{
 	{Env: "SRO_MOONLIT_THIEF_SUIT", NomadVar: "moonlit_thief_suit", Default: "on"},
 	// Owner, 2026-10-14: no transport summon during the Bandit Den countdown.
 	{Env: "SRO_DEN_NO_TRANSPORT_SUMMON", NomadVar: "den_no_transport_summon", Default: "on"},
+	// Owner, 2026-11-27: the v1.696 Magic POP is the default machine
+	// (its tables, select window and published pool); "off" is the
+	// v1.150 machine. Server and browser: the pool rides the public
+	// references, not the catalogue.
+	{Env: "SRO_MAGIC_POP_V1696", NomadVar: "magic_pop_v1696", Default: "on"},
+	// Owner, 2026-12-03: the v1.696 social features (party, guild and
+	// community actions the v1.696 interface adds), port-only, one switch
+	// for all (internal/game/social/v1696.go). Not a catalogue setting:
+	// no catalogue file carries social state. "off" is native.
+	{Env: "SRO_V1696_SOCIAL", NomadVar: "v1696_social", Default: "off"},
+	// Owner, 2026-12-01: the Magic Pop seal win chances, as percents per
+	// tier ("star=50,moon=10,sun=5"); empty pays the shipped tables.
+	{Env: "SRO_MAGIC_POP_SEAL_CHANCES", NomadVar: "magic_pop_seal_chances", Default: ""},
 	// Owner, 2026-10-20: Magic Pop prize pool v2 (port-only). Server
 	// only: the catalogue publishes no Magic Pop pool, so nothing it
 	// publishes changes; a pool export is its own change (#2542).
+	// Applies only while SRO_MAGIC_POP_V1696 is off.
 	{Env: "SRO_GACHA_POOL_V2", NomadVar: "gacha_pool_v2", Default: "on"},
 	// Owner, 2026-10-14: a trader's goods drop on rider death and field logout.
 	{Env: "SRO_TRADER_CARGO_DROP", NomadVar: "trader_cargo_drop", Default: "on"},
@@ -395,6 +562,19 @@ var Settings = []Setting{
 	// Owner, 2026-11-15 (#3530 spec): job honor points, a shared account
 	// cap and daily tiers. Port-only; off is native: nothing scores.
 	{Env: "SRO_JOB_HONOR", NomadVar: "job_honor", Default: "off"},
+	// Owner, 2026-11-30: Activity Honor ("Honor System Rework") - activity honor points, a
+	// weekly ranking with 00:00/12:00 UTC buff evaluations and a
+	// permanent honor currency, replacing the Academy's honor. Port-only;
+	// off is native: the Academy's honor, ranking, buffs and shop.
+	{Env: "SRO_ACTIVITY_HONOR", NomadVar: "activity_honor", Default: "off"},
+	{Env: "SRO_ACTIVITY_HONOR_MIN_POINTS", NomadVar: "activity_honor_min_points", Default: "1"},
+	{Env: "SRO_ACTIVITY_HONOR_EVALUATION_HOURS", NomadVar: "activity_honor_evaluation_hours", Default: "12"},
+	{Env: "SRO_ACTIVITY_HONOR_WEEK_DAYS", NomadVar: "activity_honor_week_days", Default: "7"},
+	{Env: "SRO_ACTIVITY_HONOR_REWARDS", NomadVar: "activity_honor_rewards", Default: ""},
+	// Owner, 2026-11-12 (#3255): a monthly attendance calendar with
+	// continuity and accumulation tiers. Port-only; off is native:
+	// nothing opens and no snapshot is sent.
+	{Env: "SRO_ATTENDANCE", NomadVar: "attendance", Default: "off"},
 	// Owner, 2026-10-26 (#1604 P13, #1691): the staff seal census counts
 	// seal items on the shard by degree and tier, name-free, staff-only.
 	// Off is native: the route does not exist.
@@ -432,6 +612,10 @@ var Settings = []Setting{
 	// player's destroyed reinforcement item is announced by job alias.
 	// Off is native, in code and in the deployed default alike.
 	{Env: "SRO_ALCHEMY_BREAK_NOTICE", NomadVar: "alchemy_break_notice", Default: "off"},
+	// Owner, 2026-11-21: Fuse sends at once, with no wait for the alchemy
+	// window's effects (action/quickfuse.go). Off is native in code; on
+	// is this shard's deployed value.
+	{Env: "SRO_QUICK_FUSE", NomadVar: "quick_fuse", Default: "on"},
 	// Owner report, 2026-11-08 (#2852): a Magic Pop win also posts an
 	// Event-feed line naming the winner; the native win banner is
 	// unchanged. Off is native, in code and in the deployed default.
@@ -455,9 +639,17 @@ var Settings = []Setting{
 	{Env: "SRO_TRADE_JOB_HUNTER_PERCENT_PER_TRADER", NomadVar: "trade_job_hunter_percent_per_trader", Default: "10"},
 	{Env: "SRO_TRADE_JOB_HUNTER_PERCENT_CAP", NomadVar: "trade_job_hunter_percent_cap", Default: "60"},
 	// Port-only, not native: a 10,000,000,000 stall price and a
-	// 1,000,000,000 warehouse gold deposit replace the native
-	// 1,000,000,000 and 100,000,000 caps. "off" is native.
+	// 10,000,000,000 warehouse gold deposit (owner, 2026-11-28) replace the native
+	// 1,000,000,000 and 100,000,000 caps. "off" is native; a bare
+	// number instead names the warehouse deposit cap alone.
 	{Env: "SRO_RAISED_GOLD_CAPS", NomadVar: "raised_gold_caps", Default: "off"},
+	// Owner, 2026-11-26 (#4264): exchange-window gold above 4,294,967,295
+	// in the port's wide gold move. Port-only; off is native: the u32 bound.
+	{Env: "SRO_WIDE_TRADE_GOLD", NomadVar: "wide_trade_gold", Default: "off"},
+	// Port-only, not native (owner, 2026-11-22): a sort button on the bag,
+	// the warehouses and companion bags that sends ordinary item moves.
+	// "off" is native.
+	{Env: "SRO_INVENTORY_SORT", NomadVar: "inventory_sort", Default: "off"},
 	{Env: "SRO_REVERSE_RETURN_MAP", NomadVar: "reverse_return_map", Default: ""},
 	{Env: "SRO_HUNTING_GUIDE", NomadVar: "hunting_guide", Default: ""},
 	{Env: "SRO_GM_SETSPEED", NomadVar: "gm_setspeed", Default: "on"},
@@ -466,6 +658,15 @@ var Settings = []Setting{
 	// enable it. Forged items are bound, so an enabled shard can only
 	// mint items its GMs cannot move into the economy.
 	{Env: "SRO_GM_ITEM_FORGE", NomadVar: "gm_item_forge", Default: "off"},
+	// Port-only, not native (owner, 2026-11-23): the GM's in-game /MUTE,
+	// /UNMUTE, /BLOCKLOGOUT and /ALLOWLOGOUT (gmcommand/moderation.go).
+	// "off" is native; /SHADOWMUTE is always on.
+	{Env: "SRO_GM_MODERATION", NomadVar: "gm_moderation", Default: "off"},
+	// Port-only, not native (owner, 2026-11-26): a GM's /WEATHER sets the
+	// weather on the GM's climate for some minutes (action/weather.go).
+	// "off" is native; the shard turns it on (config/shard-settings.json).
+	{Env: "SRO_GM_WEATHER", NomadVar: "gm_weather", Default: "off"},
+	{Env: "SRO_CITY_SNOW", NomadVar: "city_snow", Default: "off"},
 	{Env: "SRO_ALCHEMY_RATES", NomadVar: "alchemy_rates", Default: "on", Catalogue: true},
 	// Owner, 2026-10-18: reversed the 2026-10-13 +11 cap; the deployment
 	// default stays native ("off", ceiling 250).
@@ -481,6 +682,11 @@ var Settings = []Setting{
 	// page the expansion quests then grow. On by the owner's call; "off"
 	// is native. Existing records keep whatever capacity they hold.
 	{Env: "SRO_INVENTORY_PAGES", NomadVar: "inventory_pages", Default: "on"},
+	// Owner, 2026-11-27: port-only, not native - a character deletion
+	// matures after one day instead of the native seven ("off" is native).
+	// The character list publishes the matured instant, so the select
+	// screen counts down the same day.
+	{Env: "SRO_QUICK_CHARACTER_DELETE", NomadVar: "quick_character_delete", Default: "off"},
 	// Unset keeps every level at the level-1 pace; our deployment's bands
 	// (#1606: 1-59 at the pace, 60-110 on one smooth curve) are in
 	// config/shard-settings.json. The catalogue prices quest rewards
@@ -495,13 +701,16 @@ var Settings = []Setting{
 	{Env: "SRO_SHOP_EXTRA_GOODS", NomadVar: "shop_extra_goods", Default: "on", Catalogue: true},
 	// Owner, 2026-10-28 (#1850): Jangan's grocer as "OpenSRO Alchemy -
 	// Jangan", the default list's alchemy goods on three tabs and the
-	// elixirs off the smith. On by default (it extends the extra goods);
-	// off restores the native name and tabs.
+	// elixirs off the smith; #4684 (awaiting the owner's approval), a
+	// fourth tab of degree 10 stones at the degree 9 prices. On by default
+	// (it extends the extra goods); off restores the native name and tabs.
 	{Env: "SRO_JANGAN_ALCHEMY_SHOP", NomadVar: "jangan_alchemy_shop", Default: "on", Catalogue: true},
-	// Owner, 2026-11-07 (#2771): X-Large HP/MP potions at Jangan's
-	// potion merchant, at Hotan's native price of 900. On by default;
-	// off restores the native Jangan shop.
-	{Env: "SRO_JANGAN_XL_POTIONS", NomadVar: "jangan_xl_potions", Default: "on", Catalogue: true},
+	// Owner, 2026-12-03 (replaces SRO_JANGAN_XL_POTIONS / #2771): X-Large
+	// HP/MP potions at every town herbalist that lacks them (Jangan,
+	// Donwhang, Constantinople, Samarkand), at Hotan's native price of
+	// 900. On by default; off restores the native shops. Hotan already
+	// stocks the pair and is left alone.
+	{Env: "SRO_TOWN_XL_POTIONS", NomadVar: "town_xl_potions", Default: "on", Catalogue: true},
 	// Owner, 2026-11-14 (#1609): the stat point recall scroll's level
 	// tiers sell by default beside the avatar outfits ("statrecall",
 	// commerce/mallextra.go); "on" alone is the avatar-only mall.
@@ -511,6 +720,10 @@ var Settings = []Setting{
 	// the gears stone import stages its shard behind it, and off is
 	// the shipped mall exactly (commerce/mallcategories.go).
 	{Env: "SRO_MALL_CATEGORIES", NomadVar: "mall_categories", Default: "off"},
+	// Owner, 2026-11-28: the damage and resurrection scrolls leave
+	// the Item Mall (port-only, not native; "off" is the shipped mall;
+	// commerce/mallp2wscrolls.go). Owned scrolls keep their use.
+	{Env: "SRO_MALL_P2W_SCROLLS_OFF", NomadVar: "mall_p2w_scrolls_off", Default: "off"},
 	{Env: "SRO_ALCHEMY_NO_ASSIMILATION", NomadVar: "alchemy_no_assimilation", Default: "on"},
 	// Owner, 2026-10-14: 8 per ambush (was 16), thieves and hunters alike.
 	{Env: "SRO_CARAVAN_BANDIT_CAP", NomadVar: "caravan_bandit_cap", Default: "8"},
@@ -552,6 +765,10 @@ var Settings = []Setting{
 	// polls run. The registry default keeps today's drops; the release
 	// controls switch it on.
 	{Env: "SRO_ABOVE_DEGREE9_DROPS_OFF", NomadVar: "above_degree9_drops_off", Default: "off", Catalogue: true},
+	// Owner, 2026-11-30: the drops rule's sibling for shops - no degree
+	// 10+ item is sold anywhere while the level cap is 90. The registry
+	// default keeps the authored stock; the release controls switch it on.
+	{Env: "SRO_ABOVE_DEGREE9_GOODS_OFF", NomadVar: "above_degree9_goods_off", Default: "off", Catalogue: true},
 	{Env: "SRO_BETA_DROP_CAP", NomadVar: "beta_drop_cap", Default: "0", Catalogue: true, Validation: ValueBetaGrowth},
 	// Owner, 2026-10-19: gold falls at 100 times retail (was 250).
 	{Env: "SRO_BETA_GOLD_RATE", NomadVar: "beta_gold_rate", Default: "1", Catalogue: true, Validation: ValueBetaGrowth},
@@ -570,19 +787,30 @@ var Settings = []Setting{
 	// is capped at the Moon class's width, so a Sun expects about twice
 	// a Moon's kills; the cap supersedes the eleven-a-week calibration.
 	{Env: "SRO_SUN_DROP_RATE", NomadVar: "sun_drop_rate", Default: "2", Catalogue: true},
+	// Owner, 2026-12-01: the degree-8 Sun class widens to the degree-9
+	// class's effective width, so no degree's field Sun is the harder one
+	// (progression/suncurve.go); the shipped shard names it explicitly
+	// because the rate above defaults on.
+	{Env: "SRO_SUN_CURVE_FIX", NomadVar: "sun_curve_fix", Default: "off", Catalogue: true},
 	// Owner, 2026-10-20: uniques ignore the level-gap drop admission and
 	// always leave exactly one Magic Pop ticket; "off" is native.
 	{Env: "SRO_UNIQUE_GAP_EXEMPT", NomadVar: "unique_gap_exempt", Default: "on", Catalogue: true},
 	{Env: "SRO_UNIQUE_POP_TICKET", NomadVar: "unique_pop_ticket", Default: "on", Catalogue: true},
-	// Owner, 2026-10-25 (narrowed 2026-10-26): a unique in the top loot
-	// band (own level within ten of the highest installed level: degree 9
-	// at cap 90, degree 11 at cap 110) rolls its equipment at that level;
-	// every other unique keeps its own level. Opt-in: "off" is native.
+	// Owner, 2026-10-25 (redefined 2026-11-30): every unique's equipment
+	// rolls at the level cap's degree (degree 9 at cap 90, 10 at cap 100,
+	// 11 at cap 110), whatever the unique's own level; its ordinary pieces
+	// take the top strength tier. Opt-in: "off" is native.
 	{Env: "SRO_UNIQUE_MAX_LEVEL_LOOT", NomadVar: "unique_max_level_loot", Default: "off", Catalogue: true},
-	// Owner, 2026-10-25 (narrowed 2026-10-26): every unique kill leaves one
-	// Seal of Star of the top degree and a Moon one in ten; no guaranteed
-	// Sun. Opt-in: "off" is native.
+	// Owner, 2026-10-25 (rates 2026-11-30): every unique kill leaves one
+	// Seal of Star of the top degree and a Moon one in five; the Sun drops
+	// at the unique's own chance. Opt-in: "off" is native.
 	{Env: "SRO_UNIQUE_SEAL_DROPS", NomadVar: "unique_seal_drops", Default: "off", Catalogue: true},
+	// Port-only, not native (owner 2026-11-24): the field uniques also spawn
+	// as build-locked STR and INT copies, each admitting only a character
+	// whose permanent allocation matches. Off is the native population; on
+	// adds the copies, which share the species' spawn points and never stand
+	// on one already held (monster/strint_uniques.go).
+	{Env: "SRO_STR_INT_UNIQUES", NomadVar: "str_int_uniques", Default: "off", Catalogue: true},
 	// Owner, 2026-10-18: respawning unique nests draw over 45-90 minutes
 	// instead of the operator backup's 20-36 minute rows. "off" keeps the
 	// authored row.
@@ -592,6 +820,16 @@ var Settings = []Setting{
 	// (regions 32770-32775) draw over 1-3 seconds instead. Nests and drops
 	// are unchanged. "off" is native.
 	{Env: "SRO_JANGAN_CAVE_RESPAWN", NomadVar: "jangan_cave_respawn", Default: "off"},
+	// Port-only, not native: the Ch'in Tomb floors' native nests stand in
+	// clumps with long walkable gaps between them; when on, 2,959 copies
+	// of nearby tomb nests stand in those gaps (monster/jangan_cave_nests.go).
+	// The catalogue publishes the nests the shard runs. "off" is native.
+	{Env: "SRO_JANGAN_CAVE_EXTRA_NESTS", NomadVar: "jangan_cave_extra_nests", Default: "off", Catalogue: true},
+	// Port-only, not native: Alexandria's cap-110 field nests hold one
+	// monster each; when on, each holds six and 922 copies stand on its
+	// empty ground (monster/alexandria_nests.go). Needs SRO_CAP110_MONSTERS.
+	// The catalogue publishes the nests the shard runs. "off" is native.
+	{Env: "SRO_ALEXANDRIA_EXTRA_NESTS", NomadVar: "alexandria_extra_nests", Default: "off", Catalogue: true},
 	// Owner, 2026-10-13 (F7): Lucky Powder stacks to 500; 2026-10-14:
 	// arrows and bolts stack to 2500. "off" is native. The catalogue
 	// publishes the caps the shard runs, so it reads the setting too.
@@ -610,8 +848,9 @@ var Settings = []Setting{
 	// Port-only, not native: every Silk Road town gate (Jangan, Donwhang,
 	// Hotan, Samarkand, Constantinople) also leads straight to the other
 	// four, for the native chain's 5000 gold per gate skipped. "off" is
-	// native.
-	{Env: "SRO_CROSS_CITY_TELEPORT", NomadVar: "cross_city_teleport", Default: "off"},
+	// native in code. Owner, 2026-11-21: on in the next release; on is
+	// this shard's deployed value.
+	{Env: "SRO_CROSS_CITY_TELEPORT", NomadVar: "cross_city_teleport", Default: "on"},
 	// The Alexandria city of a build_alexandria_variant.py game root: its
 	// regions, gates and NPCs (port-only, not native; internal/game/world/
 	// alexandria). "off" is native and hides them from a variant's data;
@@ -628,6 +867,11 @@ var Settings = []Setting{
 	// origin list. Server only: clients learn endpoints from the shard
 	// catalogue, never from this switch.
 	{Env: "SRO_WEBTRANSPORT_PUBLIC", NomadVar: "webtransport_public", Default: "off"},
+	// Port-only, not native: large WebTransport records gzip-compressed
+	// for the clients that ask (about 3 MB of JSON on a session's first
+	// entry otherwise). "off" sends every record raw. Server only: a
+	// client always asks, and the record itself says what it is.
+	{Env: "SRO_WEBTRANSPORT_COMPRESSION", NomadVar: "webtransport_compression", Default: "off"},
 }
 
 // NotSettings are the job's other SRO_ variables: what a deployment
@@ -665,75 +909,4 @@ var NotSettings = map[string]string{
 	"SRO_BUG_REPORT_REPLAY_DEFAULT": "bug-report delivery: replay recording default",
 	"SRO_BUG_REPORT_MAX_BYTES":      "bug-report delivery: attachment size cap",
 	"SRO_BUG_REPORT_DIRECTORY":      "bug-report delivery: report archive path",
-}
-
-/*
-================
-Value
-
-The operator's value for a setting, else its deployment default.
-================
-*/
-func (s Setting) Value(getenv func(string) string) string {
-	if v := strings.TrimSpace(getenv(s.Env)); v != "" {
-		return v
-	}
-	return s.Default
-}
-
-/*
-================
-Lookup
-
-The setting named by its environment variable. A name outside the table
-is a programming error.
-================
-*/
-func Lookup(env string) Setting {
-	for _, s := range Settings {
-		if s.Env == env {
-			return s
-		}
-	}
-	panic("shardsettings: no setting " + env)
-}
-
-/*
-================
-JobVariables
-
-Adds every table-filled setting to the GameWorld job's variables.
-================
-*/
-func JobVariables(getenv func(string) string, variables map[string]any) map[string]any {
-	for _, s := range Settings {
-		if s.Source == FromTable {
-			variables[s.NomadVar] = s.Value(getenv)
-		}
-	}
-	return variables
-}
-
-/*
-================
-ApplyCatalogueDefaults
-
-For each setting the catalogue reads that the operator left unset, sets
-its deployment default through setenv, so the catalogue's readers (the
-same parsers the GameWorld uses) see what a default deploy runs. Returns
-the names it filled.
-================
-*/
-func ApplyCatalogueDefaults(getenv func(string) string, setenv func(string, string) error) ([]string, error) {
-	var filled []string
-	for _, s := range Settings {
-		if !s.Catalogue || strings.TrimSpace(getenv(s.Env)) != "" || s.Default == "" {
-			continue
-		}
-		if err := setenv(s.Env, s.Default); err != nil {
-			return filled, err
-		}
-		filled = append(filled, s.Env)
-	}
-	return filled, nil
 }

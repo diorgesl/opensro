@@ -435,16 +435,60 @@ func (rt *Runtime) caravanLargestLoadValue(c *enterworld.Character) uint64 {
 caravanTier
 
 The cargo's difficulty tier and star rating: native from cargo units, or
-both the gold tier with the flag on.
+both the gold tier with the flag on. The transport's own rows, rated by
+caravanTierRows.
 ================
 */
 func (rt *Runtime) caravanTier(c *enterworld.Character) (uint8, uint32) {
+	if c.ActiveCOS == nil || c.ActiveCOS.Container == nil {
+		return rt.caravanTierRows(c, nil)
+	}
+	return rt.caravanTierRows(c, c.ActiveCOS.Container.Rows)
+}
+
+/*
+================
+caravanTierRows
+
+caravanTier as if the character's transport carried rows: the same
+transport (its bag, its reference, its owner's level) rating another
+cargo - a purchase about to load (caravanTierAfterLoad) or one run's
+marked rows (jobwar_goods.go). The transport's own rows rate the
+character itself; other rows rate a shallow copy whose bag holds them,
+so the live record is never touched. With no transport bag rows are
+not rated: the character is.
+================
+*/
+func (rt *Runtime) caravanTierRows(c *enterworld.Character, rows []domain.InventoryRow) (uint8, uint32) {
+	rated := c
+	if c.ActiveCOS != nil && c.ActiveCOS.Container != nil && !sameRows(c.ActiveCOS.Container.Rows, rows) {
+		copied := *c
+		active := *c.ActiveCOS
+		container := *active.Container
+		container.Rows = rows
+		active.Container = &container
+		copied.ActiveCOS = &active
+		rated = &copied
+	}
 	if rt.TradeTiers {
-		tier := TradeTierForLoad(rt.cargoGoldValue(c), rt.caravanFullValue(c))
+		tier := TradeTierForLoad(rt.cargoGoldValue(rated), rt.caravanFullValue(rated))
 		return tier, uint32(tier)
 	}
-	value := rt.caravanCargoValue(c)
-	return caravan.DifficultyTier(value), caravan.StarRating(value, cargoHolds(c, cargoSpecialGoods))
+	value := rt.caravanCargoValue(rated)
+	return caravan.DifficultyTier(value), caravan.StarRating(value, cargoHolds(rated, cargoSpecialGoods))
+}
+
+/*
+================
+sameRows
+
+Whether two row slices are the same rows (one backing array, one
+length): the common caravanTier call rates the transport's own rows
+without copying the character.
+================
+*/
+func sameRows(a, b []domain.InventoryRow) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // caravanRobWindowMs is how long an attack on a 5-star caravan keeps its
@@ -647,23 +691,27 @@ a lost fifth star clears. Nil off the pace, and nil with the flag off,
 when no client ever hears of the mark.
 ================
 */
-func (rt *Runtime) CaravanStarFrames(division string, views []simulation.SessionView, nowMs int64) []simulation.Frame {
+func (rt *Runtime) CaravanStarFrames(division string, views []simulation.SessionView, actors []*enterworld.Character, nowMs int64) []simulation.Frame {
 	if !rt.TradeTiers || nowMs < rt.caravanStarDueMs {
 		return nil
 	}
 	rt.caravanStarDueMs = nowMs + caravanStarPushIntervalMs
 	gids := []uint32{}
-	for _, view := range views {
-		if view.DivisionID != division {
-			continue
-		}
-		c := rt.findCharacterByID(division, view.CharacterID)
+	mark := func(c *enterworld.Character) {
 		if c == nil || c.ActiveCOS == nil {
-			continue
+			return
 		}
 		if tier, _ := rt.caravanTier(c); tier == 5 {
 			gids = append(gids, c.ActiveCOS.GID)
 		}
+	}
+	for _, view := range views {
+		if view.DivisionID == division {
+			mark(rt.findCharacterByID(division, view.CharacterID))
+		}
+	}
+	for _, c := range actors {
+		mark(rt.characterSnapshot(division, c))
 	}
 	return []simulation.Frame{{Opcode: wire.OpCaravanStars, Payload: wire.EncodeCaravanStars(gids)}}
 }

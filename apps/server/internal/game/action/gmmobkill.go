@@ -121,6 +121,10 @@ lifecycle. Returns the frames to publish and whether the kill committed.
 func (rt *Runtime) killGMKillTarget(division string, c *enterworld.Character, request gmKillTarget, now int64) ([]simulation.DivisionFrames, bool) {
 	target, rewards := request.instance, request.rewards
 	gid := target.Gid
+	// A GM command is not a character's attack: the kill is planned here and
+	// committed through the ordinary HP door, never through the impact funnel
+	// that enforces a build-locked unique's admission (uniquevariant.go). Both
+	// /MOBKILL and /ZOE therefore work whatever the GM's own allocation is.
 	plan := simulation.MonsterDamagePlan{GID: gid, ExpectedHP: target.CurrentHP, Damage: target.CurrentHP}
 	var impacts []simulation.MonsterDamageResult
 	var settlement monsterSettlement
@@ -142,6 +146,10 @@ func (rt *Runtime) killGMKillTarget(division string, c *enterworld.Character, re
 		if !rt.deps.UpdateManyDeferred(roster.characters, "gm-mobkill", commit) {
 			return nil, false
 		}
+		// The kill's door has closed: a sharing kill's deferred
+		// fan-out runs now, before the settlement is published (#4883).
+		rt.settleQuestKillShares(division, &settlement)
+		rt.trackAchievementKills(division, &settlement)
 	} else {
 		impacts = rt.Monsters.ApplyDamageSequence(division, gid, target.CurrentHP, []simulation.MonsterDamagePlan{plan})
 		if len(impacts) == 0 || !impacts[0].Fatal {

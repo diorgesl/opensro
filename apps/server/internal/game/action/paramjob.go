@@ -36,7 +36,7 @@ import (
 const (
 	paramExpRate      uint16 = 0x100
 	paramSkillExpRate uint16 = 0x102
-	paramHPRate       uint16 = 0x3c
+	paramBerserkTime  uint16 = 0x3c // the Berserk gauge's extra seconds (ITEM_ETC_INCREASE_HWAN_TIME_0n)
 	// paramPremiumExpRate / paramPremiumSkillExpRate are the second terms the
 	// distributor sums (0x100 + 0xBA, 0x102 + 0xCA). The premium
 	// time tickets raise them (premiumticket.go).
@@ -49,7 +49,7 @@ const (
 
 // paramJobFourCC maps the internal item's Param2 to a ParamKeeper id.
 var paramJobFourCC = map[uint32]uint16{
-	0x706874:   paramHPRate,       // "tph"
+	0x706874:   paramBerserkTime,  // "thp": extra Berserk seconds (hwan.go)
 	0x70657275: paramExpRate,      // "urep"
 	0x70737275: paramSkillExpRate, // "ursp"
 	0x73657275: paramSkillExpRate, // "urse"
@@ -69,12 +69,19 @@ The COOLTIME group and length of a scroll, or false when it has none.
 ================
 */
 func itemCooltime(ref *enterworld.ItemRef) (uint32, int64, bool) {
-	text := strings.TrimSpace(ref.ParamDescriptions[5])
+	description, field := 5, "itemParam6_2b0"
+	if ref.TypeIDs == templeHoleTypeIDs {
+		// Holes carry their COOLTIME in P10, not P6: the reference server's
+		// cooltime parser reads the item's whole parameter block
+		// (forgotten-world-entry-v1188.md claim 4.2).
+		description, field = 9, "itemParam10_2c0"
+	}
+	text := strings.TrimSpace(ref.ParamDescriptions[description])
 	if !strings.HasPrefix(text, itemCooltimePrefix) {
 		return 0, 0, false
 	}
 	group, err := strconv.ParseUint(strings.TrimPrefix(text, itemCooltimePrefix), 0, 32)
-	ms, ok := ref.NativeFields.Lookup("itemParam6_2b0")
+	ms, ok := ref.NativeFields.Lookup(field)
 	if err != nil || !ok || ms <= 0 || math.Trunc(ms) != ms || ms > float64(math.MaxInt32) {
 		return 0, 0, false
 	}

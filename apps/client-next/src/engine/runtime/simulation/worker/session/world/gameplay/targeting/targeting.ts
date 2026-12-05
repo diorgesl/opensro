@@ -49,6 +49,19 @@ const TELEPORT_GRANT_BYTES = 9;
 // and a monster's or COS's [u8 vitals=1][u32 hp][u32 word].
 const NPC_GRANT_BYTES = 11;
 const VITALS_GRANT_BYTES = 14;
+// Port-only (#3910): the v1.188 server appends a u16 to a Battle Arena
+// manager's NPC grant (CGObjNPC_WriteSelectInfo 4A9877 writes
+// CBattleArena_WriteManagerState 669DD0's word after the event byte).
+// A shard without the arena never sends it.
+const ARENA_MANAGER_GRANT_BYTES = NPC_GRANT_BYTES + 2;
+// 764E82: a grant whose word carries the gate pulley bit (option 0x1F)
+// reads the gate's state word right after the word (764E8C) and only then
+// the event byte (764EAC), so the event byte moves past the state (#5504).
+const GATE_PULLEY_FLAG = 0x40000000;
+const GATE_PULLEY_GRANT_BYTES = NPC_GRANT_BYTES + 2;
+const NPC_WORD_END = 10; // result, gid, vitals mask and the u32 capability word
+// 764EF9: the signed tax ratio a fortress-bound object's grant ends with.
+const TAX_WORD_BYTES = 2;
 // CPSMission_OnNpcSelectResponse0xB45A gates a CICMonster or CICCos
 // target's talk pane on its grant word: talk 0x2 set and 0x10 clear.
 const MONSTER_TALK_BIT = 0x2;
@@ -76,7 +89,7 @@ export function talkPaneOpens( kind: string | undefined, gate: boolean, p: Uint8
 	const vitalsArm = p.length === VITALS_GRANT_BYTES && p[5] === 1;
 	if ( kind === "monster" || kind === "cos" ) return vitalsArm && monsterRule( view.getUint32( 10, true ) );
 	if ( kind !== undefined && kind !== "structure" ) return false;
-	if ( p.length === NPC_GRANT_BYTES && p[5] === 0 ) return true;
+	if ( (p.length === NPC_GRANT_BYTES || p.length === ARENA_MANAGER_GRANT_BYTES) && p[5] === 0 ) return true;
 	return vitalsArm && monsterRule( view.getUint32( 10, true ) );
 }
 
@@ -127,6 +140,15 @@ export function createTargeting(
 	readEntity: ( gid: number ) => import("@/engine/contracts/world").EntityState | undefined = () => undefined
 ) {
 	let capabilities = 0, taxRate = 0, flagWarMode = 0;
+	// The talk context's fortress (+0x800): the one whose tax ratio the
+	// grant carried, 0 for an unbound target. Subtype 7 refreshes by it.
+	let taxFortress = 0;
+	// Port-only (#3910): the Battle Arena manager's word, or undefined.
+	let arenaManager: number | undefined;
+	// The gate pulley's requested-state latch (the talk context's +0x92):
+	// the grant's tail seeds it and each pulley click overwrites it, so
+	// the operate row always offers the opposite of the last request.
+	let gateState: number | undefined;
 	// talkPane is the granted target's talk-pane decision (talkPaneOpens).
 	let talkPane = false;
 	let gateRows: GateRow[] = [];
@@ -143,7 +165,10 @@ transaction are each caller's own to settle.
 	function forgetGrant() {
 		capabilities = 0;
 		flagWarMode = 0;
+		arenaManager = undefined;
+		gateState = undefined;
 		taxRate = 0;
+		taxFortress = 0;
 		gateRows = [];
 		talkPane = false;
 	}
@@ -312,6 +337,15 @@ receive
 			const gate = replied?.kind === "teleport" || pending?.family === "teleport" ||
 				p.length === TELEPORT_GRANT_BYTES;
 			const fortress = replied ? !!replied.teleport?.fortressId : pending?.fortress;
+			// 764EF0: an NPC whose reference names a fortress (record +0x118)
+			// ends its grant with the fortress's tax ratio, after every other
+			// tail; the rest of the grant reads as any NPC's.
+			const npcFortress = !gate && replied?.kind === "npc" ? replied.fortressId ?? 0 : 0;
+			const npcTax = npcFortress && p.length >= NPC_GRANT_BYTES + TAX_WORD_BYTES ?
+				viewOf( p ).getInt16( p.length - TAX_WORD_BYTES, true ) :
+				undefined;
+			if ( npcFortress && npcTax === undefined ) throw Error( "Missing fortress tax word" );
+			if ( npcFortress ) p = p.subarray( 0, p.length - TAX_WORD_BYTES );
 			// A teleport gate's word may carry 0x8000000, a quest exit gate's
 			// rows after the base (CIFNPCTalk_AppendTeleportRows 5D32C0).
 			const base = gate ? (fortress ? 11 : TELEPORT_GRANT_BYTES) : 0;
@@ -320,24 +354,38 @@ receive
 				decodeGateRows( p, base ) :
 				null;
 			if ( gate && p.length !== base && !rows ) throw Error( "Invalid teleport grant" );
+			const npcGrant = !gate && p[5] === 0 &&
+				(p.length === NPC_GRANT_BYTES || p.length === ARENA_MANAGER_GRANT_BYTES);
 			if (
-				!((gate && (p.length === base || rows)) || (p.length === 11 && p[5] === 0) ||
-					(p.length === 14 && p[5] === 1))
+				!((gate && (p.length === base || rows)) || npcGrant ||
+					(p.length === VITALS_GRANT_BYTES && p[5] === 1))
 			) throw new Error( "Unsupported target grant" );
 			if ( pending?.kind !== "select" || gid !== pending.gid ) return true;
 			target = gid;
 			localSelection = false;
 			taxRate = gate && fortress ?
 				viewOf( p ).getInt16( 9, true ) :
-				0;
+				npcTax ?? 0;
+			taxFortress = gate && fortress ? replied?.teleport?.fortressId ?? 0 : npcFortress;
 			capabilities = gate ?
 				viewOf( p ).getUint32( 5, true ) :
-				p.length === 11 ?
+				npcGrant ?
 				viewOf( p ).getUint32( 6, true ) :
 				0;
-			// The NPC grant's trailing byte is the flag-war row mode
-			// (the reference server's event byte: 1 offers sign-up, 2 offers cancel, else no row).
-			flagWarMode = !gate && p.length === 11 && p[5] === 0 ? p[10]! : 0;
+			// A pulley's word is followed by the gate's state word seeding
+			// the pulley latch (764E8C), before the event byte (764EAC).
+			gateState = npcGrant && p.length === GATE_PULLEY_GRANT_BYTES &&
+					(capabilities & GATE_PULLEY_FLAG) !== 0 ?
+				viewOf( p ).getUint16( NPC_WORD_END, true ) :
+				undefined;
+			// The event byte is the flag-war row mode (the reference server's
+			// event byte: 1 offers sign-up, 2 offers cancel, else no row).
+			flagWarMode = npcGrant ? p[gateState === undefined ? NPC_WORD_END : GATE_PULLEY_GRANT_BYTES - 1]! : 0;
+			// The two bytes after the event byte are the arena manager's
+			// word (port-only, #3910).
+			arenaManager = npcGrant && p.length === ARENA_MANAGER_GRANT_BYTES && gateState === undefined ?
+				viewOf( p ).getUint16( NPC_GRANT_BYTES, true ) :
+				undefined;
 			gateRows = rows ?? [];
 			// The click-time family can be stale (above); an unspawned
 			// target is judged by the grant's shape instead.
@@ -411,12 +459,40 @@ target window lags the grant too, yet an immediate press casts.
 		*/
 		selectionIntent: () =>
 			localSelection ? target : pending?.kind === "select" ? pending.gid : pending ? 0 : target,
+		/*
+================
+noteGateRequest
+
+5D8E45: a pulley click copies the row's state into the talk latch
+(+0x88A) as it sends, so the next menu offers the opposite row; the
+0x15 answer's state is never copied back.
+================
+		*/
+		noteGateRequest( state: number ) {
+			gateState = state;
+		},
+		/*
+================
+refreshTax
+
+0x3887 subtype 7 (76D28E): a fortress's new ratio replaces the talk
+context's when the context is that fortress; other targets keep theirs.
+================
+		*/
+		refreshTax( fortress: number, rate: number ) {
+			if ( !taxFortress || taxFortress !== fortress ) return false;
+			taxRate = rate;
+			return true;
+		},
 		state: () => ({
 			targetTaxRate: taxRate,
+			...(taxFortress ? { targetTaxFortress: taxFortress } : {}),
 			target,
 			targetPending: pending?.gid ?? 0,
 			...(capabilities ? { targetCapabilities: capabilities } : {}),
 			...(flagWarMode ? { targetFlagWarMode: flagWarMode } : {}),
+			...(arenaManager !== undefined ? { targetArenaManager: arenaManager } : {}),
+			...(gateState !== undefined ? { targetGateState: gateState } : {}),
 			...(gateRows.length ? { targetGateRows: gateRows } : {})
 		})
 	};

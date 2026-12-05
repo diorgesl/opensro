@@ -24,8 +24,13 @@ type GuildRecord struct {
 	GP             uint32 `json:"gp"`
 	NoticeSubject  string `json:"noticeSubject"`
 	NoticeContents string `json:"noticeContents"`
-	CrestParam     uint32 `json:"crestParam"`
-	Byte10         uint8  `json:"byte10"`
+	// Introduce is the guild's About text (v1.696, #3917): written
+	// through the introduce edit, shown by the later client's guild
+	// window page and its fortress tooltip. Empty until a guild
+	// writes one; records from before the field decode empty.
+	Introduce  string `json:"introduce,omitempty"`
+	CrestParam uint32 `json:"crestParam"`
+	Byte10     uint8  `json:"byte10"`
 	// WarCompensation is the gold guild wars owe the guild (v1.188 guild
 	// +0x8C, paid to the master at a guild manager, by the server's compensation handlers).
 	WarCompensation int64 `json:"warCompensation,omitempty"`
@@ -146,6 +151,9 @@ const (
 	GuildRefusalNotCandidate
 	GuildRefusalVoteInProgress
 	GuildRefusalWarActive
+	// GuildRefusalStorageHeld: a member holds the guild warehouse, so the
+	// guild cannot be dissolved (the dissolve door, after its war test).
+	GuildRefusalStorageHeld
 )
 
 // Refused reports whether a command made no change.
@@ -225,7 +233,11 @@ type GuildStore interface {
 	LeaveGuild(divisionID string, actorID int64) (GuildRemovalResult, GuildRefusal)
 	// DissolveGuildAs atomically requires the acting leader, deletes the
 	// guild and member set, and clears every member character's GuildID FK.
-	DissolveGuildAs(divisionID string, actorID int64) (GuildSnapshot, GuildRefusal)
+	// It refuses in the v1.188 disband job's order: the leader, a running
+	// war (GuildRefusalWarActive), then storageHeld - a member holding the
+	// guild warehouse, live runtime state the caller reads
+	// (GuildRefusalStorageHeld).
+	DissolveGuildAs(divisionID string, actorID int64, storageHeld bool) (GuildSnapshot, GuildRefusal)
 	// DonateGuildPoints is the ATOMIC guild-point donation door (the
 	// 0x740F GP-donate job): debit the donating character's SP, credit
 	// the guild's GP and the donor's member-row DonatedGP in ONE
@@ -235,11 +247,31 @@ type GuildStore interface {
 	// the donor's new DonatedGP. A non-zero refusal means no mutation and
 	// no commit.
 	DonateGuildPoints(divisionID string, characterID int64, amount uint32) (GuildDonationResult, GuildRefusal)
+	// CreditGuildPoints is the ATOMIC passive-accrual credit (issue
+	// #4051): the credit half of DonateGuildPoints - guild GP and the
+	// member row's DonatedGP rise in ONE commit - with NO SP debit,
+	// because the points were already earned as SP by hunting. Every
+	// precondition re-validates under the store lock exactly as the
+	// donation door's (guild stored, member row present, amount >= 1,
+	// no u32 wrap). A non-zero refusal means no mutation and no commit.
+	CreditGuildPoints(divisionID string, characterID int64, amount uint32) (GuildDonationResult, GuildRefusal)
 	// LevelUpGuildAs is the ATOMIC level-up door: the acting leader's
 	// guild pays the next level's GP and the leader pays its gold, and the
 	// level rises by one, in ONE commit. The refusals are the last level,
 	// a GP deficit and a gold deficit.
 	LevelUpGuildAs(divisionID string, actorID int64) (GuildSnapshot, GuildRefusal)
+	// GuildGPHistory returns a copy of the guild's GP spend history,
+	// newest first (guild_gp_history.go, #3917); nil when the guild is
+	// unknown or nothing was spent yet. Spends the store's own doors
+	// commit (level-up, mercenary attribute, fortress staff and forge)
+	// are recorded inside those commits; callers that debit through
+	// UpdateGuildAs record theirs with RecordGuildGPSpend once the
+	// spend is final (a refunded debit must leave no entry).
+	GuildGPHistory(divisionID string, guildID int64) []GuildGPHistoryEntry
+	// RecordGuildGPSpend appends one spend to the guild's history in
+	// its own commit. False when no such guild is stored, so a spend
+	// whose guild vanished under it is dropped, never misfiled.
+	RecordGuildGPSpend(divisionID string, guildID int64, entry GuildGPHistoryEntry) bool
 	// ClaimWarCompensationAs is the ATOMIC compensation door: the acting
 	// leader receives the gold the guild is owed and the debt clears, in
 	// ONE commit. It answers the amount paid.

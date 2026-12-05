@@ -10,9 +10,11 @@ package action
 
 import (
 	"math"
-	"opensro.online/server/internal/game/item/wire"
 
 	"opensro.online/server/internal/game/enterworld"
+	"opensro.online/server/internal/game/item/commerce"
+	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/world/monster"
 )
 
 /*
@@ -46,6 +48,7 @@ const (
 	itemUsePetExtension
 	itemUseResurrection
 	itemUseStatRecall
+	itemUseSkillRecall
 	itemUseFirework
 	itemUseRepairHammer
 	itemUseWarehouseTicket
@@ -67,6 +70,16 @@ const (
 	itemUseSpiritExtension
 	itemUsePartySummonScroll
 	itemUsePandoraBox
+	itemUseEquipSwitch
+	itemUseMonsterSummonScroll
+	itemUseExpScroll
+	itemUseExpansion
+	itemUseTempleHole
+	itemUseSummonFlower
+	itemUseCollectionBook
+	itemUseSiegeManual
+	itemUseSiegeTablet
+	itemUseShockBomb
 )
 
 /*
@@ -88,6 +101,25 @@ func admittedItemUseFamily(ref *enterworld.ItemRef) itemUseFamily {
 	// (namechange.go). The classification alone grants nothing.
 	if ref.Codename == NameChangeScrollItem {
 		return itemUseNameChange
+	}
+	// Port-only, not native: the equipment switch scrolls reuse shipped
+	// items no native family claims, so admission is by codename too and
+	// the handler re-checks each scroll's own flag (commerce/equipswitch.go).
+	if _, ok := commerce.EquipSwitchScrollByCodename(ref.Codename); ok {
+		return itemUseEquipSwitch
+	}
+	// The reference server's expendable-use switch sends 3/3/12/7 to the
+	// Hole handler (forgotten-world-entry-v1188.md claim 4.1).
+	if ref.TypeIDs == templeHoleTypeIDs && monster.ForgottenWorldEntryEnabled() {
+		return itemUseTempleHole
+	}
+	// The Collection Book's talismans (3/3/12/5) are ordinary item uses
+	// (forgotten-world-collection-book-v1188.md, section 1): the server
+	// reads the theme and slot from the item's codename, never from the
+	// request. The v1.188 book ships behind SRO_CAP110_TEMPLE; v1.150 has
+	// no book.
+	if ref.TypeIDs == collectionBookTypeIDs && monster.TempleEnabled() {
+		return itemUseCollectionBook
 	}
 	if ref.TypeIDs == [4]int64{3, 3, 12, 1} {
 		return itemUseMercenary
@@ -119,6 +151,19 @@ func admittedItemUseFamily(ref *enterworld.ItemRef) itemUseFamily {
 	// Port-only, likewise: Pandora's Box opened from the bag (pandorabox.go).
 	if ref.Codename == PandoraBoxItem {
 		return itemUsePandoraBox
+	}
+	// The Magic POP summon flowers (3/3/3/20, summonflower.go): the family
+	// is the TypeID, never a RefObjID. The handler resolves the kind from
+	// the item's Desc1 codename and leaves flower 01 refused.
+	if ref.TypeIDs == [4]int64{3, 3, 3, 20} {
+		return itemUseSummonFlower
+	}
+	// The monster summon scrolls, admitted by codename: the later-native
+	// Rigid L2 scrolls (3/3/3/23, #3785) and the native anti-bot stone
+	// (3/3/3/2, #4530). The handler needs no switch: the use path is
+	// the later server's (monstersummonscroll.go).
+	if _, ok := MonsterSummonScrollMonster(ref.Codename); ok {
+		return itemUseMonsterSummonScroll
 	}
 	if ref.TypeIDs == [4]int64{3, 3, 9, 0} {
 		return itemUseQuestTool
@@ -160,9 +205,22 @@ func admittedItemUseFamily(ref *enterworld.ItemRef) itemUseFamily {
 	}
 	// Native family 6: a firework only needs a living user; its whole effect
 	// is the item visual every use publishes. Type 4 = 2 is the fortress shock
-	// bomb, a siege item.
+	// bomb, a siege item (shock_bomb.go).
 	if ref.TypeIDs == [4]int64{3, 3, 6, 1} {
 		return itemUseFirework
+	}
+	if ref.TypeIDs == shockBombTypeIDs {
+		return itemUseShockBomb
+	}
+	// The barricade and camp manuals: the server's expendable case for
+	// TID4 8, its siege summon check (siege_manual.go).
+	if ref.TypeIDs == siegeManualTypeIDs {
+		return itemUseSiegeManual
+	}
+	// The fortress tablets, guard scrolls and flags: the server's
+	// expendable cases for TID4 6, 7 and 9 (siege_tablet.go).
+	if ref.TypeIDs == siegeTabletTypeIDs || ref.TypeIDs == siegeGuardTypeIDs || ref.TypeIDs == siegeFlagTypeIDs {
+		return itemUseSiegeTablet
 	}
 	// The reverse return scroll (reversereturn.go), spent from the bag.
 	if ref.TypeIDs == [4]int64{3, 3, 3, 3} {
@@ -206,18 +264,45 @@ func admittedItemUseFamily(ref *enterworld.ItemRef) itemUseFamily {
 	// Type 4 = 13 splits on Param1 (itemdata column 29c): 1 is the Hwan
 	// scroll, which fills the berserk gauge like the type 3/3/1/8 item
 	// above (ITEM_MALL_HWAN 9259); 2 is the stat point recall
-	// (ITEM_MALL_(STR|INT)_RECALL 9253..9258, progression/statrecall.go).
-	// The family read Param1 or it sends a Hwan to the recall, which
-	// spends it resetting a player's stat points.
+	// (ITEM_MALL_(STR|INT)_RECALL 9253..9258, progression/statrecall.go);
+	// 5 is the port's skill reset scroll.
+	// Param1 3 (ITEM_MALL_AUTO_POTION_TICKET 9260) and 4
+	// (ITEM_MALL_FRIEND_RETURN_SCROLL 9261) ship with the same type. The
+	// v1.188 server has no handler for them: its special-consumable
+	// switch answers every TID4 13 with a refusal before it reads Param1
+	// (research/findings/item-use-13-13-param1.md has the trail). They
+	// stay unsupported (refused, nothing
+	// spent), as does any other Param1. Only Param1 2 reaches the
+	// recall, which spends the scroll resetting a player's stat points.
 	if ref.TypeIDs == [4]int64{3, 3, 13, 13} {
-		if param1, _ := ref.NativeFields.Lookup("itemParam1_29c"); param1 == 1 {
+		param1, _ := ref.NativeFields.Lookup("itemParam1_29c")
+		switch param1 {
+		case 1:
 			return itemUseBerserk
+		case 2:
+			return itemUseStatRecall
+		case 5:
+			// The v1.696 skill reset (port-only, not native:
+			// progression/skillrecall.go).
+			return itemUseSkillRecall
 		}
-		return itemUseStatRecall
+		return itemUseUnsupported
 	}
 	// The composite scroll (UIU1 param jobs).
 	if ref.TypeIDs == [4]int64{3, 3, 13, 14} {
 		return itemUseComposite
+	}
+	// Later-native (#4240 part 3): the EXP/SP increase scrolls (3/3/13/21)
+	// start a timed param-job keeper (expscroll.go); no v1.150 row
+	// carries the type.
+	if ref.TypeIDs == [4]int64{3, 3, 13, 21} {
+		return itemUseExpScroll
+	}
+	// Later-native (#4240 part 3): the inventory and warehouse addition
+	// items (3/3/13/17) grow a capacity once their limits allow
+	// (expansion.go); no v1.150 row carries the type.
+	if ref.TypeIDs == [4]int64{3, 3, 13, 17} {
+		return itemUseExpansion
 	}
 	// The crest delete items (#2282, crestdelete.go): the four crest
 	// items share type 3/3/12/2 and split on their params - param1

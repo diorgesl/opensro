@@ -16,6 +16,7 @@ replay tool loads a chosen tree's copy of this helper by path.
 ===========================================================================
 */
 import "./native-source-loader.mjs";
+import { geometryFake } from "./geometry-commands.mjs";
 import { goldDropModels } from "./gold-drop-models.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -34,15 +35,18 @@ async function load( entry ) {
 const { createCharacterPresentation } = await load( "src/engine/runtime/characters/characters.ts" );
 const { createCharacters } = await load( "src/engine/runtime/renderer/characters/characters.ts" );
 const { createPresentationRandom } = await load( "src/engine/runtime/random/random.ts" );
+const { clocked } = await load( "src/engine/foundation/animation/actor-clock.ts" );
 const identity = () => new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
 /*
 ================
 model
 
 A minimal decoded character source; positionFloats sizes its geometry so a
-test can charge the residency byte budget. It carries Bip01 Neck and
-Bip01 Neck1, the wearer sockets shoulder garments' private branches link
-under.
+test can charge the residency byte budget. It carries the wearer sockets
+published private branches link under: Bip01 Neck and Bip01 Neck1 (the EU
+shoulder garments), Bip01 Spine, Bip01 Spine1 and Bip01 Head (the later
+mall's attached avatars, ITEM_MALL_AVATAR_*_ATTACH). They follow the first
+three nodes, whose indices tests address.
 ================
 */
 export function model( positionFloats = 9 ) {
@@ -50,7 +54,22 @@ export function model( positionFloats = 9 ) {
 		nodes: [
 			{ name: "root", parent: -1, translation: [ 0, 0, 0 ], rotation: [ 0, 0, 0, 1 ], scale: [ 1, 1, 1 ] },
 			{ name: "Bip01 Neck", parent: 0, translation: [ 0, 140, 0 ], rotation: [ 0, 0, 0, 1 ], scale: [ 1, 1, 1 ] },
-			{ name: "Bip01 Neck1", parent: 1, translation: [ 0, 10, 0 ], rotation: [ 0, 0, 0, 1 ], scale: [ 1, 1, 1 ] }
+			{ name: "Bip01 Neck1", parent: 1, translation: [ 0, 10, 0 ], rotation: [ 0, 0, 0, 1 ], scale: [ 1, 1, 1 ] },
+			{
+				name: "Bip01 Spine",
+				parent: 0,
+				translation: [ 0, 100, 0 ],
+				rotation: [ 0, 0, 0, 1 ],
+				scale: [ 1, 1, 1 ]
+			},
+			{
+				name: "Bip01 Spine1",
+				parent: 3,
+				translation: [ 0, 15, 0 ],
+				rotation: [ 0, 0, 0, 1 ],
+				scale: [ 1, 1, 1 ]
+			},
+			{ name: "Bip01 Head", parent: 2, translation: [ 0, 10, 0 ], rotation: [ 0, 0, 0, 1 ], scale: [ 1, 1, 1 ] }
 		],
 		clips: [ "stand", "walk", "run", "pick", "death" ].map( name => ({ name, duration: 1, channels: [] }) ),
 		images: [],
@@ -176,16 +195,19 @@ export function presentationRig( spec ) {
 		/*
 		================
 		setCharacterActors
+
+		The rig's actors are the rows as drawn: a republished actor's clocks
+		come from the call's table (actor-clock.ts).
 		================
 		*/
-		setCharacterActors( value, portraits = [] ) {
-			actors = value;
-			characters.actors( value, portraits );
+		setCharacterActors( value, portraits = [], clocks = undefined ) {
+			actors = value.map( actor => clocked( actor, clocks ) );
+			characters.actors( value, portraits, clocks );
 		},
 		...spec.port?.( characters )
 	};
 	const renderer = spec.wrap ? spec.wrap( port ) : port;
-	const gpu = {
+	const gpu = geometryFake( {
 		/*
 		================
 		upload
@@ -206,30 +228,24 @@ export function presentationRig( spec ) {
 		},
 		/*
 		================
-		updateBones
-		================
-		*/
-		updateBones() {},
-		/*
-		================
 		release
 		================
 		*/
 		release() {
 			released++;
 		}
-	};
-	const presentation = createCharacterPresentation(
-		spec.assets,
+	} );
+	const presentation = createCharacterPresentation( {
+		assets: spec.assets,
 		renderer,
-		"http://localhost",
-		spec.play,
-		spec.random,
-		spec.surface,
-		spec.health,
-		spec.soundEnabled,
-		spec.due
-	);
+		origin: "http://localhost",
+		play: spec.play,
+		random: spec.random,
+		soundSurface: spec.surface,
+		health: spec.health,
+		soundEnabled: spec.soundEnabled,
+		due: spec.due
+	} );
 	return {
 		characters,
 		presentation,
@@ -371,6 +387,9 @@ export function fixture(
 						buffer: appearanceBuffer( metadataAdmission.appearance.items, itemsPayload )
 					};
 				}
+			}
+			if ( metadataAdmission.absentPaths?.has( job.url ) ) {
+				return { kind: "error", error: "Absent " + job.url, absent: true };
 			}
 			if ( failures.has( job.url ) ) return { kind: "error", error: "Unavailable " + job.url };
 			if ( options.boothModels && job.url.endsWith( "/npc/manifest.json" ) ) {

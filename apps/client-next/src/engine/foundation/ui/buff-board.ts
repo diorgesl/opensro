@@ -22,7 +22,8 @@ import { paramJobFraction, paramJobHelpText, paramJobRemainingMs } from "@/engin
 import { iconPath } from "./icon";
 import { skillMetadataById } from "@/engine/foundation/gameplay/skill-catalog";
 import { mostWantedRow } from "@/engine/foundation/gameplay/most-wanted";
-export const buffTimerRoot = "/assets/images/Media_extracted/icon/stateodd/";
+import { nativeImage } from "@/engine/foundation/assets/native-image-path";
+export const buffTimerRoot = "Media/icon/stateodd/";
 // 6E6E00 kinds 7/8: the Academy buff bar's full scale is the saved
 // buff's 24 h window (0x5265C00 ms), and the slot-7 pass is offered
 // once an hour of the window has accumulated (6E2840).
@@ -139,7 +140,9 @@ export function buffBoard(
 			);
 			primary.push( {
 				helpText: job.reference.description ?
-					`${job.reference.name}\n${job.reference.description}\n${left}s remaining` :
+					`${job.reference.name}\n${job.reference.description}${
+						job.reference.arenaLifetime ? "" : `\n${left}s remaining`
+					}` :
 					paramJobHelpText(
 						job.reference.name ?? "",
 						job.reference.durationSec,
@@ -149,7 +152,7 @@ export function buffBoard(
 				id: "param-job:" + job.itemRefObjId,
 				path,
 				label: job.reference.name ?? "",
-				fraction: paramJobFraction( job, job.reference, timeMs )
+				fraction: job.reference.arenaLifetime ? 1 : paramJobFraction( job, job.reference, timeMs )
 			} );
 		}
 	}
@@ -252,7 +255,9 @@ export function buffBoard(
 				path: petSkillIcon( design ),
 				uv: petSkillIconUV( design ),
 				label: "Hunting Howl",
-				helpText: `Hunting Howl\nAttack speed +${howl.speedPercent}%`,
+				helpText: `Hunting Howl\nBasic attack rate +${howl.speedPercent}%\nSkill cast rate +${
+					Number( (howl.speedPercent / 25).toFixed( 1 ) )
+				}%`,
 				fraction: Math.min( 1, (howl.expiresAtMs - timeMs) / 8000 )
 			} );
 		}
@@ -372,7 +377,7 @@ export function abnormalIcon( bit: number ) {
 		"",
 		"incubation"
 	][bit];
-	return { path: name ? buffTimerRoot + "s_" + name + "_icon.png" : "", label: name ?? "" };
+	return { path: name ? nativeImage( buffTimerRoot + "s_" + name + "_icon.ddj" ) : "", label: name ?? "" };
 }
 
 /*

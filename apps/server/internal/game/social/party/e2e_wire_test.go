@@ -345,6 +345,25 @@ enterWorld
 */
 func enterWorld(t *testing.T, c *websocket.Conn, charName string) {
 	t.Helper()
+	enterWorldFrames(t, c, charName)
+	// The exclusive bind and the world-bound hooks (party WorldBound
+	// included) run at the end of the game-ready handler, after the frames
+	// above. Another session's action or a direct registry read can outrun
+	// that tail, so entering the world waits for it.
+	gameReadyBarrier(t, c, "world-bound tail "+charName)
+}
+
+/*
+================
+enterWorldFrames
+
+The bind, the frozen bootstrap sequence and game-ready, without the
+drained-queue barrier: a caller expecting a world-bound frame (a resumed
+member's party re-seed) reads it before its own barrier.
+================
+*/
+func enterWorldFrames(t *testing.T, c *websocket.Conn, charName string) {
+	t.Helper()
 	sendFrame(t, c, transport.OpEnterWorld, transport.EncodeEnterWorld(
 		entryauth.NewAuthenticatedEntryFixture(t, e2eDivision, charName),
 	))
@@ -363,11 +382,6 @@ func enterWorld(t *testing.T, c *websocket.Conn, charName string) {
 	expectFrame(t, c, enterworld.OpcodeObjectListStart, "bootstrap[5]")
 	expectFrame(t, c, enterworld.OpcodeObjectListFinalize, "bootstrap[6]")
 	wiretest.ActivateWorld(t, c, "enter world "+charName)
-	// The exclusive bind and the world-bound hooks (party WorldBound
-	// included) run at the end of the game-ready handler, after the frames
-	// above. Another session's action or a direct registry read can outrun
-	// that tail, so entering the world waits for it.
-	gameReadyBarrier(t, c, "world-bound tail "+charName)
 }
 
 // gameReadyBarrier proves NOTHING is queued using a non-mutating transport
@@ -427,7 +441,7 @@ func chinaMaleRow(gid uint32, name string) party.MemberRow {
 		Name:          name,
 		ModelRefID:    1907,
 		Level:         5,
-		StatusNibbles: 0xAA,
+		StatusNibbles: 0xAB,
 		War:           domain.DefaultWorldInstance,
 		// Live rows always carry the mastery pair (reference server); these seed
 		// characters train none, so the pair is (0, 0).

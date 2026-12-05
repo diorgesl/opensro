@@ -19,32 +19,55 @@ from the research tree; the research copy stays for its own tests.
 Everything below was run end to end on Windows 11 with Python 3.13
 (2026-11-13, and again from a fresh agent on 2026-11-15). Seed apply takes
 about a minute; index takes 2 to 5 minutes and prints little while it
-works. You need your own retail `SRO_Client.exe` (v1.150, SHA-256
-`375e868234437e815af8ce9289ddea7ec9144430f4ea24e32988a6d6c9dd108a`)
-or the v1.188 `SR_GameServer.exe`; the seed is useless without it.
+works. You need your own retail `SRO_Client.exe` (v1.150) or the v1.188
+`SR_GameServer.exe`; the seed is useless without it.
+
+Two v1.150 client builds circulate, and the seed names one of them:
+`375e8682...` (the build the maintainers analyse) and `f6580bf6...`
+(the copy supplied by the maintainer, #4467). Hash yours before you
+start (`Get-FileHash .\SRO_Client.exe -Algorithm SHA256` in
+PowerShell). `seed-manifest.json` pins every verified build of each
+target: the seed's own build applies unchanged; another build whose
+`.text` section hashes to the seed build's applies unchanged too (the
+code is byte-identical, only the wrapper differs); a build with an
+offsets table in the manifest applies with its addresses translated;
+a known build with neither is named by the error, with what to do
+next, instead of a bare refusal. The server seed describes the
+MaxiGuard guard build (#4478): the retail code under an added import
+section. At every byte where Edynu's privately patched copy
+(`71ce7915...`, a recorded build) differs, the seed build holds the
+original bytes, so the seed reads the original code - and `seed
+verify` names Edynu's copy as that known patched variant rather than
+a bare hash mismatch. The server seed likewise leaves a slot for the
+stock v1.188 build (#4478). Its ledger also carries short function
+descriptions imported from Edynu's checked function map (#4478), each
+credited to his research and re-checked against the seed build
+before import. An address from one build is
+never evidence about another until one of those three paths says so.
 
 The venv, the seed, the `.rzdb` project and revtool's own data
-(`REVTOOL_DATA_DIR`, default `<repo>/.state/revtool`) can all live outside
+(`REVTOOL_DATA_DIR`, default `<repo>/.state/re/revtool`) can all live outside
 the checkout; the paths below are only the defaults.
 
 1. Rizin 0.8.2 on PATH: [docs/native/RIZIN.md](../../../docs/native/RIZIN.md)
    section 1. On Windows the zip unpacks into
    `rizin-win-installer-clang_cl-64\`; its `bin` is the folder to add.
 2. The venv, from the repository root (on Linux and macOS the
-   interpreter is `.state/re-venv/bin/python` instead):
+   interpreter is `.state/re/re-venv/bin/python` instead):
 
    ```
-   py -3 -m venv .state/re-venv
-   .state/re-venv/Scripts/python.exe -m pip install --only-binary=:all: pefile==2024.8.26 capstone==5.0.9 rzpipe==0.6.2
+   py -3 -m venv .state/re/re-venv
+   .state/re/re-venv/Scripts/python.exe -m pip install --only-binary=:all: pefile==2024.8.26 capstone==5.0.9 rzpipe==0.6.2
    ```
 
-3. The seed: release `revtool-seed-2026-11-13`, the one whose hashes
-   `seed-manifest.json` pins. Name the tag: `gh release download` without
-   one takes the release GitHub marks Latest, which can be an older seed,
-   and verify refuses it ("seed bytes do not match the released pin").
+3. The seed: the release `seed-manifest.json` pins - its `tag` field
+   names it, and the manifest is the only spelling of the tag. Name the
+   tag: `gh release download` without one takes the release GitHub marks
+   Latest, which can be an older seed, and verify refuses it ("seed
+   bytes do not match the released pin").
 
    ```
-   gh release download revtool-seed-2026-11-13 -R opensro-dev/opensro -p revtool-seed-client.xz
+   gh release download <tag> -R opensro-dev/opensro -p revtool-seed-client.xz
    ```
 
 4. Verify, apply, index. The lines are for Git Bash or another POSIX
@@ -55,8 +78,8 @@ the checkout; the paths below are only the defaults.
 
    ```
    BIN="C:/path with spaces/SRO_Client.exe"   # your retail binary
-   RZDB="SRO_Client.rzdb"                     # the rizin project to create
-   rt() { .state/re-venv/Scripts/python.exe tools/re/revtool/revtool.py "$@"; }
+   RZDB="SRO_Client.rzdb"                     # the rizin project; a bare name lives in revtool's data dir
+   rt() { .state/re/re-venv/Scripts/python.exe tools/re/revtool/revtool.py "$@"; }
    rz() { rt --backend rizin --binary "$BIN" --rzdb "$RZDB" "$@"; }
 
    rt seed verify revtool-seed-client.xz --binary "$BIN"
@@ -65,7 +88,7 @@ the checkout; the paths below are only the defaults.
    ```
 
    In PowerShell: `$BIN = "C:/path with spaces/SRO_Client.exe"`, then
-   `& .state/re-venv/Scripts/python.exe tools/re/revtool/revtool.py --backend rizin --binary $BIN --rzdb SRO_Client.rzdb index`.
+   `& .state/re/re-venv/Scripts/python.exe tools/re/revtool/revtool.py --backend rizin --binary $BIN --rzdb SRO_Client.rzdb index`.
 
    rizin prints noise that is harmless: `seed apply` may print
    `ERROR: core: Cannot add basic block at 0x... to fcn at 0x...`, and
@@ -130,15 +153,18 @@ native-claims table.
 
 Python 3.12 or newer, no third-party packages for the dump backend.
 The rizin backend and the live commands use the venv from the quick
-start above (`.state/re-venv`: pefile, capstone, rzpipe 0.6.2).
+start above (`.state/re/re-venv`: pefile, capstone, rzpipe 0.6.2).
 
 Per-machine state (overlay DB, JSONL ledger, evidence lock, derived
-evidence tree) lives in `.state/revtool/` inside the repo and is never
-committed. Every path resolves through `revtool_paths`:
+evidence tree) lives in `.state/re/revtool/` inside the main checkout and
+is never committed: run from a linked worktree, revtool resolves there
+(the worktree rule's one owner is `scripts/core/checkout_root.py`, which
+`sro_paths` resolves through too). Every path resolves through
+`revtool_paths`:
 
 | override | default |
 | --- | --- |
-| `REVTOOL_DATA_DIR` | `<repo>/.state/revtool` |
+| `REVTOOL_DATA_DIR` | `<main checkout>/.state/re/revtool` |
 | `REVTOOL_DB` / `--db` | `<data>/revtool.db` |
 | `REVTOOL_DUMP` / `--dump` | `<data>/SRO_Client_psuedo.txt` |
 | `REVTOOL_BINARY` / `--binary` | the workspace's `SRO_Client.exe` |
@@ -179,6 +205,8 @@ rz --db revtool.db coverage sub_402a70
 rz --db revtool.db find CIFMain
 rz --db revtool.db audit some_writeup.md
 rz --db revtool.db rename global sub_402a70 WidgetDraw
+rz --db revtool.db seen sub_402a70 "draws the widget; sizing unmeasured"
+rz --db revtool.db note add sub_402a70 "CORRECTION: not the widget ctor"
 rz --db revtool.db doctor
 ```
 
@@ -194,6 +222,15 @@ until rizin reads the code once; without it every `xref` and
 `strings` answers 0. `--refs none` skips it, and `xref` then warns
 before you trust a 0.
 
+`seed apply` records the applied seed's sha256 beside the project
+(`<rzdb>.seed.json`). `index`, and `find` when it finds nothing,
+compare that sha with the pin in `seed-manifest.json` and print one
+line when they differ ("project seeded from ... but the manifest
+pins ...; re-run seed apply"): a project applied from an older seed
+otherwise loads silently, and its missing names read as "the
+maintainers never named it" (#4043). A project applied before
+records existed has no record and warns about nothing.
+
 `strings PATTERN` (case-insensitive; `--regex` for a regex) lists the
 binary's data strings that match and every function referencing each,
 tagged `[labeled]` or `[NEEDS RE]`: the usual first step from a
@@ -205,12 +242,14 @@ feature's UI or log text to its code.
 | -------- | -------------------------- | ----- |
 | index    | `aflj` + `afsj`            | names normalized `fcn.00402a70` -> `sub_402a70`; signatures are rizin's |
 | find     | overlay DB (delegated)     | identical to the dump backend |
-| view     | `pdfj`                     | disassembly at true addresses, overlay applied by revtool; rizin 0.8.2 has no `pdc`/`pdg` |
+| view     | `pdfj`                     | disassembly at true addresses, overlay applied by revtool; a call target reads as its indexed name (`call sub_964b60` -> `call Seed_NamedHelper`), and `view sub_964b60` / `fcn.00964b60` open the function by address; rizin 0.8.2 has no `pdc`/`pdg` |
 | xref     | `axtj`                     | analysis-derived; un-analyzed code is invisible (printed on every run); takes a `sub_`/`data_` token or an indexed function name |
 | strings  | `izj` + `axtj`             | refs checked at every character boundary up to the match (izj can start a string early) |
 | coverage | `aflj` call/data refs      | exact refs; field depth from disassembly (see below) |
 | audit    | overlay DB (delegated)     | identical to the dump backend |
 | rename   | overlay DB (delegated)     | the strict depth gate measures the function's disassembly (below) |
+| note     | overlay DB (delegated)     | identical to the dump backend |
+| seen     | overlay DB (delegated)     | identical to the dump backend |
 | doctor   | overlay DB + artifact rows | rizin provenance audit; the BN evidence checks do not apply |
 | sync     | overlay DB (delegated)     | identical to the dump backend |
 
@@ -307,6 +346,7 @@ json.dump({"format": "sro-bn-function-names", "version": 1,
 ```
 py -3 -m unittest tools.re.revtool.test_revtool_cli_contract
 py -3 -m unittest tools.re.revtool.test_revtool_index_and_unpayable
+py -3 -m unittest tools.re.revtool.test_revtool_pipe
 py -3 -m unittest tools.re.revtool.test_revtool_port
 py -3 -m unittest tools.re.revtool.test_revtool_rizin
 py -3 -m unittest tools.re.revtool.test_revtool_seed

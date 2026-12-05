@@ -18,6 +18,7 @@ import { test } from "node:test";
 const {
 	guideAreaRows,
 	guideAreaTarget,
+	guideDungeonGround,
 	guideGroups,
 	guideLevelColor,
 	guideMonsterRows,
@@ -248,11 +249,131 @@ test("the picked hunting ground: its tiles tinted 0x80e9c624, the icon's corner 
 	assert.deepEqual( first.rect, [ 1000, 500, 128, 128 ] );
 	assert.deepEqual( second.rect, [ 1128, 500, 128, 128 ] );
 	assert.deepEqual( first.color, [ 0xe9 / 255, 0xc6 / 255, 0x24 / 255, 0x80 / 255 ] );
-	assert.equal( icon.texture, "/assets/images/Media_extracted/interface/worldmap/wmap_monster_icon.png" );
+	assert.equal( icon.texture, "/assets/images/Media_extracted/interface/worldmap/wmap_monster_icon.texture" );
 	assert.deepEqual( ground.icon, [ 1012, 547, 32, 32 ] );
 	assert.deepEqual( ground.paths, ground.quads.map( q => q.texture ), "every mask and the icon are demanded" );
 	assert.deepEqual( guideOverlay( catalog, 0, frame, clip ).quads, [], "a main row draws nothing" );
 	assert.deepEqual( guideOverlay( catalog, 7, frame, clip ).quads, [], "a dungeon page is not the world's" );
+});
+
+test("a dungeon pick's ground: its tiles and icon in the floor's own coordinates (issue #3395)", () => {
+	// Real rows of the published catalogue (the importer on the pinned
+	// v1.696 client): Donwhang floor 1's Bug Ghost and the Qin-Shi
+	// tomb's first floor Tomb Soldier. Their pages' origins are the
+	// published cave pages' left and top (later-dungeon-map.json), so
+	// the ground below is checked against the cave catalogue as well.
+	const body = fixture();
+	body.pages = {
+		...body.pages,
+		dunhuang1: { origin: [ 127, 128 ], extent: [ 17, 26 ], tile: [ 256, 256 ], perTile: [ 1, 1 ], id: 2001 },
+		jinsi1: { origin: [ 125, 132 ], extent: [ 17, 26 ], tile: [ 128, 128 ], perTile: [ 1, 1 ], id: 2005 },
+		temple: { origin: [ 128, 128 ], extent: [ 17, 26 ], tile: [ 128, 128 ], perTile: [ 1, 1 ], id: 2017 }
+	};
+	body.monsters = [
+		...body.monsters,
+		monster( "Bug Ghost", [ 12101, 12101, 12101 ], {
+			page: "dunhuang1",
+			sector: [ -1, -1 ],
+			point: [ 432, 507 ],
+			tiles: [ [ 128, 127, "worldmap/guide-mask/m8_128x127" ], [ 128, 126, "worldmap/guide-mask/m8_128x126" ] ]
+		} ),
+		monster( "Tomb Soldier", [ 12201, 12201, 12201 ], {
+			page: "jinsi1",
+			sector: [ -1, -1 ],
+			point: [ 381, 734 ],
+			tiles: [
+				[ 127, 128, "worldmap/guide-mask/m9_127x128" ],
+				[ 127, 127, "worldmap/guide-mask/m9_127x127" ],
+				[ 127, 126, "worldmap/guide-mask/m9_127x126" ],
+				[ 128, 128, "worldmap/guide-mask/m9_128x128" ],
+				[ 128, 127, "worldmap/guide-mask/m9_128x127" ],
+				[ 128, 126, "worldmap/guide-mask/m9_128x126" ]
+			]
+		} ),
+		monster( "Temple Guard", [ 12301, 12301, 12301 ], { page: "temple", sector: [ -1, -1 ], point: [ 10, 10 ] } ),
+		monster( "Sector Ghost", [ 12401, 12401, 12401 ], {
+			page: "dunhuang1",
+			sector: [ 128, 128 ],
+			point: [ 10, 20 ]
+		} )
+	];
+	const catalog = worldMapGuideCatalog( body );
+	const tintColor = [ 0xe9 / 255, 0xc6 / 255, 0x24 / 255, 0x80 / 255 ];
+	// Donwhang counts sectors from 128 like the region frame does, so
+	// its two tiles stand at the region's west edge, one above the
+	// other, each a sector across (1920 of a pose's units).
+	const donwhang = guideDungeonGround( catalog, 8 );
+	assert.deepEqual( donwhang?.tiles, [
+		{
+			x: 0,
+			z: 0,
+			w: 1920,
+			h: 1920,
+			texture: "/assets/images/Media_extracted/interface/worldmap/guide-mask/m8_128x127.png",
+			color: tintColor
+		},
+		{
+			x: 0,
+			z: -1920,
+			w: 1920,
+			h: 1920,
+			texture: "/assets/images/Media_extracted/interface/worldmap/guide-mask/m8_128x126.png",
+			color: tintColor
+		}
+	] );
+	// The page point 432x507 is the icon's anchor: 1320 east and
+	// 1882.5 south of the region origin, in a pose's units.
+	assert.deepEqual( donwhang?.icon, {
+		x: 1320,
+		z: -1882.5,
+		size: 32,
+		texture: "/assets/images/Media_extracted/interface/worldmap/wmap_monster_icon.texture"
+	} );
+	assert.deepEqual(
+		donwhang?.paths,
+		donwhang?.tiles.map( tile => tile.texture )
+			.concat( donwhang?.icon?.texture ?? "" ),
+		"every mask and the icon are demanded"
+	);
+	// The tomb's first floor starts two sectors west of the frame's
+	// origin: its north-west tile stands at (-1920, 1920).
+	const tomb = guideDungeonGround( catalog, 9 );
+	assert.equal( tomb?.tiles.length, 6 );
+	assert.deepEqual( tomb?.tiles[0], {
+		x: -1920,
+		z: 1920,
+		w: 1920,
+		h: 1920,
+		texture: "/assets/images/Media_extracted/interface/worldmap/guide-mask/m9_127x128.png",
+		color: tintColor
+	} );
+	assert.deepEqual( tomb?.tiles[5], {
+		x: 0,
+		z: -1920,
+		w: 1920,
+		h: 1920,
+		texture: "/assets/images/Media_extracted/interface/worldmap/guide-mask/m9_128x126.png",
+		color: tintColor
+	} );
+	assert.deepEqual( tomb?.icon, {
+		x: -45,
+		z: -1410,
+		size: 32,
+		texture: "/assets/images/Media_extracted/interface/worldmap/wmap_monster_icon.texture"
+	} );
+	// A sector-anchored pick stands on its tile's corner plus its point:
+	// tile 128x128 at 256 pixels a sector, the point 10x20 within it.
+	assert.deepEqual( guideDungeonGround( catalog, 11 )?.icon, {
+		x: 75,
+		z: 1770,
+		size: 32,
+		texture: "/assets/images/Media_extracted/interface/worldmap/wmap_monster_icon.texture"
+	} );
+	assert.equal( guideDungeonGround( catalog, 2 ), null, "a world-page monster has no cave ground" );
+	assert.equal( guideDungeonGround( catalog, 0 ), null, "a main row has no ground" );
+	assert.equal( guideDungeonGround( catalog, 7 ), null, "a page the build did not publish" );
+	assert.equal( guideDungeonGround( catalog, 10 ), null, "the port has no temple floors" );
+	assert.equal( guideDungeonGround( catalog, 99 ), null, "no such row" );
 });
 
 /*
@@ -289,7 +410,7 @@ test("the foot's level filter keeps world entries 0..6 above, snaps to the last 
 	const masks = tinted.quads.filter( quad => quad.texture.includes( "guide-mask" ) );
 	assert.equal( masks.length, 2, "Mangyang's two tiles" );
 	assert.deepEqual( masks[0].color, [ 0xd9 / 255, 0xd2 / 255, 0xc6 / 255, 0x80 / 255 ], "gap 0..3 is grey" );
-	assert.equal( tinted.quads.filter( quad => quad.texture.endsWith( "wmap_monster_icon.png" ) ).length, 2 );
+	assert.equal( tinted.quads.filter( quad => quad.texture.endsWith( "wmap_monster_icon.texture" ) ).length, 2 );
 	const red = levelFilterOverlay( catalog, -3, frame, clip ).quads.find( quad =>
 		quad.texture.includes( "guide-mask" )
 	);
@@ -420,6 +541,39 @@ test("the tools load the guide and fill the Monster tab from it", () => {
 	hud.dispose();
 });
 
+test("a guide monster pick holds its point for the minimap until another row replaces it (#3394)", () => {
+	const body = fixture();
+	// The Wolf stands apart from the Mangyang, so the move names which.
+	body.monsters[4].point = [ 40, 10 ];
+	const hud = loadedTools( body );
+	assert.equal( hud.guideWaypoint(), null );
+	hud.activate( "map-guide-main:0", undefined, 10 );
+	const mangyang = hud.activate( "map-guide-monster:2", undefined, 10 );
+	assert.notEqual( mangyang, null );
+	assert.deepEqual( hud.guideWaypoint(), mangyang, "the pick's point is the waypoint" );
+	// Another monster's pick moves it to that monster's point.
+	hud.activate( "map-guide-main:1", undefined, 10 );
+	const wolf = hud.activate( "map-guide-monster:4", undefined, 10 );
+	assert.notDeepEqual( wolf, mangyang );
+	assert.deepEqual( hud.guideWaypoint(), wolf );
+	// A main row's pick clears it.
+	hud.activate( "map-guide-main:1", undefined, 10 );
+	assert.equal( hud.guideWaypoint(), null, "a main row clears the waypoint" );
+	// A dungeon pick has no world point, so it clears it too.
+	hud.activate( "map-guide-main:0", undefined, 10 );
+	hud.activate( "map-guide-monster:2", undefined, 10 );
+	assert.notEqual( hud.guideWaypoint(), null );
+	hud.activate( "map-guide-monster:7", undefined, 10 );
+	assert.equal( hud.guideWaypoint(), null, "a dungeon pick leaves no point" );
+	// An area row's pick clears it as well.
+	hud.activate( "map-guide-monster:2", undefined, 10 );
+	assert.notEqual( hud.guideWaypoint(), null );
+	hud.activate( "map-guide-tab:area", undefined, 10 );
+	hud.activate( "map-guide-area:4", undefined, 10 );
+	assert.equal( hud.guideWaypoint(), null, "an area row clears the waypoint" );
+	hud.dispose();
+});
+
 test("the level filter does not reach the Monster tab", () => {
 	const hud = loadedTools( fixture(), true );
 	const mains = level =>
@@ -488,10 +642,10 @@ test("the guide's stock scrollbar: chat-window art, and the thumb drags the tree
 	let view = paint( hud );
 	for (
 		const art of [
-			"ifcommon/com_scroll_bar.png",
-			"chattingwnd/chat_arrow_up.png",
-			"chattingwnd/chat_arrow_down.png",
-			"ifcommon/com_scroll_button.png"
+			"ifcommon/com_scroll_bar.texture",
+			"chattingwnd/chat_arrow_up.texture",
+			"chattingwnd/chat_arrow_down.texture",
+			"ifcommon/com_scroll_button.texture"
 		]
 	) {
 		assert.ok( view.quads.some( quad => quad.texture.endsWith( "/interface/" + art ) ), art );
@@ -548,18 +702,107 @@ test("reverse return points are xy_returnicon buttons, the old sign without that
 		rect: /** @type {import("../../src/engine/contracts/ui").UiRect} */ ([ 100, 200, 16, 16 ])
 	} ];
 	const clip = /** @type {import("../../src/engine/contracts/ui").UiRect} */ ([ 0, 0, 800, 600 ]);
-	const art = reverseMapButtons( { points, clip, hover: null, has: () => true } );
+	const art = reverseMapButtons( { points, clip, screen: clip, hover: null, has: () => true } );
 	assert.deepEqual( art.images[0].rect, [ 92, 192, 32, 32 ], "centred on the point" );
 	assert.deepEqual( art.images[0].uv, [ 0, 0, .5, 1 ], "the strip's left half" );
-	assert.ok( art.images[0].texture.endsWith( "/worldmap/map/xy_returnicon.png" ) );
+	assert.ok( art.images[0].texture.endsWith( "/worldmap/map/xy_returnicon.texture" ) );
 	assert.deepEqual( art.hits.map( hit => [ hit.id, hit.rect ] ), [ [ "reverse-map-point:4", [ 92, 192, 32, 32 ] ] ] );
-	const hovered = reverseMapButtons( { points, clip, hover: "reverse-map-point:4", has: () => true } );
-	assert.ok( hovered.images[0].texture.endsWith( "xy_returnicon_focus.png" ) );
+	const hovered = reverseMapButtons( { points, clip, screen: clip, hover: "reverse-map-point:4", has: () => true } );
+	assert.ok( hovered.images[0].texture.endsWith( "xy_returnicon_focus.texture" ) );
 	assert.deepEqual( hovered.images[0].uv, [ 0, 0, 1, 1 ] );
-	const bare = reverseMapButtons( { points, clip, hover: null, has: () => false } );
-	assert.ok( bare.images[0].texture.endsWith( "wmap_sign_huntingpoint.png" ) );
+	const bare = reverseMapButtons( { points, clip, screen: clip, hover: null, has: () => false } );
+	assert.ok( bare.images[0].texture.endsWith( "wmap_sign_huntingpoint.texture" ) );
 	assert.deepEqual( bare.hits[0].rect, [ 100, 200, 16, 16 ] );
-	assert.ok( bare.paths.some( path => path.endsWith( "xy_returnicon.png" ) ), "the art is still asked for" );
+	assert.ok( bare.paths.some( path => path.endsWith( "xy_returnicon.texture" ) ), "the art is still asked for" );
+});
+
+test("an open dungeon flag's menu hangs its floors below the icon, 155 x 22 each", async () => {
+	const { reverseMapButtons } = await import( "../../src/engine/runtime/ui/hud/reverse-map-buttons.ts" );
+	const rect = /** @type {import("../../src/engine/contracts/ui").UiRect} */ ([ 100, 200, 16, 16 ]);
+	const clip = /** @type {import("../../src/engine/contracts/ui").UiRect} */ ([ 0, 0, 800, 600 ]);
+	const points = [ { point: { id: 1, name: "Jangan" }, rect }, {
+		point: { id: 5, name: "Tomb-King Shi", group: 2 },
+		rect: /** @type {import("../../src/engine/contracts/ui").UiRect} */ ([ 300, 200, 16, 16 ])
+	} ];
+	const floors = [ { id: 6, name: "Tomb of Qin-Shi Emperor lv.2" }, { id: 7, name: "Tomb of Qin-Shi Emperor lv.3" } ];
+	const shut = reverseMapButtons( { points, clip, screen: clip, hover: null, has: () => true } );
+	assert.deepEqual( shut.menu.labels, [], "no menu until the flag is clicked" );
+	const open = reverseMapButtons( {
+		points,
+		menu: { group: 2, floors },
+		clip,
+		screen: clip,
+		hover: "reverse-map-floor:7",
+		has: () => true
+	} );
+	// The flag's icon is [292, 192, 32, 32]: the menu starts 4 px below its
+	// bottom-left corner, its first entry 1 px into it (v1.188 0x6973a5, 0x631d60).
+	assert.deepEqual( open.menu.hits.map( hit => [ hit.id, hit.rect ] ), [
+		[ "reverse-map-floor:6", [ 292, 229, 155, 22 ] ],
+		[ "reverse-map-floor:7", [ 292, 251, 155, 22 ] ]
+	] );
+	assert.deepEqual( open.menu.labels.map( label => label.value ), floors.map( floor => floor.name ) );
+	assert.ok( open.menu.images[0].texture.endsWith( "/worldmap/map/map_return.texture" ) );
+	assert.ok(
+		open.menu.images[1].texture.endsWith( "/worldmap/map/map_return_focus.texture" ),
+		"the hovered entry's focus face"
+	);
+	const bare = reverseMapButtons( {
+		points,
+		menu: { group: 2, floors },
+		clip,
+		screen: clip,
+		hover: null,
+		has: () => false
+	} );
+	assert.equal( bare.menu.images[0].texture, "", "a plain plate without the later client's art" );
+	assert.deepEqual( bare.menu.hits[0].rect, [ 300, 221, 155, 22 ], "below the old sign's own rect" );
+	const elsewhere = reverseMapButtons( {
+		points: points.slice( 0, 1 ),
+		menu: { group: 2, floors },
+		clip,
+		screen: clip,
+		hover: null,
+		has: () => true
+	} );
+	assert.deepEqual( elsewhere.menu.labels, [], "a flag off the page shows no menu" );
+});
+
+test("a floor menu past the map's edge is seen whole and answers only where it is seen", async () => {
+	const { reverseMapButtons } = await import( "../../src/engine/runtime/ui/hud/reverse-map-buttons.ts" );
+	const ui =
+		/** @type {(rect: [number, number, number, number]) => import("../../src/engine/contracts/ui").UiRect} */ (
+			rect => rect
+		);
+	// The flag sits near the map pane's bottom edge (the pane ends at y 260),
+	// with a second point half outside its right edge (it ends at x 400).
+	const points = [
+		{ point: { id: 5, name: "Tomb-King Shi", group: 2 }, rect: ui( [ 300, 200, 16, 16 ] ) },
+		{ point: { id: 9, name: "Edge" }, rect: ui( [ 392, 100, 16, 16 ] ) }
+	];
+	const floors = [ { id: 6, name: "B1" }, { id: 7, name: "B2" }, { id: 8, name: "B3" } ];
+	const open = reverseMapButtons( {
+		points,
+		menu: { group: 2, floors },
+		clip: ui( [ 0, 0, 400, 260 ] ),
+		screen: ui( [ 0, 0, 800, 600 ] ),
+		hover: null,
+		has: () => true
+	} );
+	// The v1.188 popup is its own window: every entry is drawn on the
+	// screen's clip, not the pane's, and each one answers where it stands.
+	assert.deepEqual( open.menu.hits.map( hit => hit.rect[1] ), [ 229, 251, 273 ] );
+	assert.ok( open.menu.images.every( quad => quad.clip?.[3] === 600 ), "drawn past the pane" );
+	// The half-hidden icon answers only over its visible half.
+	assert.deepEqual( open.hits.find( hit => hit.id === "reverse-map-point:9" )?.rect, [ 384, 92, 16, 32 ] );
+	const gone = reverseMapButtons( {
+		points: [ { point: { id: 9, name: "Edge" }, rect: ui( [ 440, 100, 16, 16 ] ) } ],
+		clip: ui( [ 0, 0, 400, 260 ] ),
+		screen: ui( [ 0, 0, 800, 600 ] ),
+		hover: null,
+		has: () => true
+	} );
+	assert.deepEqual( gone.hits, [], "an icon wholly outside the pane takes no click" );
 });
 
 test("a long row name ends in an ellipsis with the whole name on hover, and gives up the badge first", () => {

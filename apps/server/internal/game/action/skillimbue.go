@@ -24,11 +24,12 @@ instantActivitySkill
 
 A skill the press runs at once through acceptInstantSelfEffect, before the
 command queue (natively non-attack activity skills dispatch first): an
-instant self effect or a weapon imbue.
+instant self effect, a weapon imbue, or an instant ignore-defense buff.
 ================
 */
 func instantActivitySkill(skill enterworld.SkillRow) bool {
-	return skill.InstantSelfEffectPinned || skill.Imbue.Pinned
+	return skill.InstantSelfEffectPinned || skill.Imbue.Pinned ||
+		skill.TimedEffect.Pinned && skill.TimedEffect.IgnoreDefense != 0 && !skill.QueuedActivity()
 }
 
 // A zero-action-duration skill still owns admission, MP, cooldown, an accepted
@@ -41,7 +42,7 @@ acceptInstantSelfEffect
 func (rt *Runtime) acceptInstantSelfEffect(division string, character, snapshot *enterworld.Character, cast wire.SkillAction, skill enterworld.SkillRow) OpResult {
 	instantShape := instantActivitySkill(skill) && !skill.ChainSub
 	selfOnly := !cast.HasTarget && !cast.HasGroundTarget
-	casterReady := enterworld.CharacterAlive(snapshot) && enterworld.SkillLearned(snapshot, skill.ID)
+	casterReady := enterworld.CharacterAlive(snapshot) && enterworld.SkillUsable(snapshot, skill)
 	if !instantShape || !selfOnly || !casterReady {
 		return OpResult{DiagnosticRefusal: "instant-effect-admission-refused"}
 	}
@@ -62,7 +63,10 @@ func (rt *Runtime) acceptInstantSelfEffect(division string, character, snapshot 
 	if _, _, err := combat.PlayerStats(snapshot, rt.statCatalogs()); err != nil {
 		return OpResult{DiagnosticRefusal: "instant-effect-loadout-invalid"}
 	}
-	if _, code := rt.instantSelfEffectCost(division, snapshot, skill, now); code != 0 {
+	// Read before the door: the guild read inside it would deadlock
+	// (admitContext.FortressRole).
+	role := rt.guildFortressRole(division, snapshot)
+	if _, code := rt.instantSelfEffectCost(division, snapshot, skill, now, role); code != 0 {
 		return offensiveRefusal(code)
 	}
 	rider, ok := rt.skillDurationRider(division, snapshot, skill)
@@ -78,10 +82,10 @@ func (rt *Runtime) acceptInstantSelfEffect(division string, character, snapshot 
 		label = "skill-weapon-imbue"
 	}
 	if !rt.deps.Update(character, label, func() bool {
-		if !enterworld.CharacterAlive(character) || !enterworld.SkillLearned(character, skill.ID) {
+		if !enterworld.CharacterAlive(character) || !enterworld.SkillUsable(character, skill) {
 			return false
 		}
-		cost, code := rt.instantSelfEffectCost(division, character, skill, now)
+		cost, code := rt.instantSelfEffectCost(division, character, skill, now, role)
 		refusal = code
 		if code != 0 {
 			return false
@@ -92,7 +96,7 @@ func (rt *Runtime) acceptInstantSelfEffect(division string, character, snapshot 
 			return false
 		}
 		var ok bool
-		effects, ok = rt.commitCharacterEffect(division, character, skill, effectToken, statuseffect.StateActive, false, EffectPresentation{Phase: 2, Rider: rider}, now)
+		effects, ok = rt.commitCharacterEffect(division, character, skill, effectToken, statuseffect.StateActive, false, EffectPresentation{Phase: 1, Rider: rider}, now)
 		if !ok {
 			return false
 		}
@@ -139,13 +143,13 @@ movement rows and the SKILL_MALL_PET_SKILL rows are 0xFF/0xFF without reqi
 and pass it unchanged.
 ================
 */
-func (rt *Runtime) instantSelfEffectCost(division string, c *enterworld.Character, skill enterworld.SkillRow, now int64) (int64, uint16) {
+func (rt *Runtime) instantSelfEffectCost(division string, c *enterworld.Character, skill enterworld.SkillRow, now int64, role uint8) (int64, uint16) {
 	cost, code := rt.offensiveCost(division, c, skill, now)
 	if code == 0x3003 || code == 0x3005 {
 		// An unparsed row or a cooling skill answers before the weapon.
 		return cost, code
 	}
-	if refusal := skillEquipmentRefusal(c, rt.statCatalogs().Items, skill); refusal != 0 {
+	if refusal := skillEquipmentRefusal(c, rt.statCatalogs().Items, skill, role); refusal != 0 {
 		return 0, refusal
 	}
 	return cost, code
@@ -230,6 +234,21 @@ func (rt *Runtime) resolvePlayerImpactBehindWall(division, name string, skill en
 	result := split.Defender
 	// A blocked impact takes no imbue share.
 	if err != nil || skill.Attack.Value5 == 0 || result.Blocked {
+		return split, err
+	}
+	// A monster-shaped attacker's hit is its level-scaled amount alone;
+	// no imbue share joins it.
+	if shaped := rt.findCharacter(division, name); shaped != nil && shaped.TransformMode == 1 {
+		return split, err
+	}
+	// A fortress weapon's hit is its hit group's amount alone; no
+	// imbue share joins it.
+	if rt.fortressArmed(division, name) {
+		return split, err
+	}
+	// A hit on a fortress structure is the target-side hit group's
+	// amount alone; no imbue share joins it.
+	if defender.Structure {
 		return split, err
 	}
 	imbue, imbueAbnormal := rt.activeWeaponImbue(division, name, nowMs)

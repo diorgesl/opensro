@@ -16,11 +16,14 @@ import { defined } from "../helpers/defined.mjs";
 import { uiFixture, fontAtlas } from "../helpers/ui-fixture.mjs";
 const { emptyStall, stallRequest, stallFrame } = await import( "../../src/engine/foundation/gameplay/stall.ts" );
 const { stallTradingPresentation } = await import( "../../src/engine/runtime/ui/hud/stall-hud.ts" );
+const { POPUP_LIST_HOVER_BAR, POPUP_LIST_HOVER_TEXT, POPUP_LIST_PRESSED_TEXT, popupListRowBar } = await import(
+	"../../src/engine/foundation/ui/combo-box.ts"
+);
 
 const ICON_ROOT = "/assets/images/Media_extracted/interface/stall/";
-const ITEM_ICON = "/assets/images/Media_extracted/icon/item/etc/hp_potion_01.png";
-const PRICE_BACKGROUND = "/assets/images/Media_extracted/interface/messagebox/msgbox_iteminfo.png";
-const CHAT_BACKGROUND = "/assets/images/Media_extracted/interface/ifcommon/bg_tile/com_bg_tile_e.png";
+const ITEM_ICON = "/assets/images/Media_extracted/icon/item/etc/hp_potion_01.texture";
+const PRICE_BACKGROUND = "/assets/images/Media_extracted/interface/messagebox/msgbox_iteminfo.texture";
+const CHAT_BACKGROUND = "/assets/images/Media_extracted/interface/ifcommon/bg_tile/com_bg_tile_e.texture";
 // Chat module interiors and ifstall display inside its 12px frame, relative to the stall.
 const STALL_INTERIORS = [
 	{ name: "message", rect: [ 34, 369, 281, 86 ] },
@@ -61,7 +64,9 @@ function assertStallBackgrounds( quads, origin ) {
 	const backgrounds = quads.flatMap( quad => {
 		if ( !quad.color.every( channel => channel === 1 ) ) return [];
 		if ( quad.texture === CHAT_BACKGROUND ) return [ quad ];
-		if ( quad.texture !== ICON_ROOT + "stl_slot_02.png" && quad.texture !== ICON_ROOT + "stl_slot_05.png" ) {
+		if (
+			quad.texture !== ICON_ROOT + "stl_slot_02.texture" && quad.texture !== ICON_ROOT + "stl_slot_05.texture"
+		) {
 			return [];
 		}
 		assert.deepEqual( quad.rect.slice( 2 ), SLOT_IMAGE_SIZE, "slot artwork retains its native extent" );
@@ -176,19 +181,19 @@ for ( const owner of [ true, false ] ) {
 				memberNames.map( glyphWindows ),
 				"roster paints the owner, known visitors in packet order, and the local visitor once"
 			);
-			assert.equal( quads.filter( row => row.texture === ICON_ROOT + "stl_slot_02.png" ).length, 1 );
-			assert.equal( quads.filter( row => row.texture === ICON_ROOT + "stl_slot_05.png" ).length, 9 );
+			assert.equal( quads.filter( row => row.texture === ICON_ROOT + "stl_slot_02.texture" ).length, 1 );
+			assert.equal( quads.filter( row => row.texture === ICON_ROOT + "stl_slot_05.texture" ).length, 9 );
 			assert.ok( f.hasText( "12,345" ), "price uses native three-digit grouping" );
-			const expected = ICON_ROOT + `stl_condition_icon_${open ? "01" : "02"}.png`;
+			const expected = ICON_ROOT + `stl_condition_icon_${open ? "01" : "02"}.texture`;
 			assert.ok( quads.some( row => row.texture === expected ), expected );
 			assert.ok(
-				!quads.some( row => row.texture === ICON_ROOT + `stl_condition_icon_${open ? "02" : "01"}.png` )
+				!quads.some( row => row.texture === ICON_ROOT + `stl_condition_icon_${open ? "02" : "01"}.texture` )
 			);
 			assert.ok(
 				quads.some( row => row.texture === ITEM_ICON && row.color[3] === (!owner && !open ? 128 / 255 : 1) )
 			);
 			assert.ok(
-				!f.requested.includes( ICON_ROOT + "stl_condition_icon_1.png" ),
+				!f.requested.includes( ICON_ROOT + "stl_condition_icon_1.texture" ),
 				"authored placeholder is never requested"
 			);
 			const presentation = stallTradingPresentation( owner, open );
@@ -198,7 +203,7 @@ for ( const owner of [ true, false ] ) {
 			for ( let i = 0; i < 20; i++ ) frame = f.ui.step( f.state, now += 100 ) ?? frame;
 			const emptyQuads = f.scenes.at( -1 )?.quads ?? [];
 			assertStallBackgrounds( emptyQuads, origin );
-			assert.equal( emptyQuads.filter( quad => quad.texture === ICON_ROOT + "stl_slot_05.png" ).length, 10 );
+			assert.equal( emptyQuads.filter( quad => quad.texture === ICON_ROOT + "stl_slot_05.texture" ).length, 10 );
 		}
 	});
 }
@@ -491,9 +496,9 @@ test("stall prompts use native edits, item artwork and nonoverlapping confirmati
 			} else f.ui.event( { kind: "activate", id: kind === "buy" ? "stall-slot:0" : "stall-trading" } );
 			draw();
 			const quads = f.products.at( -1 )?.quads ?? [],
-				corners = quads.filter( quad => quad.texture.endsWith( "/msgbox2_window_left_up.png" ) ),
+				corners = quads.filter( quad => quad.texture.endsWith( "/msgbox2_window_left_up.texture" ) ),
 				corner = corners.at( -1 ),
-				bottom = quads.filter( quad => quad.texture.endsWith( "/msgbox2_window_right_down.png" ) ).at( -1 );
+				bottom = quads.filter( quad => quad.texture.endsWith( "/msgbox2_window_right_down.texture" ) ).at( -1 );
 			assert.ok( corner && bottom && control( "stall-prompt-ok" ), `${kind} opens its question` );
 			const left = corner.rect[0],
 				top = corner.rect[1],
@@ -730,4 +735,61 @@ test("an open stall network combo shows twelve rows at the font height plus four
 	assert.equal( short.rows.length, 3 );
 	assert.deepEqual( short.rows[2], { index: 2, rect: [ 104, 106, 88, 16 ] } );
 	assert.equal( short.track, undefined );
+});
+
+/*
+================
+argb
+
+A native 0xAARRGGBB colour as the renderer's [r, g, b, a].
+================
+*/
+function argb( value ) {
+	return [ (value >>> 16 & 255) / 255, (value >>> 8 & 255) / 255, (value & 255) / 255, (value >>> 24 & 255) / 255 ];
+}
+
+test("the stall network's combo rows hover pale yellow over a blue bar and press blue, as the original (#4403)", () => {
+	// 536E20: CIFListCtrl_SetRowStateColors (523CD0) state 1 0xFFFFFF80 and
+	// state 2 0xFF8080FF; CIFListCtrl_SetHoverBarColor (523D30) 0xFF8080FF.
+	assert.deepEqual( [ ...POPUP_LIST_HOVER_TEXT ], argb( 0xFFFFFF80 ) );
+	assert.deepEqual( [ ...POPUP_LIST_PRESSED_TEXT ], argb( 0xFF8080FF ) );
+	assert.deepEqual( [ ...POPUP_LIST_HOVER_BAR ], argb( 0xFF8080FF ) );
+	// The bar spans the row's client width at the text height, centred in
+	// the pitch (font 12, pitch 16).
+	assert.deepEqual( popupListRowBar( [ 104, 224, 92, 16 ], 12 ), [ 104, 226, 92, 12 ] );
+});
+
+test("an open stall network combo draws the hover bar behind the row under the cursor only (#4403)", () => {
+	const fixture = uiFixture();
+	try {
+		let time = 0, published;
+		const draw = () => {
+			for ( let i = 0; i < 4; i++ ) published = fixture.ui.step( fixture.state, ++time * 100 ) ?? published;
+			assert.equal( fixture.ui.stats().error, null );
+			return defined( published );
+		};
+		fixture.state.gameplay.stall = /** @type {any} */ ({
+			network: { open: true, rows: [], page: 0, pages: 1 }
+		});
+		draw();
+		fixture.ui.event( { kind: "activate", id: "stall-net-combo:41" } );
+		const opened = draw();
+		const row = defined( opened.controls.find( c => c.id === "stall-net-choice:1" ) );
+		const bars = () =>
+			defined( fixture.scenes.at( -1 ) ).quads.filter( q =>
+				q.texture === "" && q.color[0] === POPUP_LIST_HOVER_BAR[0] && q.color[2] === POPUP_LIST_HOVER_BAR[2] &&
+				q.color[1] === POPUP_LIST_HOVER_BAR[1]
+			);
+		assert.equal( bars().length, 0, "no bar before the cursor is on a row" );
+		fixture.ui.event( { kind: "hover", id: row.id } );
+		draw();
+		const drawn = bars();
+		assert.equal( drawn.length, 1 );
+		const [x, y, w, h] = defined( drawn[0] ).rect;
+		assert.equal( x, row.rect[0] );
+		assert.equal( w, row.rect[2] );
+		assert.ok( y >= row.rect[1] && y + h <= row.rect[1] + row.rect[3], "inside the hovered row" );
+	} finally {
+		fixture.dispose();
+	}
 });

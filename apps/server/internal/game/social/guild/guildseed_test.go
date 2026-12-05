@@ -98,13 +98,19 @@ func (s staticGuildStore) LeaveGuild(string, int64) (enterworld.GuildRemovalResu
 // DissolveGuildAs completes the enterworld.GuildStore contract the break
 // door added. DECISION: inert false, matching this fake's other write
 // doors (the seed tests read, never mutate).
-func (s staticGuildStore) DissolveGuildAs(string, int64) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
+func (s staticGuildStore) DissolveGuildAs(string, int64, bool) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
 	return enterworld.GuildSnapshot{}, enterworld.GuildRefusalUpdateRejected
 }
 
 // DonateGuildPoints completes the contract the GP-donate door added -
 // inert like the other write doors.
 func (s staticGuildStore) DonateGuildPoints(string, int64, uint32) (enterworld.GuildDonationResult, enterworld.GuildRefusal) {
+	return enterworld.GuildDonationResult{}, enterworld.GuildRefusalUpdateRejected
+}
+
+// CreditGuildPoints completes the contract the GP-accrual door added -
+// inert like the other write doors.
+func (s staticGuildStore) CreditGuildPoints(string, int64, uint32) (enterworld.GuildDonationResult, enterworld.GuildRefusal) {
 	return enterworld.GuildDonationResult{}, enterworld.GuildRefusalUpdateRejected
 }
 
@@ -130,6 +136,14 @@ func (s staticGuildStore) TransactGuildStorageAs(string, int64, func(*domain.Cha
 
 func (s staticGuildStore) LevelUpGuildAs(string, int64) (enterworld.GuildSnapshot, enterworld.GuildRefusal) {
 	return enterworld.GuildSnapshot{}, enterworld.GuildRefusalUpdateRejected
+}
+
+func (s staticGuildStore) GuildGPHistory(string, int64) []domain.GuildGPHistoryEntry {
+	return nil
+}
+
+func (s staticGuildStore) RecordGuildGPSpend(string, int64, domain.GuildGPHistoryEntry) bool {
+	return false
 }
 
 // oracle32C4 hand-rolls the pinned 0x32C4 layout (client fold

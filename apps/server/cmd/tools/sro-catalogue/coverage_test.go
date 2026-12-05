@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"opensro.online/server/internal/testsupport/clientdata"
 	"os"
 	"strconv"
 	"strings"
@@ -310,6 +311,7 @@ unit test that proves each of those readers instead.
 */
 func TestModelledSettingsMoveTheOutput(t *testing.T) {
 	tier.Long(t, "every modelled catalogue setting moves the output it feeds")
+	clientdata.RequireNativeGameData(t)
 	for _, s := range shardsettings.Settings {
 		t.Setenv(s.Env, "")
 	}
@@ -344,10 +346,15 @@ func TestModelledSettingsMoveTheOutput(t *testing.T) {
 		{"SRO_ABOVE_DEGREE9_DROPS_OFF", "on", nil, "droptables", ""},
 		{"SRO_SUN_EVENT_ONLY", "on", nil, "droptables", ""},
 		{"SRO_SUN_DROP_RATE", "5", growth, "droptables", ""},
+		{"SRO_SUN_CURVE_FIX", "on", growth, "droptables", ""},
 		{"SRO_UNIQUE_GAP_EXEMPT", "off", nil, "droptables", ""},
 		{"SRO_UNIQUE_POP_TICKET", "off", nil, "droptables", ""},
 		{"SRO_UNIQUE_MAX_LEVEL_LOOT", "on", nil, "droptables", ""},
 		{"SRO_UNIQUE_SEAL_DROPS", "on", nil, "droptables", ""},
+		{"SRO_STR_INT_UNIQUES", "on", nil, "monsters", ""},
+		// At the default cap 90 the shipped Qin-Shi tomb's ordinary
+		// monsters (95-100) move down to 89.
+		{"SRO_MOB_LEVEL_CLAMP", "on", nil, "monsters", ""},
 		{"SRO_BETA_MASTERY", "on", nil, "levels", ""},
 		{"SRO_BETA_GROWTH_BANDS", "1-110:2", growth, "quests", ""},
 		{"SRO_LEVEL_CAP", "110", nil, "levels", ""},
@@ -355,7 +362,8 @@ func TestModelledSettingsMoveTheOutput(t *testing.T) {
 		{"SRO_TRADE_TIERS", "off", nil, "items", ""},
 		{"SRO_SHOP_EXTRA_GOODS", "off", nil, "shops", ""},
 		{"SRO_JANGAN_ALCHEMY_SHOP", "off", nil, "shops", ""},
-		{"SRO_JANGAN_XL_POTIONS", "off", nil, "shops", ""},
+		{"SRO_TOWN_XL_POTIONS", "off", nil, "shops", ""},
+		{"SRO_ABOVE_DEGREE9_GOODS_OFF", "on", nil, "shops", ""},
 		{"SRO_TRADE_ROUTE_DONWHANG_PERCENT", "150", nil, "trade", ""},
 		{"SRO_TRADE_ROUTE_HOTAN_PERCENT", "160", nil, "trade", ""},
 		{"SRO_TRADE_ROUTE_SAMARKAND_PERCENT", "170", nil, "trade", ""},
@@ -363,6 +371,7 @@ func TestModelledSettingsMoveTheOutput(t *testing.T) {
 		{"SRO_CAP110_MONSTERS", "on", map[string]string{"SRO_ALEXANDRIA": "on"}, "monsters", "cap110-monsters.txt"},
 		{"SRO_PHARAOH_TOMB", "on", nil, "monsters", "SRO_PHARAOH_TOMB requires"},
 		{"SRO_CAP110_TEMPLE", "on", nil, "monsters", "SRO_CAP110_TEMPLE requires"},
+		{"SRO_FORGOTTEN_WORLD_ENTRY", "on", nil, "monsters", "SRO_FORGOTTEN_WORLD_ENTRY requires"},
 		{"SRO_SKYTEMPLE", "on", nil, "monsters", "skytemple population"},
 		{"SRO_ROC", "on", nil, "monsters", "roc population"},
 		{"SRO_ARABIA", "on", nil, "monsters", "arabia population"},
@@ -374,6 +383,8 @@ func TestModelledSettingsMoveTheOutput(t *testing.T) {
 		{"SRO_PHARAOH_TEMPLE", "on", nil, "monsters", "pharaoh-temple.txt"},
 		{"SRO_JUPITER_TEMPLE", "on", nil, "monsters", "SRO_JUPITER_TEMPLE requires"},
 		{"SRO_QINSHI_TOMB", "off", nil, "monsters", ""},
+		{"SRO_JANGAN_CAVE_EXTRA_NESTS", "on", nil, "monsters", ""},
+		{"SRO_ALEXANDRIA_EXTRA_NESTS", "on", nil, "monsters", "SRO_CAP110_MONSTERS"},
 		{"SRO_ALEXANDRIA", "on", nil, "npcs-alexandria", ""},
 		{"SRO_HALLOWEEN_EVENT", "on", map[string]string{"SRO_HALLOWEEN_EVENT_WINDOW": halloweenWindow}, "events", ""},
 		{"SRO_HALLOWEEN_EVENT_WINDOW", "2026-10-25T00:00:00Z/2026-11-16T00:00:00Z",
@@ -386,10 +397,15 @@ func TestModelledSettingsMoveTheOutput(t *testing.T) {
 	// over the shipped data can show, and the test that proves the
 	// reader instead. Every other modelled setting flips above.
 	flipUnitProven := map[string]string{
+		"SRO_NASRUN":                    "commerce.TestNasrunGoodsFollowTheSwitch proves both switches gate the optional imported token goods",
+		"SRO_NASRUN_UNIQUE_DROPS":       "commerce.TestNasrunGoodsFollowTheSwitch proves both switches gate the optional imported token goods",
+		"SRO_HIGH_LEVEL_SEALS":          "the rows are pinned by the loot package's TestHighLevelSealsFillOnlyTheEmptyRowsWithTheLevelsStar and the env read by its TestHighLevelSealsFromEnv; the shipped fixture has no monster above level 94, so no drop table can differ",
 		"SRO_CAP110_LEVEL100":           "the level-100 slice's admission is pinned by the monster package's TestCap110Level100SliceFollowsItsFlag; over the shipped data the cap-110 build refuses before the slice can differ",
 		"SRO_PHARAOH_TOMB_GEAR_RATE":    "the modelled counts are pinned by the catalogue package's TestPharaohGearRateScalesTheTombDrops and the env read by the monster package's TestAppendPharaohTombReadsTheGearRate; over the shipped data the tomb build refuses before the rate can differ",
 		"SRO_ALEXANDRIA_HIDE_D11_GOODS": "the withholding is pinned by the commerce package's TestWithholdAlexandriaD11 and the env read by its TestAlexandriaHideD11GoodsFromEnv; over the shipped data no Alexandria shop tab exists, so no shop output can differ",
+		"SRO_SHIPWRECK_FROM_90":         "the band is pinned by the temple package's TestShipwreckFrom90LowersOnlyTheLowerShipwreck and the Hole and gate by the action package's TestShipwreckFrom90AdmitsTheLevelCap; it changes only an entry check, so no catalogue output can differ",
 		"SRO_EXPORT_WORLD":              "the admission is pinned by the monster package's TestAppendExportWorldAdmitsOnlyTheIndex and the exportworld package's TestLoadAdmitsWhatTheManifestNames; over the shipped data no area is packed, so no monster output can differ",
+		"SRO_BAGHDAD_DUNGEON":           "the dungeon slice's admission is pinned by the monster package's TestArabiaDungeonFollowsItsOwnSwitch and TestBaghdadDungeonFlagWords; over the shipped data the arabia population is absent, so the catalogue build refuses before the slice can differ",
 	}
 	flipped := map[string]bool{}
 	for _, flip := range flips {

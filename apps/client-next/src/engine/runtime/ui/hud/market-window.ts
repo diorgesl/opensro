@@ -24,6 +24,7 @@ market.ts); this file only lays them out (market-hud.ts holds the drafts).
 ===========================================================================
 */
 import type { MarketRow } from "@/engine/contracts/market";
+import { nativeImage } from "@/engine/foundation/assets/native-image-path";
 import type { UiQuad, UiRect } from "@/engine/contracts/ui";
 import {
 	marketAmount,
@@ -31,6 +32,7 @@ import {
 	MARKET_PRICE_DIGITS,
 	marketTimeLeft
 } from "@/engine/foundation/gameplay/market";
+import { EARNED_SILK_CAPTION, silkWalletHelp } from "@/engine/foundation/ui/mall-wallet";
 import type { UiAuthoredFrame } from "../frame/frame-contract";
 import {
 	MARKET_SORT_ORDER,
@@ -63,6 +65,7 @@ import {
 	priceText,
 	REFUSED,
 	RIGHT_LEFT,
+	SILK,
 	STRIPE,
 	WIDTH
 } from "./market-window-pen";
@@ -71,7 +74,7 @@ import { sideColumn } from "./market-window-side";
 export type { MarketPaint, MarketWindowView } from "./market-window-pen";
 
 // The search line: the name field, the dropdowns and the Search button.
-const QUERY_WIDTH = 130;
+const QUERY_WIDTH = 92;
 const SEARCH_WIDTH = 56;
 const MENU_GAP = 4;
 const MENU_ROW = 20;
@@ -81,7 +84,7 @@ const MENU_CURRENT: UiQuad["color"] = [ .2, .25, .3, 1 ];
 const MENU_HOVER: UiQuad["color"] = [ .12, .14, .17, 1 ];
 // The body's tile: the NPC talk window's on the same mframe (com_bg_tile_d),
 // dark enough to meet the frame's inner edge art without a seam.
-const WINDOW_TILE = IFCOMMON + "bg_tile/com_bg_tile_d.png";
+const WINDOW_TILE = nativeImage( IFCOMMON + "bg_tile/com_bg_tile_d.ddj" );
 // The Price header's sort mark: two triangles of four pixel rows in a
 // 10-pixel box, set this far right of the caption.
 const SORT_TRIANGLE_ROWS = 4;
@@ -159,12 +162,46 @@ export function drawMarketWindow( frame: UiAuthoredFrame, frameDraw: MarketPaint
 	} );
 	frameDraw.closeButton( frame, px + WIDTH - 26, py + 10, "market-close" );
 	const pen = penOf( frame, frameDraw, view, px, py );
-	pen.text(
-		`Gold: ${marketAmount( view.gold )}  ·  Silk: ${marketAmount( view.market?.mine?.silk ?? 0 )}`,
-		[ px + WIDTH - 340, py + 8, 300, 22 ],
-		GOLD,
-		2
-	);
+	// Every balance labelled on its own (#4480): caption and amount side
+	// by side along the title band, the two Silk balances carrying the
+	// mall wallet's hover help (foundation/ui/mall-wallet.ts is the one
+	// owner of that text; this window invents no second wording).
+	const mine = view.market?.mine;
+	const wallet = [
+		{ id: "market-wallet-gold", caption: "Gold", amount: marketAmount( view.gold ), color: GOLD, help: "" },
+		{
+			id: "market-wallet-silk",
+			caption: "Silk",
+			amount: marketAmount( mine?.silk ?? 0 ),
+			color: SILK,
+			help: silkWalletHelp( "silk", false )
+		},
+		{
+			id: "market-wallet-earned",
+			caption: EARNED_SILK_CAPTION,
+			amount: marketAmount( mine?.earnedSilk ?? 0 ),
+			color: SILK,
+			help: silkWalletHelp( "earned", false )
+		}
+	] as const;
+	let walletRight = px + WIDTH - 40;
+	for ( const row of [ ...wallet ].reverse() ) {
+		const amountWidth = frame.text.run( row.amount ).width;
+		const captionWidth = frame.text.run( row.caption ).width;
+		const left = walletRight - amountWidth - 6 - captionWidth;
+		pen.text( row.caption, [ left, py + 8, captionWidth + 2, 22 ], DIM );
+		pen.text( row.amount, [ walletRight - amountWidth, py + 8, amountWidth, 22 ], row.color, 2 );
+		if ( row.help ) {
+			pen.frame.controls.push( {
+				id: row.id,
+				kind: "region",
+				label: row.help,
+				helpText: row.help,
+				rect: [ left, py + 8, walletRight - left, 22 ]
+			} );
+		}
+		walletRight = left - 18;
+	}
 	// The column rule between the listings and the seller's side.
 	frameDraw.rect( frame, {
 		r: [ px + RIGHT_LEFT - MARGIN / 2, py + CHIP_TOP, 1, HEIGHT - CHIP_TOP - 12 ],
@@ -206,7 +243,7 @@ function browseColumn( pen: Pen ) {
 		);
 		x += width + 4;
 	}
-	// The search line: the name, the five dropdowns (filterMenus) and Search.
+	// The search line: the name, the six dropdowns (filterMenus) and Search.
 	const y = py + FILTER_TOP;
 	pen.field( "market-query", hud.query, [ left, y, QUERY_WIDTH, BUTTON_HEIGHT ], "Search items...", 64 );
 	for ( const menu of filterMenus( hud ) ) {
@@ -382,32 +419,56 @@ function filterMenus( hud: MarketHudState ) {
 		current: string;
 		choices: readonly [string, string][];
 	}[] = [
-		{ name: "degree", label: "Degree", width: 88, current: String( hud.degree ), choices: degrees },
+		{ name: "degree", label: "Degree", width: 80, current: String( hud.degree ), choices: degrees },
 		{
 			name: "race",
 			label: "Race",
-			width: 88,
+			width: 80,
 			current: hud.race,
 			choices: [ [ "", "All races" ], [ "ch", "Chinese" ], [ "eu", "European" ] ]
 		},
 		{
 			name: "rarity",
 			label: "Rarity",
-			width: 88,
+			width: 84,
 			current: hud.rarity,
-			choices: [ [ "", "All rarities" ], [ "sealed", "Sealed" ], [ "normal", "Normal" ] ]
+			choices: [
+				[ "", "All rarities" ],
+				[ "sealed", "Any seal" ],
+				[ "star", "Seal of Star" ],
+				[ "moon", "Seal of Moon" ],
+				[ "sun", "Seal of Sun" ],
+				[ "normal", "Normal" ]
+			]
+		},
+		{
+			// The body armour types: Chinese garment, protector and armor,
+			// European robe, light and heavy armor (TypeID3 1-3, 9-11).
+			name: "armor",
+			label: "Armour type",
+			width: 88,
+			current: hud.armor,
+			choices: [
+				[ "", "All types" ],
+				[ "garment", "Garment" ],
+				[ "protector", "Protector" ],
+				[ "armor", "Armor" ],
+				[ "robe", "Robe" ],
+				[ "light", "Light armor" ],
+				[ "heavy", "Heavy armor" ]
+			]
 		},
 		{
 			name: "currency",
 			label: "Currency",
-			width: 96,
+			width: 84,
 			current: hud.currency,
 			choices: [ [ "", "Gold + Silk" ], [ "gold", "Gold" ], [ "silk", "Silk" ] ]
 		},
 		{
 			name: "sort",
 			label: "Sort",
-			width: 104,
+			width: 84,
 			current: hud.sort,
 			choices: MARKET_SORT_ORDER.map( sort => [ sort, SORT_CAPTIONS[sort] ] as [string, string] )
 		}
@@ -562,7 +623,14 @@ function dialogBox( pen: Pen ) {
 		const price = marketPriceValue( dialog.price );
 		ready = price >= 1 && price < listing.price;
 	} else {
-		pen.text( "Where should the item go?", [ x + 16, y + 80, DIALOG_WIDTH - 32, 20 ], DIM );
+		// Which balance pays, before the buyer commits (#4480): a Silk
+		// price draws Earned Silk first, then Silk (#4133).
+		pen.text(
+			listing.currency === "silk" ? "Paid from Earned Silk first, then Silk." : "Paid from your Gold.",
+			[ x + 56, y + 70, DIALOG_WIDTH - 72, 14 ],
+			DIM
+		);
+		pen.text( "Where should the item go?", [ x + 16, y + 88, DIALOG_WIDTH - 32, 20 ], DIM );
 	}
 	destinationButtons( pen, "market-dialog-to:", dialog.to, x + 16, y + 106 );
 	pen.button( "market-dialog-cancel", "Cancel", x + DIALOG_WIDTH - 172, y + DIALOG_HEIGHT - 34, 76 );

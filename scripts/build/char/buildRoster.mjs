@@ -48,22 +48,18 @@ import { defaultAttachedMotionRequests } from "./attachedMotionClips.mjs";
 import { buildEquipmentVisuals } from "./buildEquipmentVisuals.mjs";
 import { resolveRoster } from "./resolveCharRoster.mjs";
 import { parseAttachPartLink } from "./formats.mjs";
-import { dataRoot, loadDataAsset } from "../shared/jmxAssetIO.mjs";
+import { loadDataAsset } from "../shared/jmxAssetIO.mjs";
 import { runGraph } from "../graph/graph.mjs";
 import { openStore } from "../graph/store.mjs";
 import { claimPublicFile } from "../shared/publicationLedger.mjs";
 import { writeJsonIfChangedSync } from "../shared/jsonOut.mjs";
-import { convertTextureTrees } from "../shared/convertImagesRunner.mjs";
-import { isMainScript } from "../shared/fsUtils.mjs";
 import { quatMultiply, quatRotateVector } from "../shared/math3d.mjs";
-import { refreshPrecompressedSidecars } from "../generatedManifestSidecars.mjs";
-import { gameRoot, imageSourceRoot, publicAssetsRoot, retailTextdataRoot } from "../world/paths.mjs";
+import { gameRoot, modelReadRoots, publicAssetsRoot } from "../world/paths.mjs";
 
 const MODULE_FILE = fileURLToPath( import.meta.url );
-const textdataDir = retailTextdataRoot;
 const publicAssets = publicAssetsRoot;
 // The trees a model's build reads: extracted game data and converted images.
-const MODEL_READ_ROOTS = { data: dataRoot, images: imageSourceRoot };
+const MODEL_READ_ROOTS = modelReadRoots();
 // "pick" = the ground-item pickup scoop (motion 0x26 / ANI_PICK): the mission
 // local player renders from this GLB, and the 0x35C7 -> state-10 chain plays
 // the scoop once with a 200ms blend.
@@ -298,6 +294,9 @@ export function rosterModelAction( model, attachedMotionRequests = defaultAttach
 	return {
 		name: rosterActionName( model ),
 		outputRoot: publicAssets,
+		// Written whole inside its run, never rewritten after: the store and
+		// the tree share one copy (graph/store.mjs).
+		link: true,
 		outputs: rosterModelFiles( model ).map( file =>
 			path.relative( publicAssets, file ).split( path.sep ).join( "/" )
 		),
@@ -387,11 +386,8 @@ buildRoster
 ================
 */
 export async function buildRoster( options = {} ) {
-	const { skipTextures = false } = options;
-	if ( !skipTextures ) await convertTextureTrees( "roster", [ "prim/mtrl" ] );
-
 	const manifestPath = path.join( publicAssets, "char", "roster.json" );
-	const { resolved, missing } = resolveRoster( textdataDir );
+	const { resolved, missing } = resolveRoster();
 	if ( missing.length ) throw new Error( `[roster] unresolved codenames: ${missing.join( ", " )}` );
 
 	const store = options.store ?? (await openStore());
@@ -450,7 +446,6 @@ export async function buildRoster( options = {} ) {
 	manifest.dress.equipment = await buildEquipmentVisuals( manifest.dress );
 	fs.mkdirSync( path.dirname( manifestPath ), { recursive: true } );
 	writeJsonIfChangedSync( manifestPath, manifest );
-	await refreshPrecompressedSidecars( [ manifestPath ], { onlyWhenStale: true } );
 	const removed = retireUnpublishedRosterOutputs( manifest );
 	if ( removed.length ) console.log( `[roster] retired ${removed.length} unpublished GLB output(s)` );
 	console.log(
@@ -458,11 +453,4 @@ export async function buildRoster( options = {} ) {
 			`manifest -> ${path.relative( gameRoot, manifestPath )}`
 	);
 	return { built, stored, modelCount: models.length, missing, manifestPath, removed: removed.length };
-}
-
-if ( isMainScript( import.meta.url ) ) {
-	const args = process.argv.slice( 2 );
-	await buildRoster( {
-		skipTextures: args.includes( "--skip-textures" )
-	} );
 }

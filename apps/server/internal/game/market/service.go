@@ -40,6 +40,7 @@ import (
 
 	"opensro.online/server/internal/agent/publicstats"
 	"opensro.online/server/internal/domain"
+	"opensro.online/server/internal/game/item/wire"
 )
 
 // searchScan bounds how many open listings one search reads: 20 per
@@ -50,21 +51,27 @@ const searchScan = 5000
 // account page shows.
 const historyLimit = 50
 
-// The categories, by item TypeID (TID1 3 = item; TID2 1 = equipment,
-// 2 = pet, 3 = consumable and the rest). The equipment TID3 values are
-// v1.150's itemdata: 1-3 Chinese garment/protector/armor, 9-11 European
-// robe/light/heavy armor, 4 shield, 5 and 12 accessories, 6 weapons, 13
-// and 14 avatars. "other" takes every item no row names.
-var categories = []publicstats.MarketCategory{
-	{Slug: "weapon", Name: "Weapons"},
-	{Slug: "shield", Name: "Shields"},
-	{Slug: "armor", Name: "Armor"},
-	{Slug: "accessory", Name: "Accessories"},
-	{Slug: "avatar", Name: "Avatars"},
-	{Slug: "pet", Name: "Pets"},
-	{Slug: "consumable", Name: "Consumables"},
-	{Slug: "other", Name: "Other"},
-}
+/*
+================
+WireRowLimit
+
+The one owner of the wire's row limit: the most rows any one list of
+the game's account answer (the "mine" answer) may carry. The window's
+decoder refuses a longer list outright (apps/client-next
+foundation/gameplay/market.ts MARKET_ROW_LIMIT, the same number), and
+#4111 was an account whose open-plus-finished listings passed it: the
+market could never open again, and the decode error ended the whole
+session. GameAccount bounds every list it hands the game to this
+limit, active rows first, then the newest history; Account (the
+website page) is not bounded by it. The two numbers are pinned
+together by behaviour, not text: TestMarketMineFixturePinned (in
+game/action) pins the largest mine answer this bound produces as a
+committed fixture, and the client's market suite decodes that fixture
+whole - raise this number and the regenerated fixture stops decoding
+until the client's follows.
+================
+*/
+const WireRowLimit = 50
 
 /*
 ================
@@ -78,9 +85,11 @@ type ItemInfo struct {
 	TypeIDs [4]int64
 	Degree  int
 	// Race is publicstats.MarketRaceChinese or MarketRaceEuropean, "" for
-	// an item either race uses; Sealed is a sealed (rare) item.
+	// an item either race uses; Sealed is a sealed (rare) item and Seal
+	// its tier (MarketRarityStar, Moon or Sun) when it is equipment.
 	Race   string
 	Sealed bool
+	Seal   string
 }
 
 /*
@@ -173,7 +182,10 @@ func (s *Service) Search(q publicstats.MarketSearch) (publicstats.MarketListings
 		if q.Race != "" && view.Item.Race != "" && view.Item.Race != q.Race {
 			continue
 		}
-		if q.Rarity != "" && view.Item.Sealed != (q.Rarity == publicstats.MarketRaritySealed) {
+		if !rarityMatches(view.Item, q.Rarity) {
+			continue
+		}
+		if q.Armor != "" && view.Item.Armor != q.Armor {
 			continue
 		}
 		if needle != "" && !strings.Contains(strings.ToLower(view.Item.Name), needle) {
@@ -275,7 +287,7 @@ func (s *Service) Account(account string) (publicstats.OwnMarketResponse, error)
 	if err != nil {
 		return out, err
 	}
-	out.Silk = wallet.Silk
+	out.Silk, out.EarnedSilk = wallet.Silk, wallet.EarnedSilk
 	incoming, outgoing, err := s.Store.MarketOffers(account, historyLimit)
 	if err != nil {
 		return out, err
@@ -307,7 +319,49 @@ func (s *Service) GameAccount(c *domain.Character) (publicstats.OwnMarketRespons
 	out.Purchases = kept(out.Purchases, func(v publicstats.MarketSaleView) bool { return heldBy(v.BuyerChar, c) })
 	out.OffersIn = kept(out.OffersIn, func(v publicstats.MarketOfferView) bool { return heldBy(v.SellerChar, c) })
 	out.OffersOut = kept(out.OffersOut, func(v publicstats.MarketOfferView) bool { return heldBy(v.BuyerChar, c) })
+	out.Listings = boundWireRows(out.Listings, func(v publicstats.MarketListingView) bool {
+		return v.State == domain.MarketOpen || v.State == domain.MarketHeld
+	})
+	out.Purchases = boundWireRows(out.Purchases, func(publicstats.MarketSaleView) bool { return false })
+	out.OffersIn = boundWireRows(out.OffersIn, func(v publicstats.MarketOfferView) bool {
+		return v.State == domain.MarketOpen
+	})
+	out.OffersOut = boundWireRows(out.OffersOut, func(v publicstats.MarketOfferView) bool {
+		return v.State == domain.MarketOpen
+	})
 	return out, nil
+}
+
+/*
+================
+boundWireRows
+
+One list of the mine answer under the wire limit: the active rows
+first, then the history, each side in the order it arrived (the
+store's newest first), at most WireRowLimit rows. An ordinary page
+keeps every row it had; only an account whose rows pass the limit
+loses the oldest history.
+================
+*/
+func boundWireRows[T any](rows []T, active func(T) bool) []T {
+	out := make([]T, 0, min(len(rows), WireRowLimit))
+	for _, row := range rows {
+		if len(out) == WireRowLimit {
+			return out
+		}
+		if active(row) {
+			out = append(out, row)
+		}
+	}
+	for _, row := range rows {
+		if len(out) == WireRowLimit {
+			return out
+		}
+		if !active(row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 /*
@@ -415,7 +469,8 @@ func (s *Service) Buy(account string, body publicstats.MarketBuyBody) (publicsta
 	if err != nil {
 		return publicstats.MarketSaleView{}, err
 	}
-	request := domain.MarketBuyRequest{ListingID: body.Listing, Version: body.Version, BuyerAccount: account, Rules: Rules()}
+	request := domain.MarketBuyRequest{ListingID: body.Listing, Version: body.Version, BuyerAccount: account,
+		Admit: s.admit, Rules: Rules()}
 	if listing.Currency == domain.MarketGold {
 		payer := s.character(account, body.Character)
 		if payer == nil {
@@ -505,7 +560,7 @@ func (s *Service) GameBuy(c *domain.Character, listing, version int64, to string
 		return publicstats.MarketSaleView{}, err
 	}
 	request := domain.MarketBuyRequest{ListingID: listing, Version: version, BuyerAccount: c.AccountID, To: to,
-		BagSlot: bagSlot, Rules: Rules()}
+		BagSlot: bagSlot, Admit: s.admit, Rules: Rules()}
 	if found.Currency == domain.MarketGold {
 		request.Payer = c
 	}
@@ -581,7 +636,7 @@ func (s *Service) GameAccept(c *domain.Character, offer int64, buyer *domain.Cha
 		return publicstats.MarketSaleView{}, err
 	}
 	sale, _, err := s.Store.MarketAcceptOffer(domain.MarketAcceptRequest{OfferID: offer, SellerAccount: c.AccountID,
-		Buyer: buyer, BagSlot: bagSlot, Rules: Rules()})
+		Buyer: buyer, BagSlot: bagSlot, Admit: s.admit, Rules: Rules()})
 	if err != nil {
 		return publicstats.MarketSaleView{}, err
 	}
@@ -611,7 +666,7 @@ func (s *Service) AcceptOffer(sellerAccount string, offer int64) (publicstats.Ma
 		}
 		var err error
 		sale, _, err = s.Store.MarketAcceptOffer(domain.MarketAcceptRequest{OfferID: offer, SellerAccount: sellerAccount,
-			Buyer: buyer, BagSlot: bagSlot, Rules: Rules()})
+			Buyer: buyer, BagSlot: bagSlot, Admit: s.admit, Rules: Rules()})
 		return err
 	}
 	if buyer == nil {
@@ -837,6 +892,11 @@ A listing's admission: the exchange's rule (Tradeable).
 ================
 */
 func (s *Service) admit(row domain.InventoryRow) error {
+	// Port-only, not native (#3906): a Magic Cube that still holds elixirs
+	// refuses consignment (UIIT_STT_OPEN_MARKET_SELL_IMPOSSIBLE_MAGIC_CUBE).
+	if wire.IsMagicCube(row.TypeFlags) && row.Data > 0 {
+		return domain.ErrMarketMagicCube
+	}
 	if !s.Tradeable(row) {
 		return domain.ErrMarketNotTradeable
 	}
@@ -921,42 +981,11 @@ func (s *Service) itemView(row domain.InventoryRow) publicstats.MarketItem {
 		view.Degree = info.Degree
 		view.Race = info.Race
 		view.Sealed = info.Sealed
+		view.Seal = info.Seal
 		view.Category = Category(info.TypeIDs)
+		view.Armor = ArmorType(info.TypeIDs)
 	}
 	return view
-}
-
-/*
-================
-Category
-
-The picker slug for an item's TypeIDs (the categories table above).
-================
-*/
-func Category(types [4]int64) string {
-	if types[0] != 3 {
-		return "other"
-	}
-	switch types[1] {
-	case 2:
-		return "pet"
-	case 3:
-		return "consumable"
-	case 1:
-		switch types[2] {
-		case 6:
-			return "weapon"
-		case 4:
-			return "shield"
-		case 1, 2, 3, 9, 10, 11:
-			return "armor"
-		case 5, 12:
-			return "accessory"
-		case 13, 14:
-			return "avatar"
-		}
-	}
-	return "other"
 }
 
 /*

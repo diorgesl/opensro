@@ -69,7 +69,9 @@ func transformWord(row enterworld.SkillRow) uint8 {
 // returns the skin broadcast. The caller holds c's door.
 func applyTransform(c *enterworld.Character, word uint8, p EffectPresentation) wire.Frame {
 	c.TransformRefObjID, c.TransformMode = p.TransformRefObjID, word
-	c.TransformShape, c.TransformEquipment = p.TransformShape, p.TransformEquipment
+	c.TransformShape = p.TransformShape
+	equipment := p.TransformEquipment
+	c.TransformEquipment = &equipment
 	skin := enterworld.CharacterTransformSkin(c)
 	return wire.Frame{Opcode: wire.OpSkinChange, Payload: wire.SkinChange{GID: enterworld.ObjectIDForCharacter(c), Skin: skin}.Encode()}
 }
@@ -84,7 +86,7 @@ func clearTransform(c *enterworld.Character, ended []statuseffect.Effect) bool {
 	for _, e := range ended {
 		if e.TransformRefObjID != 0 {
 			c.TransformRefObjID, c.TransformMode = 0, 0
-			c.TransformShape, c.TransformEquipment = 0, [9]uint32{}
+			c.TransformShape, c.TransformEquipment = 0, nil
 			return true
 		}
 	}
@@ -179,16 +181,13 @@ On success the hide ends and the mask is spent. The indirect
 skill's cast broadcast is not sent, as for every item skill here.
 ==================
 */
-func (rt *Runtime) useMonsterCapsule(division string, c *enterworld.Character, ref *enterworld.ItemRef, rowIndex int, request wire.ItemUseRequest, now int64, result *OpResult) bool {
+func (rt *Runtime) useMonsterCapsule(division string, c *enterworld.Character, ref *enterworld.ItemRef, rowIndex int, request wire.ItemUseRequest, now int64, role uint8, result *OpResult) bool {
 	skin := c.MissionInventory[rowIndex].Data
-	source, ok := rt.deps.SkillData().(interface {
-		SkillByCodename(string) (enterworld.SkillRow, bool)
-	})
-	if c.NativeBodyStatus == 4 || skin == 0 || !ok || ref.AssociatedSkillCodename == "" {
+	if c.NativeBodyStatus == 4 || skin == 0 || ref.AssociatedSkillCodename == "" {
 		*result = itemUseFailure(wire.ErrCodeInvalidRequest)
 		return false
 	}
-	skill, found := source.SkillByCodename(ref.AssociatedSkillCodename)
+	skill, found := rt.skillByCodename(ref.AssociatedSkillCodename)
 	if !found || !transformRow(skill) {
 		*result = itemUseFailure(wire.ErrCodeInvalidRequest)
 		return false
@@ -198,7 +197,7 @@ func (rt *Runtime) useMonsterCapsule(division string, c *enterworld.Character, r
 		*result = OpResult{Frames: append(offensiveRefusal(code).Frames, failure.Frames...)}
 		return false
 	}
-	if code := rt.contextSkillAdmission(division, c, skill, now, nil, nil, admitExecution, admitContext{Indirect: true, TransformRef: skin}); code != 0 {
+	if code := rt.contextSkillAdmission(division, c, skill, now, nil, nil, admitExecution, admitContext{Indirect: true, TransformRef: skin, FortressRole: role, RoleRead: true}); code != 0 {
 		return refused(code)
 	}
 	token := atomic.AddUint32(&rt.castTokenCounter, 1)

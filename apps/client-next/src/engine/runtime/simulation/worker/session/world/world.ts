@@ -51,10 +51,12 @@ const ADMISSION_TIMEOUT_MS = 10000;
 // whole, and the server's loading pings queue behind it on the same
 // ordered stream. A slow socket therefore shows total silence for the
 // whole download, and the ten-second admission window tore healthy
-// answers down mid-flight (#2867). The wait runs to the server's own
-// patience instead: the transport detaches a silent session at its
-// 60 s idle timeout (apps/server/internal/transport/config.go), so a
-// longer client wait buys nothing the server would have kept.
+// answers down mid-flight (#2867). The wait runs to the client's own
+// silence bound instead: the transport no longer detaches a session
+// that is loading its scene at its 60 s idle timeout (#4139), so a
+// longer wait would buy something the server keeps - but a full
+// window without one inbound byte is a dead link, not a slow one,
+// and this wait is where it fails.
 const ENTER_WORLD_ANSWER_TIMEOUT_MS = 60000;
 const REFERENCE_TIMEOUT_MS = 30000;
 // Progress may slide a deadline this many windows past its arm, no further:
@@ -117,6 +119,33 @@ still false), so the name alone would hand that log to another account.
 export function reentryKeepsChat( previous: { character: string; division: string; }, name: string, shard: string ) {
 	return previous.character === name && previous.division === shard;
 }
+
+/*
+================
+withPublishedReferences
+
+The answer the world applies: the published reference tables, with the
+login's own item and object rows after them (the server skips published
+ids, so the two are disjoint). A digest-held answer (#4421) keeps its
+nulled refObjSnapshot, which tells the world its installed object table
+stands; every other table still has to arrive, because each gameplay
+owner rebuilds its skills, item kinds and stacks from the answer. The
+held path once applied the bare answer, so a re-entry with a buff threw
+"Missing entry skill reference authority" and the inventory lost every
+published item kind until a reload.
+================
+*/
+export function withPublishedReferences( bootstrap: object, tables: PublishedReferences, held: boolean ) {
+	const own = bootstrap as { refItemSnapshot?: unknown[]; refObjSnapshot?: unknown[] | null; };
+	return {
+		...bootstrap,
+		...tables,
+		refItemSnapshot: [ ...tables.refItemSnapshot, ...(own.refItemSnapshot ?? []) ],
+		refObjSnapshot: held ? own.refObjSnapshot : [ ...tables.refObjSnapshot, ...(own.refObjSnapshot ?? []) ]
+	};
+}
+
+type PublishedReferences = { refSkillSnapshot: unknown[]; refItemSnapshot: unknown[]; refObjSnapshot: unknown[]; };
 
 /*
 ================
@@ -250,6 +279,8 @@ onNetworkFailure
 	let completedDeparture: 1 | 2 | 0 = 0;
 	let phase: "disconnected" | "connecting" | "entering-world" | "world" | "reconnecting" = "disconnected";
 	let character = "", division = "", transport = "", endpoint = "", resume: Uint8Array | undefined;
+	// The advertised transport was an edge route (session.ts): no WebTransport.
+	let edgeRoute = false;
 	let completion: {
 		epoch: number;
 		kind: "transport" | "enterworld";
@@ -261,6 +292,16 @@ onNetworkFailure
 		code?: string;
 	} | null = null;
 	let boundThisTransport = false, resumedTransport = false, entryAttempt = false;
+	// The session-constants digest the current world build holds (#4421):
+	// stated on the next EnterWorld so the answer can omit the constant
+	// sections. Cleared when a fresh character entry begins.
+	let heldConstants = "";
+	// The tables and atlas the last references load published: a
+	// digest-held answer names no references file, so it takes these.
+	let published: {
+		tables: PublishedReferences;
+		huntingGuide?: import("@/engine/contracts/hunting-guide").HuntingGuideSource;
+	} | undefined;
 	let references: { kind: "idle"; } | { kind: "loading"; } | {
 		kind: "ready";
 		bootstrap: unknown;
@@ -571,11 +612,47 @@ receive
 			if ( typeof sessionKey === "string" && /^[a-f0-9]{32}:[0-9]{1,20}$/.test( sessionKey ) ) {
 				diagnosticSession = sessionKey;
 			}
+			// The answer names the constants digest it travels under
+			// (#4421); held answers keep this worker's tables as-is.
+			// What this worker held before the answer decides whether
+			// a references load can be skipped.
+			const previousHeldConstants = heldConstants;
+			const constantsDigest = (wrapper.bootstrap as { sessionConstants?: unknown; } | undefined)
+				?.sessionConstants;
+			if ( typeof constantsDigest === "string" ) {
+				heldConstants = constantsDigest;
+			}
 			if ( wrapper.v === 2 ) {
 				if (
 					!wrapper.bootstrap || typeof wrapper.bootstrap !== "object" || Array.isArray( wrapper.bootstrap ) ||
 					"refSkillSnapshot" in wrapper.bootstrap
 				) throw Error( "Invalid reference bootstrap" );
+				// A digest-held answer needs no references load (#4421):
+				// it names the digest this worker already holds and
+				// nulls the constant snapshot, so the installed tables
+				// stand and the answer applies like a v1 one.
+				const answerBootstrap = wrapper.bootstrap as {
+					refObjSnapshot?: unknown;
+					sessionConstants?: unknown;
+				};
+				if (
+					published && typeof answerBootstrap.sessionConstants === "string" &&
+					answerBootstrap.sessionConstants !== "" &&
+					answerBootstrap.sessionConstants === previousHeldConstants &&
+					(answerBootstrap.refObjSnapshot === null || answerBootstrap.refObjSnapshot === undefined)
+				) {
+					huntingGuide = published.huntingGuide;
+					core.bootstrap(
+						withPublishedReferences( wrapper.bootstrap, published.tables, true ),
+						resumedTransport,
+						now
+					);
+					boundThisTransport = true;
+					hasWorld = true;
+					ready = false;
+					armDeadline( ADMISSION_TIMEOUT_MS );
+					return;
+				}
 				const bootstrap = wrapper.bootstrap, current = epoch, receivedAtMs = now;
 				controller = new AbortController();
 				references = { kind: "loading" };
@@ -585,17 +662,12 @@ receive
 						// The published item and object rows and the login's own rows are
 						// disjoint (the server skips published ids); the catalogs reject a repeat.
 						const { huntingGuide: guide, ...tables } = refs;
-						const own = bootstrap as { refItemSnapshot?: unknown[]; refObjSnapshot?: unknown[]; };
+						published = { tables, huntingGuide: guide };
 						references = {
 							kind: "ready",
 							receivedAtMs,
 							huntingGuide: guide,
-							bootstrap: {
-								...bootstrap,
-								...tables,
-								refItemSnapshot: [ ...refs.refItemSnapshot, ...(own.refItemSnapshot ?? []) ],
-								refObjSnapshot: [ ...refs.refObjSnapshot, ...(own.refObjSnapshot ?? []) ]
-							}
+							bootstrap: withPublishedReferences( bootstrap, tables, false )
 						};
 					}
 				}, error => {
@@ -676,7 +748,7 @@ receive
 enter
 ================
 		*/
-		enter( name: string, shard: string, base: string ) {
+		enter( name: string, shard: string, base: string, viaEdgeRoute = false ) {
 			if ( disposed || !name || name.length > MAX_CHARACTER_NAME_LENGTH ) {
 				throw new Error( "Invalid character selection" );
 			}
@@ -687,6 +759,10 @@ enter
 			// log it was away from (#3435). character and division still name
 			// the previous entry here; they are replaced below.
 			core.clear( reentryKeepsChat( { character, division }, name, shard ) );
+			// A fresh entry takes its constants from the answer (#4421);
+			// only re-entries inside this world build state the digest.
+			heldConstants = "";
+			published = undefined;
 			hasWorld = false;
 			resume = undefined;
 			entryAttempt = true;
@@ -694,6 +770,7 @@ enter
 			ready = false;
 			character = name;
 			division = shard;
+			edgeRoute = viaEdgeRoute;
 			// The transport base (possibly an edge route) serves the socket and its references.
 			// An advertised base may already name the socket itself (the public WebTransport
 			// posture's advertised URL ends /transport/ws): normalise once here, so the
@@ -712,6 +789,7 @@ enter
 			connect();
 		},
 		chatBlocks: core.chatBlocks,
+		chatHistory: core.chatHistory,
 		/*
 ================
 depart
@@ -791,6 +869,13 @@ reconnect
 		/*
 ================
 disconnect
+
+A forgetting disconnect (a fresh sign-in, session reset) retires the
+whole world, but the conversation is the next entry's to judge: it
+keeps the log only for the same character on the same shard (#3435),
+and a sign-in after a lost session re-enters that character through
+roster restore, so clearing here would empty the chat before the
+re-entry could keep it (#4513).
 ================
 		*/
 		disconnect( forget = false ) {
@@ -803,7 +888,7 @@ disconnect
 				disconnectMessage = "";
 				incidentID = "";
 				if ( hasWorld ) {
-					core.clear();
+					core.clear( true );
 				}
 				hasWorld = false;
 				resume = undefined;
@@ -842,10 +927,10 @@ step
 					} else {
 						try {
 							if ( result.kind === "transport" ) {
-								network.connect( endpoint, result.token!, resume );
+								network.connect( endpoint, result.token!, resume, edgeRoute );
 								armDeadline( ADMISSION_TIMEOUT_MS );
 							} else {
-								network.enterWorld( division, character, result.token! );
+								network.enterWorld( division, character, result.token!, heldConstants );
 								// The answer's flight is invisible on the
 								// socket (ENTER_WORLD_ANSWER_TIMEOUT_MS):
 								// it gets the server's idle bound, not

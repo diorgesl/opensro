@@ -6,13 +6,14 @@ mallcategories.go - the later client's Item Mall categories (SRO_MALL_CATEGORIES
 Port-only, not native (owner ask 2026-11-12, issue #3257). The v2.355
 mall's left rail - Expendables, Avatar, Pet, Premium, Alchemy and the
 HOT shop - with sub-category tabs (HOT: Halloween Exclusive, Halloween
-Models, Recommended; Premium: Premium, Gears, Others; Alchemy: Astral,
+Models, Recommended; Premium: Premium, Awakening Item, Others when the
+v1.696 Nasrun tabs are carried, otherwise Premium, Others; Alchemy: Astral,
 Immortal, Others), item search and the N/H/R goods badges. v1.150's mall
 has no HOT shop, one Premium tab and two Alchemy tabs, so the category
 structure is authored here as the shipped data would carry it, exactly
 like SRO_MALL_EXTRA_GOODS authors its rows (mallextra.go). "off" (the
-default) is the shipped mall exactly: LoadMall adds no rows and stamps
-no badge.
+default) adds no category rows or badges. The separately gated Nasrun
+shelves and authored jewel still apply.
 
 The layout below is the whole authored structure. The HOT shop is
 appended after the five shipped shops, so every shipped shop, tab and
@@ -29,27 +30,31 @@ packages' own authored ones; the Rondo's authored package takes the
 alchemy stones' 5-silk tier, as a balance the shard owner can retune in
 this one place.
 
-Premium's Gears tab holds the gears magic stones below (the gears
-items of #3257). The sixteen weapon model switchers stand in HOT shop
-> Halloween Models at the later mall's 600 silk, badged hot; their use
-is action/modelswitcher.go. Both families' rows ride the optional
-later-client import, so a catalogue built without it lists none of
-them rather than refusing the boot (Imported below). The summon
-scrolls stand in Premium's Others tab below: the three shipped
+The gears magic stones were dropped from the listing (owner decision
+2026-11-28, #3257): the v1.696 client has no shop, package or price
+row for them. The import keeps their item rows so stones already
+bought stay valid on the alchemy path. Premium uses the carried v1.696
+tabs or adds only Others, with no Gears tab. Layout tabs stand only
+when goods land in them (dropEmptyLayoutTabs). The sixteen weapon model
+switchers stand in HOT shop > Halloween Models at the later mall's 600
+silk, badged hot; their use is action/modelswitcher.go. Their rows
+ride the optional later-client import, so a catalogue built without it
+lists none of them rather than refusing the boot (Imported below). The
+summon scrolls stand in the carried Nasrun Others tab, or the layout's
+Others tab without it: the three shipped
 ITEM_ETC_E050729_SUMMON*_SCROLL rows no native family serves, priced
-30 silk for one soldier and 60 for two, badged new; their use is
+30 silk (1 and 5 people use) and 60 (2 people use), badged new; they
+summon strong monsters (#4030), and their use is
 action/summonscroll.go, behind this same setting.
 
-Three screenshot kinds are not listed yet (#3331, recorded in
-docs/features/GEARS-STONES.md). Sabakun's jewel and the extension
-gear have rows in the pinned later clients and the ISRO-R backup,
-but both serve only the Devil's Spirit - a wearable, awakening
-clock and alchemy line this port does not have yet. The owner's
-call (2026-11-12) is to port that system first (#3348) and list
-both with it; until then a listing would sell items that cannot be
-used. The Joon and Firespirits summon scrolls of HOT shop >
-Halloween Exclusive have no row in any source this build reads and
-wait for one; no rows are invented.
+The carried Devil's Spirit mall rows follow SRO_NASRUN independently
+of this layout. With this layout on, addNasrunMallRows adds the
+authored jewel offer unless SRO_NASRUN_UNIQUE_DROPS is on; that rule
+also hides Awakening Item.
+This layout only stamps their existing offers as new. The Joon and
+Firespirits summon scrolls of HOT shop > Halloween Exclusive have no
+row in any source this build reads and wait for one; no rows are
+invented.
 
 ===========================================================================
 */
@@ -57,7 +62,6 @@ package commerce
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,10 +80,15 @@ const (
 	mallBadgeRecommended = "recommended"
 )
 
-// mallCategoryTab is one authored tab of the layout: its shop, code and
-// the label the shipped string table already holds (a client without
-// the Experimental categories row reads these; the row reads the later
-// names from mallTabCaptionLater).
+/*
+================
+mallCategoryTab
+
+One authored tab of the layout: its shop, code and the label the
+shipped string table already holds. Premium always reads these labels;
+HOT and Alchemy may use the later names from mallTabCaptionLater.
+================
+*/
 type mallCategoryTab struct {
 	Shop  string
 	Code  string
@@ -87,9 +96,15 @@ type mallCategoryTab struct {
 	Label string
 }
 
-// mallCategoryGood is one authored listing: a package placed in a tab,
-// badged when the HOT shop or the new stock calls for it. Item and Silk
-// author a package the shipped data lacks (authorMallPackage).
+/*
+================
+mallCategoryGood
+
+One authored listing: a package placed in a tab, badged when the HOT
+shop or the new stock calls for it. Item and Silk author a package
+the shipped data lacks (authorMallPackage).
+================
+*/
 type mallCategoryGood struct {
 	Tab     string
 	Package string
@@ -123,59 +138,35 @@ var mallCategoryTabs = []mallCategoryTab{
 	// The HOT shop, appended after the shipped shops (shop index 5).
 	{Shop: "MALL_HOT", Code: "MALL_HOT_EXCLUSIVE", Group: "MALL_HOT_GROUP1", Label: "UIIT_STT_SILKMALL_EVENT"},
 	{Shop: "MALL_HOT", Code: "MALL_HOT_MODELS", Group: "MALL_HOT_GROUP1", Label: "UIIT_STT_SILKMALL_AVATA"},
-	// Premium gains Gears and Others after its shipped Premium tab.
-	{Shop: "MALL_PREMIUM", Code: "MALL_PREMIUM_GEARS", Group: "MALL_PREMIUM_GROUP1", Label: "SN_TAB_ETC"},
+	// Premium gains Others only when the carried Nasrun Others tab is absent.
 	{Shop: "MALL_PREMIUM", Code: "MALL_PREMIUM_OTHERS", Group: "MALL_PREMIUM_GROUP1", Label: "UIIT_STT_SILKMALL_ETC"},
 	// Alchemy gains Others after Astral and Athanasia (Immortal).
 	{Shop: "MALL_ARCHEMY", Code: "MALL_ARCHEMY_OTHERS", Group: "MALL_ARCHEMY_GROUP1", Label: "UIIT_STT_SILKMALL_ETC"},
 }
 
-// GearsStoneKinds are the sixteen option kinds of the gears magic
-// stones (issue #3257): the later client's leveled magic stones,
-// ITEM_ETC_ARCHEMY_LEVEL_MAGICSTONE_<kind>_<degree>. Their rows ride
-// the optional later-client import (scripts/gears_stone_import.py);
-// each names a shipped magicoption at its degree, so the native
-// alchemy stone path serves them unchanged once imported.
-var GearsStoneKinds = []string{
-	"STR", "INT", "HP", "MP", "HR", "DUR", "ER", "SOLID",
-	"BURN", "POISON", "FROSTBITE", "ZOMBIE", "ESHOCK",
-	"EVADE_BLOCK", "EVADE_CRITICAL", "LUCK",
-}
-
-// gearsStoneDegrees is the authored degree span of every kind.
-const gearsStoneDegrees = 7
-
-// gearsStoneSilk is the authored price of every gears stone: the
-// summon scrolls' 30-silk tier, retunable here.
-const gearsStoneSilk = 30
-
 /*
 ================
-gearsStoneGoods
+nasrunGoods
 
-One Premium > Gears listing per gears stone (16 kinds at degrees
-1-7, 112 goods), each its own authored package, PACKAGE_ plus the
-item codename, at the authored price, badged new. The rows only
-exist when the optional import wrote them (Imported), so a build
-without the later client lists none and still boots.
+Badge-only entries: the carried rows and addNasrunMallRows own every
+listing and price. Missing offers stay absent, including Spirits and
+the jewel withheld by the unique-only rule (port-only, not native).
 ================
 */
-func gearsStoneGoods() []mallCategoryGood {
-	goods := make([]mallCategoryGood, 0, len(GearsStoneKinds)*gearsStoneDegrees)
-	for _, kind := range GearsStoneKinds {
-		for degree := 1; degree <= gearsStoneDegrees; degree++ {
-			item := fmt.Sprintf("ITEM_ETC_ARCHEMY_LEVEL_MAGICSTONE_%s_%02d", kind, degree)
-			goods = append(goods, mallCategoryGood{Tab: "MALL_PREMIUM_GEARS", Package: "PACKAGE_" + item,
-				Item: item, Silk: gearsStoneSilk, Badge: mallBadgeNew, Imported: true})
-		}
+func nasrunGoods() []mallCategoryGood {
+	goods := make([]mallCategoryGood, 0, len(nasrunSpirits)+2)
+	for _, spirit := range nasrunSpirits {
+		goods = append(goods, mallCategoryGood{Package: "PACKAGE_" + spirit, Badge: mallBadgeNew, Imported: true, Item: spirit})
 	}
+	goods = append(goods,
+		mallCategoryGood{Package: "PACKAGE_" + nasrunGear, Badge: mallBadgeNew, Imported: true, Item: nasrunGear},
+		mallCategoryGood{Package: "PACKAGE_" + nasrunJewel, Badge: mallBadgeNew, Imported: true, Item: nasrunJewel})
 	return goods
 }
 
-// mallCategoryGoods is the layout's whole stock: the authored rows
-// below plus the gears stones' and the model switchers' generated
-// listings.
-var mallCategoryGoods = slices.Concat(mallLayoutGoods, gearsStoneGoods(), modelSwitcherGoods(), petScrollGoods())
+// mallCategoryGoods holds authored listings and badges: the rows below,
+// the badge-only Nasrun entries, and model switcher and pet scroll listings.
+var mallCategoryGoods = slices.Concat(mallLayoutGoods, nasrunGoods(), modelSwitcherGoods(), petScrollGoods())
 
 var mallLayoutGoods = []mallCategoryGood{
 	// Halloween Exclusive: the two attachment pieces; Models: the
@@ -188,8 +179,10 @@ var mallLayoutGoods = []mallCategoryGood{
 	{Tab: "MALL_HOT_MODELS", Package: "PACKAGE_ITEM_MALL_AVATAR_M_HALLOWEEN_HAT", Badge: mallBadgeHot},
 	{Tab: "MALL_HOT_MODELS", Package: "PACKAGE_ITEM_MALL_AVATAR_W_HALLOWEEN_HAT", Badge: mallBadgeHot},
 	// The summon scrolls (issue #3257): shipped items no native
-	// family serves; one soldier for 30 silk, two for 60, badged new.
-	// Their use is action/summonscroll.go behind this same setting.
+	// family serves, monster summons for 1, 2 and 5 people (#4030):
+	// 30 silk, 60 for the 2 people scroll, 30 for 5, badged new.
+	// They share the carried Nasrun Others tab when present. Their use
+	// is action/summonscroll.go behind this same setting.
 	{Tab: "MALL_PREMIUM_OTHERS", Package: "PACKAGE_ITEM_ETC_E050729_SUMMON_SCROLL",
 		Item: "ITEM_ETC_E050729_SUMMON_SCROLL", Silk: 30, Badge: mallBadgeNew},
 	{Tab: "MALL_PREMIUM_OTHERS", Package: "PACKAGE_ITEM_ETC_E050729_SUMMON_ONE_SCROLL",
@@ -226,37 +219,62 @@ func modelSwitcherGoods() []mallCategoryGood {
 	return goods
 }
 
-// PetScrollItems are the summon scrolls of the pet kinds the later
-// sources import (#3328: scripts/pet_import.py): the fox, an attack
-// (growth) pet, and the winter snowman, a pickup pet with an event
-// copy of its scroll. Each names its kind in itemdata column 119, so
-// the persistent summoner serves it once the import wrote its rows.
+// PetScrollItems are the summon scrolls of the pet kinds the mall
+// sells: the fox, an attack (growth) pet, and the winter snowman, a
+// pickup pet with an event copy of its scroll, both imported from the
+// later sources (#3328: scripts/content/pet_import.py), plus the kangaroo, a
+// growth pet, and the pegasus, a vehicle, whose rows the native tree
+// already carries (#4240 part 3). Each names its kind in itemdata
+// column 119, so the persistent summoner serves it once its rows are
+// in the tree.
 var PetScrollItems = []string{
 	"ITEM_COS_P_FOX_SCROLL",
 	"ITEM_COS_P_WINTER_SNOWMAN_SCROLL",
 	"ITEM_COS_P_WINTER_SNOWMAN_EVENT_SCROLL",
+	"ITEM_COS_P_KANGAROO_SCROLL",
+	"ITEM_COS_C_PEGASUS_SCROLL",
 }
+
+// The shipped mall's pet tiers: every growth (attack) pet scroll is
+// 130 silk (bear, kangaroo, penguin, raven), every silk pickup pet 88
+// (cat, brownie, pink pig, rabbit) and every vehicle scroll 1
+// (scarabaeus, tiger, ostrich). The v1.696 client sells its winter
+// snowman at the same 88 and its whole vehicle tab at the same 1; its
+// fox has no real price (a 9999999 placeholder), so the fox takes its
+// kind's tier, while its kangaroo is a real 130 and its pegasus a
+// real 1.
+const (
+	growthPetScrollSilk  = 130
+	pickupPetScrollSilk  = 88
+	vehiclePetScrollSilk = 1
+)
 
 /*
 ================
 petScrollGoods
 
-One Pet-shop listing per imported pet scroll, in the tabs the shipped
-mall keeps for its own kinds: growth pets in MALL_PET_A_GROWTH, the
-silk pickup pets in MALL_PET_B_SILK. The later mall's growth scrolls
-share the summon scrolls' 30-silk tier here. The rows only exist when
-the optional pet import wrote them (Imported), so a build without a
-later source lists none and still boots.
+One Pet-shop listing per pet scroll the later mall sells, in the tabs
+the shipped mall keeps for its own kinds and at their tier: growth
+pets in MALL_PET_A_GROWTH, the silk pickup pets in MALL_PET_B_SILK,
+vehicles in MALL_PET_C_VEHICLE. The event copy of the snowman scroll
+has no mall row in the v1.696 client, so it is not listed. The
+kangaroo's and the pegasus's packages already stand in the tree's own
+data (at these same prices), so the layout only lists them; the rows
+stand only when the item is in the tree (Imported), so a build
+without the fox's and snowman's later source lists neither of those
+and still boots.
 ================
 */
 func petScrollGoods() []mallCategoryGood {
 	return []mallCategoryGood{
 		{Tab: "MALL_PET_A_GROWTH", Package: "PACKAGE_ITEM_COS_P_FOX_SCROLL",
-			Item: "ITEM_COS_P_FOX_SCROLL", Silk: 30, Badge: mallBadgeNew, Imported: true},
+			Item: "ITEM_COS_P_FOX_SCROLL", Silk: growthPetScrollSilk, Badge: mallBadgeNew, Imported: true},
 		{Tab: "MALL_PET_B_SILK", Package: "PACKAGE_ITEM_COS_P_WINTER_SNOWMAN_SCROLL",
-			Item: "ITEM_COS_P_WINTER_SNOWMAN_SCROLL", Silk: 30, Badge: mallBadgeNew, Imported: true},
-		{Tab: "MALL_PET_B_SILK", Package: "PACKAGE_ITEM_COS_P_WINTER_SNOWMAN_EVENT_SCROLL",
-			Item: "ITEM_COS_P_WINTER_SNOWMAN_EVENT_SCROLL", Silk: 30, Badge: mallBadgeNew, Imported: true},
+			Item: "ITEM_COS_P_WINTER_SNOWMAN_SCROLL", Silk: pickupPetScrollSilk, Badge: mallBadgeNew, Imported: true},
+		{Tab: "MALL_PET_A_GROWTH", Package: "PACKAGE_ITEM_COS_P_KANGAROO_SCROLL",
+			Item: "ITEM_COS_P_KANGAROO_SCROLL", Silk: growthPetScrollSilk, Badge: mallBadgeNew, Imported: true},
+		{Tab: "MALL_PET_C_VEHICLE", Package: "PACKAGE_ITEM_COS_C_PEGASUS_SCROLL",
+			Item: "ITEM_COS_C_PEGASUS_SCROLL", Silk: vehiclePetScrollSilk, Badge: mallBadgeNew, Imported: true},
 	}
 }
 
@@ -268,13 +286,7 @@ MallCategoriesFromEnv
 ================
 */
 func MallCategoriesFromEnv() (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvMallCategories))) {
-	case "1", "on", "true":
-		return true, nil
-	case "", "0", "off", "false":
-		return false, nil
-	}
-	return false, fmt.Errorf("%s=%q: want on or off", EnvMallCategories, os.Getenv(EnvMallCategories))
+	return switchFromEnv(EnvMallCategories, false)
 }
 
 /*
@@ -289,7 +301,21 @@ tabs), so no package is ever listed twice. Badge-only goods (the
 Recommended picks) must already be listed; they gain no row. Returns
 each authored package's badge for LoadMall to stamp on its one offer.
 A layout package whose data is missing refuses the boot naming the
-setting, like a bad extra-goods entry.
+setting, like a bad extra-goods entry. Premium's fallback Others tab
+and its goods resolve through resolveMallCategoryTab, so carried
+v1.696 tabs never gain a second Others tab. Optional badge-only goods
+are skipped when their imported item or existing listing is absent.
+
+A good the layout would author (Item set) whose package the data
+already carries is sold as the data has it: the layout writes no second
+package and keeps the data's price, and only lists it in its layout tab
+with its badge. Since #4241 the build imports the v1.696 mall row for
+the winter snowman scroll (MALL_PET_B_SILK, 88 silk, the layout's own
+tab and price), and authoring it again refused the GameWorld boot
+("already has package data"). A later native row wins over the
+layout's stand-in. The data's own mall listing was removed with the
+others above, so the layout's row is its one listing. The layout
+naming one package in two tabbed goods is still refused.
 ================
 */
 func addMallCategoryRows(tables map[string][][]string, refs enterworld.ItemRefSource) (map[string]string, error) {
@@ -343,6 +369,9 @@ func addMallCategoryRows(tables map[string][][]string, refs enterworld.ItemRefSo
 	// Alchemy tab rows join their shipped shop's group.
 	newShop := map[string]bool{}
 	for _, tab := range mallCategoryTabs {
+		if resolveMallCategoryTab(tab.Code, tabs) != tab.Code {
+			continue
+		}
 		if !shops[tab.Shop] && !newShop[tab.Shop] {
 			tables["refmappingshopgroup"] = append(tables["refmappingshopgroup"],
 				[]string{"1", "11", mallGroupCode, tab.Shop})
@@ -369,8 +398,19 @@ func addMallCategoryRows(tables map[string][][]string, refs enterworld.ItemRefSo
 		}
 	}
 	badges := map[string]string{}
+	laidOut := map[string]bool{}
 	for _, good := range mallCategoryGoods {
+		good.Tab = resolveMallCategoryTab(good.Tab, tabs)
+		if good.Tab != "" {
+			if laidOut[good.Package] {
+				return nil, fmt.Errorf("%s: the layout lists %s twice", EnvMallCategories, good.Package)
+			}
+			laidOut[good.Package] = true
+		}
 		if good.Imported && !itemRefPresent(refs, good.Item) {
+			continue
+		}
+		if good.Imported && good.Tab == "" && !listed[good.Package] {
 			continue
 		}
 		if good.Badge != "" {
@@ -382,10 +422,7 @@ func addMallCategoryRows(tables map[string][][]string, refs enterworld.ItemRefSo
 			}
 			continue
 		}
-		if good.Item != "" {
-			if authored[good.Package] {
-				return nil, fmt.Errorf("%s: %s already has package data", EnvMallCategories, good.Package)
-			}
+		if good.Item != "" && !authored[good.Package] {
 			entry := MallExtraGood{Tab: good.Tab, Package: good.Package, Item: good.Item, Silk: good.Silk}
 			if err := authorMallPackage(tables, entry, refs, uint32(nextPackageID)); err != nil {
 				return nil, err
@@ -400,7 +437,88 @@ func addMallCategoryRows(tables map[string][][]string, refs enterworld.ItemRefSo
 		next[good.Tab]++
 		listed[good.Package] = true
 	}
+	dropEmptyLayoutTabs(tables, newShop)
 	return badges, nil
+}
+
+/*
+================
+dropEmptyLayoutTabs
+
+Takes back every layout tab no good landed in, and every shop the layout
+added whose tabs all went with them (#4846). Imported goods are gated,
+so a tab can end with nothing to sell: a build without the later-client
+import can empty a layout shelf. The v1.150 mall makes one tab button
+per tab row and never counts the goods
+(client CIFItemMallShop_CreateTabs 0x6c76f0, its count read by
+client ItemMallShopData_GetTabList 0x817630), so the shipped data,
+which has no empty tab, is the only thing that kept the native mall
+from showing one. The layout is ours,
+so it writes no empty tab. Shipped tabs and shops are never touched,
+and every shipped address keeps its number, since only appended rows
+can go.
+================
+*/
+func dropEmptyLayoutTabs(tables map[string][][]string, newShop map[string]bool) {
+	filled := map[string]bool{}
+	for _, row := range tables["refshopgoods"] {
+		if len(row) > 2 {
+			filled[row[2]] = true
+		}
+	}
+	empty := map[string]bool{}
+	kept := map[string]bool{}
+	for _, tab := range mallCategoryTabs {
+		if filled[tab.Code] {
+			kept[tab.Shop] = true
+		} else {
+			empty[tab.Code] = true
+		}
+	}
+	tabs := tables["refshoptab"][:0]
+	for _, row := range tables["refshoptab"] {
+		if len(row) > 3 && empty[row[3]] {
+			continue
+		}
+		tabs = append(tabs, row)
+	}
+	tables["refshoptab"] = tabs
+	for shop := range newShop {
+		if kept[shop] {
+			continue
+		}
+		groups := tables["refmappingshopgroup"][:0]
+		for _, row := range tables["refmappingshopgroup"] {
+			if len(row) >= 4 && row[2] == mallGroupCode && row[3] == shop {
+				continue
+			}
+			groups = append(groups, row)
+		}
+		tables["refmappingshopgroup"] = groups
+		withTab := tables["refmappingshopwithtab"][:0]
+		for _, row := range tables["refmappingshopwithtab"] {
+			if len(row) >= 4 && row[2] == shop {
+				continue
+			}
+			withTab = append(withTab, row)
+		}
+		tables["refmappingshopwithtab"] = withTab
+	}
+}
+
+/*
+================
+resolveMallCategoryTab
+
+Premium shares the carried v1.696 Others tab when present. The same
+rule skips the fallback tab row and directs its summon scrolls there.
+================
+*/
+func resolveMallCategoryTab(code string, tabs map[string]bool) string {
+	if code == "MALL_PREMIUM_OTHERS" && tabs["MALL_PREMIUM_NASRUN_ETC"] {
+		return "MALL_PREMIUM_NASRUN_ETC"
+	}
+	return code
 }
 
 /*

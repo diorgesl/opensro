@@ -200,6 +200,11 @@ type SkillParams struct {
 	// EffectArea is the kind-1 efr block at RefSkill+0x28C.
 	// Select 4 or 5 forces the party selector unless the shape is already 5 or 6.
 	EffectArea EffectArea
+	// PersistentArea is the kind-3 efr block at RefSkill+0x294: the
+	// area a standing effect works in - a fortress structure skill's
+	// pulse or aura reach. The damage skills select 24 there and the
+	// holder-side auras 32, which is how the two families share the slot.
+	PersistentArea EffectArea
 	// AdmitDeadParty is the resu tag (0x72657375) stored at RefSkill+0x330.
 	// The party selector skips the alive check when that tag is set.
 	// Word 0 is the highest level it revives (0x3012 above it, none when
@@ -236,6 +241,11 @@ type StoneCurse struct {
 	Percent    uint32 // +04: maximum-HP percent per pulse
 	PeriodMs   uint32 // +08: pulse period
 	DurationMs uint32 // the skill's dura block
+	// SkillID is port-only: natively the curse is a mode-2 skill instance
+	// on the victim, so the skill's id travels with it and names
+	// the attached-effect frame (0xB0BD) the client resolves to
+	// the row's icon and ACT_L stage. The snts block itself carries no id.
+	SkillID uint32
 }
 
 /*
@@ -259,6 +269,7 @@ func (p *SkillParams) StoneRecord(sourceGID, targetGID uint32, sourceName string
 		Status: Petrify, DurationMs: p.Stone.DurationMs, PeriodMs: p.Stone.PeriodMs,
 		Chance: p.Stone.DelayMs, Grade: 1, Param38: p.Stone.Percent,
 		SourceGID: sourceGID, TargetGID: targetGID, SourceName: sourceName,
+		SkillID: p.Stone.SkillID,
 	}, true
 }
 

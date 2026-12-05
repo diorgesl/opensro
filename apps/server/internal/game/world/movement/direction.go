@@ -178,7 +178,7 @@ func (rt *Runtime) constrainDirectionLeg(character *enterworld.Character, from s
 	full := simulation.DirectionLegGoal(from, heading, simulation.DirectionLegUnits)
 	end := full
 	if !rt.groundEnabled && rt.ClientClip != nil {
-		end = rt.ClientClip.ProcessMoveFrom(character.Name, from, fromOwner, full)
+		end = rt.ClientClip.ProcessMoveFromGate(character.Name, from, fromOwner, full, rt.gateFor(character.Name))
 	}
 	blocked := end.RegionID != full.RegionID || end.X != full.X || end.Z != full.Z
 
@@ -187,6 +187,11 @@ func (rt *Runtime) constrainDirectionLeg(character *enterworld.Character, from s
 	}
 	if rt.CanEnterRegion != nil && !rt.CanEnterRegion(character, end.RegionID) {
 		end = furthestAdmitted(from, end, func(at simulation.Spawn) bool { return rt.CanEnterRegion(character, at.RegionID) })
+		blocked = true
+	}
+	// A quest arena's leash (WalkAllowed): the walk stops at the last pose inside it.
+	if rt.WalkAllowed != nil && !rt.WalkAllowed(character, end) {
+		end = furthestAdmitted(from, end, func(at simulation.Spawn) bool { return rt.WalkAllowed(character, at) })
 		blocked = true
 	}
 	// A thief's transport stops at the first protected region it would enter

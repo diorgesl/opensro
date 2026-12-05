@@ -3,7 +3,9 @@
 test_constantinople_import.py - the Constantinople fortress import's rules.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+import later_fixtures
 import json
 import os
 import struct
@@ -12,11 +14,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import constantinople_import as ct
-import import_vsro_alexandria as tables
-import skytemple_import as sky
-import sro_pk2
+from content import constantinople_import as ct
+from vsro import import_vsro_alexandria as tables
+from content import skytemple_import as sky
+from core import sro_pk2
 from test_skytemple_import import region_navmesh
+
+# The staff's later ids differ from the shipped ones (22463, 22464), so a
+# staged standing proves the move onto the native id.
+LATER_AIDE_ID = 30463
+LATER_SMITH_ID = 30464
+# v1.696 stands the official in Constantinople town (RN_EU_CONSTANTINOPLE),
+# outside the fortress regions; one native row stands beside the staff.
+OFFICIAL_STANDING = ["22461", "27214", "1663.4399", "80.0", "1050.1899"]
+NATIVE_STANDING = ["1", "100", "1.0", "2.0", "3.0"]
 
 
 # ================
@@ -203,7 +214,7 @@ class FakeClosure:
 	def __init__(self):
 		self.seeds = None
 
-	def __call__(self, seeds, archives, native, output):
+	def __call__(self, seeds, archives, variant):
 		self.seeds = set(seeds)
 		return {"files": [], "missingSounds": [], "missingEffects": []}
 
@@ -214,12 +225,26 @@ class FakeClosure:
 # A native extracted root, a variant output root and a v1.696 source
 # root in tmp, small but complete. Returns (native, output, source).
 # ================
+# lay_native
+#
+# One native textdata table, as the native client's archive holds it.
+# ================
+def lay_native(files, name, rows):
+	files[pk2_fixture.text_path(name)] = utf16(rows)
+
+
+# ================
 def build_trees(base):
 	native, output, source = base / "native", base / "output", base / "source"
-	text = ct.TEXT_ROOT
+	text = pk2_fixture.VARIANT_TEXT
+	native_files = {}
+	write_table(output / text, "characterdata.txt", [["characterdata_5000.txt"]])
 	write_table(output / text, "characterdata_5000.txt", [
 		native_character(100, "MOB_NATIVE_TEST"),
+		native_character(22461, "NPC_EU_FORTRESS_OFFICIAL"),
 		native_character(22462, "NPC_EU_FORTRESS_MANAGER"),
+		native_character(22463, "NPC_EU_FORTRESS_BATTLEAIDE"),
+		native_character(22464, "NPC_EU_FORTRESS_SMITH"),
 		native_character(200, "STRUCTURE_GUARD_TOWER_01"),
 		native_character(201, "STRUCTURE_HEADQUARTERS_00")])
 	write_table(output / text, "eventzonedata.txt",
@@ -228,6 +253,7 @@ def build_trees(base):
 	write_table(output / text, "siegefortress.txt",
 		[["1", "1", "FORTRESS_JANGAN", "Korean", "SN_FORTRESS_JANGAN", "GATE_CH", "0", "300",
 			"30", "25", "63", "5000000", "etc\\fort_jangan.ddj", "NPC_CH_FORTRESS_OFFICIAL"]])
+	write_table(output / text, "npcpos.txt", [NATIVE_STANDING])
 	write_table(output / text, "regioncode.txt",
 		[["1", "25000", "RN_CH_JANGAN", ""], ["1", "15194", "xxx", ""]])
 	write_table(output / text, "textzonename.txt", [["1", "25000", "x", "", "", "Jangan", "", "", "", "", ""]])
@@ -243,14 +269,15 @@ def build_trees(base):
 	source.mkdir(parents=True)
 	later_chars = [character(22461, "NPC_EU_FORTRESS_OFFICIAL"),
 		character(22462, "NPC_EU_FORTRESS_MANAGER"),
+		character(LATER_AIDE_ID, "NPC_EU_FORTRESS_BATTLEAIDE"),
+		character(LATER_SMITH_ID, "NPC_EU_FORTRESS_SMITH"),
 		character(22544, "STRUCTURE_FORT_STONE_CT_01"),
 		character(40940, "STRUCTURE_GATE_PULLEY_CT_01"),
 		character(22545, "STRUCTURE_GUARD_TOWER_01"),
 		character(22546, "STRUCTURE_HEADQUARTERS_00")]
 	names = ["SN_FORTRESS_CONSTANTINOPLE", "SN_STRUCTURE_FORT_STONE_CT_01", "SN_STRUCTURE_GATE_PULLEY_CT_01"]
 	media_files = {
-		"characterdata.txt": utf16([["characterdata_5000.txt"]]),
-		"characterdata_5000.txt": utf16(later_chars),
+		**later_fixtures.sharded("characterdata.txt", {"characterdata_5000.txt": later_chars}),
 		"eventzonedata.txt": utf16(zone_rows()),
 		"siegefortress.txt": utf16([
 			["1", "1", "FORTRESS_JANGAN", "Korean", "SN_FORTRESS_JANGAN", "GATE_CH", "0", "300",
@@ -265,7 +292,9 @@ def build_trees(base):
 		"npcpos.txt": utf16([["22462", str(region_id(93, 60)), "10", "1", "20"],
 			["40940", str(region_id(93, 60)), "11", "1", "21"],
 			["99999", str(region_id(93, 60)), "1", "1", "1"],
-			["22462", "25000", "1", "1", "1"]]),
+			[str(LATER_AIDE_ID), str(region_id(93, 60)), "12", "1", "22"],
+			[str(LATER_SMITH_ID), str(region_id(93, 60)), "13", "1", "23"],
+			OFFICIAL_STANDING]),
 		"textdata_object.txt": utf16([["TextData_Object_1000.txt"]]),
 		"textdata_object_1000.txt": utf16([["1", str(11880 + at), symbol, "Korean", "0", "0", "0", "0", "0",
 			"Text " + symbol, "0", "0", "0", "Text " + symbol, "Text", "Text", "Text"]
@@ -286,7 +315,8 @@ def build_trees(base):
 	data_files["navmesh/objectstring.ifo"] = ("\r\n".join(zone_lines()) + "\r\n").encode("latin1")
 	(source / "Data.pk2").write_bytes(map_archive(data_files))
 	(source / "Particles.pk2").write_bytes(map_archive({}))
-	native.mkdir(parents=True)
+	pk2_fixture.native_client(native, {})
+	pk2_fixture.native_client(native, native_files)
 	return native, output, source
 
 
@@ -304,11 +334,18 @@ class ConstantinopleImportTest(unittest.TestCase):
 	def test_on_then_off(self):
 		with tempfile.TemporaryDirectory() as tmp:
 			native, output, source = build_trees(Path(tmp))
-			text = output / ct.TEXT_ROOT
+			text = pk2_fixture.variant_text(output)
 			closure = FakeClosure()
+			native_standings = (text / "npcpos.txt").read_bytes()
 			with mock.patch.dict(os.environ, {ct.FLAG: "1"}):
 				summary = ct.add_constantinople(native, output, source, closure)
 			self.assertTrue(summary["enabled"])
+			# The official stands in town and the staff in the yard, by
+			# the shipped ids; the trainer is never placed (#5340).
+			staff = [OFFICIAL_STANDING, ["22462", str(region_id(93, 60)), "10", "1", "20"],
+				["22463", str(region_id(93, 60)), "12", "1", "22"], ["22464", str(region_id(93, 60)), "13", "1", "23"]]
+			self.assertEqual(read_rows(text / "npcpos.txt"), [NATIVE_STANDING] + staff)
+			self.assertEqual(summary["npcStandings"], staff)
 			self.assertEqual((summary["zones"], len(summary["regions"]), len(summary["characters"])), (49, 36, 2))
 
 			shard = read_rows(text / ct.CHARACTER_SHARD)
@@ -333,6 +370,8 @@ class ConstantinopleImportTest(unittest.TestCase):
 			with mock.patch.dict(os.environ, {ct.FLAG: "1"}):
 				again = ct.add_constantinople(native, output, source, closure)
 			self.assertEqual(set(again["nameSymbols"]), owned)
+			self.assertEqual(read_rows(text / "npcpos.txt"), [NATIVE_STANDING] + staff)
+			self.assertEqual(again["npcStandings"], staff)
 
 			ifo = (output / "Data_extracted" / "navmesh" / ct.PORTONLY_IFO).read_text(encoding="latin1")
 			ifo_lines = ifo.splitlines()
@@ -345,6 +384,7 @@ class ConstantinopleImportTest(unittest.TestCase):
 			self.assertFalse((text / ct.CHARACTER_SHARD).exists())
 			self.assertFalse((output / "Data_extracted" / "navmesh" / ct.PORTONLY_IFO).exists())
 			self.assertFalse((output / ct.MARKER).exists())
+			self.assertEqual((text / "npcpos.txt").read_bytes(), native_standings)
 			self.assertEqual(len(read_rows(text / "eventzonedata.txt")), 1)
 			self.assertEqual([row[2] for row in read_rows(text / "siegefortress.txt")], ["FORTRESS_JANGAN"])
 			regions = read_rows(text / "regioncode.txt")

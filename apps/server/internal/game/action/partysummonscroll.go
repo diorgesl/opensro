@@ -36,16 +36,20 @@ shard may not hold; a missing kind takes the nearest lower level whose
 kind the shard holds (inference: the scroll should never answer
 nothing to a high-level user).
 
-The scroll reaches players only through So-Ok's Christmas Gift
-(progression/sook_christmas.go), so it is served while that event's mode
-is selected (SRO_CHRISTMAS_EVENT_MODE=so_ok_2006), window or not; in any
-other mode it is dead stock, as the native v1.150 server leaves it.
+The scroll reaches players through So-Ok's Christmas Gift
+(progression/sook_christmas.go) and through the v1.696 Magic POP's lose set
+(gacha.go), so it is served while that event's mode is selected
+(SRO_CHRISTMAS_EVENT_MODE=so_ok_2006, window or not) or while the loaded
+v1.696 catalog pays it (summonEventItemServed); otherwise it is dead stock,
+as the native v1.150 server leaves it.
 
 ===========================================================================
 */
 package action
 
 import (
+	"slices"
+
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
 	"opensro.online/server/internal/game/world"
@@ -128,58 +132,138 @@ func partySummonKind(level int64, has func(string) bool) (string, bool) {
 
 /*
 ================
-Runtime.usePartySummonScroll
+strongSummonKind
 
-The native refusals answer first and spend nothing; then one monster per
-party member lands around the user and the scroll is spent, whatever the
-ground let land (the native handler spends it on success either way).
+The strong table's kind at key (clamped to the table's 21..110), or the
+nearest lower row the shard holds, or failing that the nearest higher
+one. Keys 21 to 29 are pandoraLowKinds, 30 to 110 partySummonKinds.
 ================
 */
-func (rt *Runtime) usePartySummonScroll(use persistentSummonUse, result *OpResult) bool {
+func strongSummonKind(key int64, has func(string) bool) (string, bool) {
+	key = min(max(key, pandoraLowKey), partySummonMaxLevel)
+	row := func(at int64) string {
+		if at < partySummonMinLevel {
+			return pandoraLowKinds[at-pandoraLowKey]
+		}
+		return partySummonKinds[at-partySummonMinLevel]
+	}
+	for at := key; at >= pandoraLowKey; at-- {
+		if kind := row(at); kind != "" && has(kind) {
+			return kind, true
+		}
+	}
+	for at := key + 1; at <= partySummonMaxLevel; at++ {
+		if kind := row(at); kind != "" && has(kind) {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
+/*
+================
+Runtime.monsterHeld
+
+Whether the division's monster template holds codename: the shard may
+lack a later region's kinds.
+================
+*/
+func (rt *Runtime) monsterHeld(codename string) bool {
+	_, held := rt.Monsters.ReferenceByCodename(codename)
+	return held
+}
+
+/*
+================
+summonEventGate
+
+One item's lines for the summon event's refusals: a town region answers
+townLine, a user below minLevel levelLine. The v1.188 server picks the
+town line by event: the scrolls answer
+SN_TALK_QEV_CH_EVENT_0818_01, Pandora's Box
+SN_TALK_QEV_CH_EVENT_KISAENG_060517_N.
+================
+*/
+type summonEventGate struct {
+	townLine  string
+	minLevel  int64
+	levelLine string
+}
+
+// The scrolls' gates.
+var (
+	partySummonGate   = summonEventGate{townLine: partySummonTownLine, minLevel: partySummonMinLevel, levelLine: partySummonLevelLine}
+	summonScrollGate  = summonEventGate{townLine: partySummonTownLine, minLevel: summonScrollMinLevel, levelLine: summonScrollLevelLine}
+	monsterSummonGate = summonEventGate{townLine: partySummonTownLine}
+)
+
+/*
+================
+Runtime.summonEventRefusal
+
+The summon event's native refusals, in order, none spending the item: a
+town region, a user below the gate's level, the battle arena. The
+refusal's notice is appended to result; ok is false when one answered.
+at is where the user stands, for a caller that opens its event there.
+================
+*/
+func (rt *Runtime) summonEventRefusal(use persistentSummonUse, gate summonEventGate, result *OpResult) (at simulation.Spawn, ok bool) {
 	c := use.character
-	if !rt.SoOkChristmas.Selected() {
-		result.DiagnosticRefusal = "item-use: the party summon scroll is served only in So-Ok's Christmas Gift's mode"
-		return false
-	}
-	if rt.Monsters == nil || !enterworld.CharacterAlive(c) || c.Level == nil {
-		result.DiagnosticRefusal = "item-use: party summon scroll owner unavailable"
-		return false
-	}
-	at := rt.liveSpawn(simulation.WorldKey(use.division, c.Name), c, use.nowMs)
+	at = rt.liveSpawn(simulation.WorldKey(use.division, c.Name), c, use.nowMs)
 	if battlefield, known := world.RegionPlayerCombat(at.RegionID); !known || !battlefield {
-		result.Frames = append(result.Frames, exchangeBanner(partySummonTownLine))
-		return false
+		result.Frames = append(result.Frames, exchangeBanner(gate.townLine))
+		return at, false
 	}
-	if *c.Level < partySummonMinLevel {
-		result.Frames = append(result.Frames, exchangeBanner(partySummonLevelLine))
-		return false
+	if *c.Level < gate.minLevel {
+		result.Frames = append(result.Frames, exchangeBanner(gate.levelLine))
+		return at, false
 	}
-	if rt.sookRun(use.division, c) != nil {
+	if rt.sookRun(use.division, c) != nil || rt.battleArenaMatchOf(use.division, c) != nil {
 		result.Frames = append(result.Frames, exchangeBanner(partySummonArenaLine))
-		return false
+		return at, false
 	}
-	kind, found := partySummonKind(*c.Level, func(codename string) bool {
-		_, held := rt.Monsters.ReferenceByCodename(codename)
-		return held
-	})
-	if !found {
-		result.Frames = append(result.Frames, exchangeBanner(partySummonFailedLine))
-		return false
-	}
+	return at, true
+}
+
+/*
+================
+strongSummon
+
+One summon of the strong table's monsters: count of kind, each grade 7
+for 300 s on the scroll's ring, with no owner. one and many are the
+notices for a single monster and for several.
+================
+*/
+type strongSummon struct {
+	kind      string
+	count     int
+	one, many string
+}
+
+/*
+================
+Runtime.landStrongSummon
+
+Lands the summon around the user and spends the item, whatever the
+ground let land (the native handler spends it on success either way);
+the notice says when nothing could land.
+================
+*/
+func (rt *Runtime) landStrongSummon(use persistentSummonUse, summon strongSummon, result *OpResult) bool {
+	c := use.character
 	request := simulation.QuestMonsterSpawn{
-		Codename: kind, RadiusMin: partySummonRadiusMin, RadiusSpan: partySummonRadiusSpan,
+		Codename: summon.kind, RadiusMin: partySummonRadiusMin, RadiusSpan: partySummonRadiusSpan,
 		LifetimeMs: partySummonLifetimeMs, Rarity: partySummonGrade, HasRarity: true, Aggressive: true,
 	}
-	members := max(1, len(rt.auraParty(use.division, c)))
 	landed := 0
-	for range members {
+	for range summon.count {
 		if rt.SpawnQuestMonster(use.division, c, request) {
 			landed++
 		}
 	}
-	line := partySummonSoloLine
-	if members > 1 {
-		line = partySummonPartyLine
+	line := summon.one
+	if summon.count > 1 {
+		line = summon.many
 	}
 	if landed == 0 {
 		line = partySummonFailedLine
@@ -189,4 +273,55 @@ func (rt *Runtime) usePartySummonScroll(use persistentSummonUse, result *OpResul
 	result.Frames = append(result.Frames, exchangeBanner(line))
 	result.Frames = append(result.Frames, rt.updateQuestInventory(c)...)
 	return true
+}
+
+/*
+================
+Runtime.summonEventItemServed
+
+Whether a summon-event item (the party scroll, Pandora's Box) has a source
+on this shard: So-Ok's Christmas Gift's mode, or a loaded v1.696 Magic POP
+catalog that pays it (its lose set holds both): the port opens them only
+where a player can get one.
+================
+*/
+func (rt *Runtime) summonEventItemServed(codename string) bool {
+	if rt.SoOkChristmas.Selected() {
+		return true
+	}
+	if v1696, _ := rt.GachaRuleState(); !v1696 {
+		return false
+	}
+	return slices.Contains(rt.GachaCatalog.RewardCodenames(), codename)
+}
+
+/*
+================
+Runtime.usePartySummonScroll
+
+The native refusals answer first and spend nothing; then one monster per
+party member lands around the user and the scroll is spent.
+================
+*/
+func (rt *Runtime) usePartySummonScroll(use persistentSummonUse, result *OpResult) bool {
+	c := use.character
+	if !rt.summonEventItemServed(PartySummonScrollItem) {
+		result.DiagnosticRefusal = "item-use: the party summon scroll is served only in So-Ok's Christmas Gift's mode or by the v1.696 Magic POP"
+		return false
+	}
+	if rt.Monsters == nil || !enterworld.CharacterAlive(c) || c.Level == nil {
+		result.DiagnosticRefusal = "item-use: party summon scroll owner unavailable"
+		return false
+	}
+	if _, ok := rt.summonEventRefusal(use, partySummonGate, result); !ok {
+		return false
+	}
+	kind, found := partySummonKind(*c.Level, rt.monsterHeld)
+	if !found {
+		result.Frames = append(result.Frames, exchangeBanner(partySummonFailedLine))
+		return false
+	}
+	members := max(1, len(rt.auraParty(use.division, c)))
+	return rt.landStrongSummon(use, strongSummon{kind: kind, count: members,
+		one: partySummonSoloLine, many: partySummonPartyLine}, result)
 }

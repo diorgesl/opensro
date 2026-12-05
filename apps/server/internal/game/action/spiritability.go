@@ -59,7 +59,8 @@ deriveSpirit
 The Spirit effect avatars give at nowUnix, or nil: the socket must be
 open, slot 4 must hold an awake Spirit, and its codename and plus must
 have an ability. A granted skill the skill data lacks (a variant built
-without the skill import) is left out; the stats still apply.
+without the skill import) is left out; the stats still apply. The Spirit
+stone's option gives the effect its extra damage on uniques.
 ================
 */
 func (rt *Runtime) deriveSpirit(avatars *domain.AvatarInventory, nowUnix int64) *domain.SpiritEffect {
@@ -76,13 +77,16 @@ func (rt *Runtime) deriveSpirit(avatars *domain.AvatarInventory, nowUnix int64) 
 		}
 		effect := &domain.SpiritEffect{Slot: row.Slot, Plus: row.Plus,
 			HPPercent: ability.HPPercent, MPPercent: ability.MPPercent, Block: ability.Block}
-		if skills, named := rt.deps.SkillData().(interface {
-			SkillByCodename(string) (enterworld.SkillRow, bool)
-		}); named {
-			for _, codename := range ability.Skills {
-				if skill, found := skills.SkillByCodename(codename); found {
-					effect.Skills = append(effect.Skills, skill.ID)
-				}
+		// The Spirit stone's option, when the row carries it
+		// (enterworld/nasrunoption.go).
+		for _, option := range row.MagicOptions {
+			if uint32(option&0xffff) == enterworld.NasrunUniqueDamageParamID {
+				effect.UniqueDamagePercent = uint32(option >> 32)
+			}
+		}
+		for _, codename := range ability.Skills {
+			if skill, found := rt.skillByCodename(codename); found {
+				effect.Skills = append(effect.Skills, skill.ID)
 			}
 		}
 		return effect
@@ -236,9 +240,45 @@ func (rt *Runtime) expireSpiritInDivision(key string, job spiritExpiry, nowMs in
 			hp, mp := rt.clampStoredGaugeToKeeper(job.division, c)
 			actor = rt.gaugeDropFrames(job.division, c, hp, mp, true)
 		}
+		// The lapsed Spirit's skills leave the owner's strip (#4384).
+		actor = append(actor, wire.SpiritSkillsFrame(nil))
 		return true
 	})
 	rt.spiritActors.CompareAndDelete(key, job)
 	rt.indexSpirit(job.division, c)
 	return sourceGID, public, actor
+}
+
+/*
+================
+spiritSkills
+
+The skills the avatar storage's derived Spirit grants, or none: what the
+owner's skill strip shows (wire.OpSpiritSkills).
+================
+*/
+func spiritSkills(avatars *domain.AvatarInventory) []uint32 {
+	if avatars == nil || avatars.Spirit == nil {
+		return nil
+	}
+	return avatars.Spirit.Skills
+}
+
+/*
+================
+SpiritSkillsAt
+
+The skills the character's worn, awake Spirit lends now, derived from its
+stored avatar rows: the entry bootstrap names them (#4384).
+================
+*/
+func (rt *Runtime) SpiritSkillsAt(_ string, c *enterworld.Character) []uint32 {
+	if c == nil {
+		return nil
+	}
+	effect := rt.deriveSpirit(c.AvatarInventory, rt.Now().Unix())
+	if effect == nil {
+		return nil
+	}
+	return append([]uint32(nil), effect.Skills...)
 }

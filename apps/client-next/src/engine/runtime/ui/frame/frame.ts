@@ -17,7 +17,7 @@ here so the coordinator reaches one module.
 import type { UiRect, UiQuad } from "@/engine/contracts/ui";
 import type { BuffViewerIcon } from "@/engine/foundation/ui/buff-viewer";
 import type { CloseControlId, UiAuthoredFrame, UiFrame } from "./frame-contract";
-import { frameParts, frameRing } from "@/engine/foundation/ui/frame-ring";
+import { frameParts, frameRing, nativeFrameParts } from "@/engine/foundation/ui/frame-ring";
 import { comboBoxChrome } from "@/engine/foundation/ui/combo-box";
 import { buttonAccess, buttonTextColor } from "@/engine/foundation/ui/button-state";
 import {
@@ -27,13 +27,14 @@ import {
 	type AuthoredControl,
 	type AuthoredLayout
 } from "@/engine/foundation/ui/authored-layout";
-import { barChrome } from "@/engine/foundation/ui/bar";
+import { barChrome, barParts } from "@/engine/foundation/ui/bar";
 import { guideTokens, hasSml2Markup } from "@/engine/foundation/ui/guide-content";
 import { skillPointReadouts } from "@/engine/foundation/ui/hud-readouts";
 import { latticeCells } from "@/engine/foundation/ui/inventory-layout";
 import { normalTile } from "@/engine/foundation/ui/normal-tile";
 import { MESSAGE_FRAME, MESSAGE_TILE, partyProposalAssets } from "@/engine/foundation/ui/party-proposal";
-import { stretchRing } from "@/engine/foundation/ui/stretch-ring";
+import { nativeImage, nativeImageFile, nativeImageState } from "@/engine/foundation/assets/native-image-path";
+import { stretchRing, stretchRingParts } from "@/engine/foundation/ui/stretch-ring";
 import { narrowFace, textLines } from "@/engine/foundation/ui/text-lines";
 import { messageBoxLines, textMessageBoxLayout } from "@/engine/foundation/ui/text-message-box";
 
@@ -181,13 +182,11 @@ export function windowBox(
 		full = frame.full,
 		text = frame.text,
 		white = frame.white;
-	const FRAME = frame.chrome.frame, PARTS = frame.chrome.parts;
 	const r: UiRect = [ x, y, width, height ];
+	const parts = nativeFrameParts( frame.chrome.frame );
 	blocks.push( r );
 	rect( frame, { r: r, color: [ .06, .075, .065, .96 ] } );
-	quads.push(
-		...frameRing( r, FRAME, PARTS.map( part => resources.size( FRAME + part + ".png" ) ), full )
-	);
+	quads.push( ...frameRing( r, parts, parts.map( part => resources.size( part ) ), full ) );
 	if ( tile ) {
 		frame.paths.push( tile );
 		// Below the title row, so the title keeps the frame's own texture,
@@ -333,7 +332,7 @@ const WINDOW_TILE_INSET = 10;
 // The tile's top: under the title row (the title sits at 12..24).
 const WINDOW_TILE_TOP = 30;
 // A label closer than this to its window's left edge has left its window
-// (the frame's border is about this wide; the Experimental "Fit window labels").
+// (the frame's border is about this wide; the former Experimental "Fit window labels").
 const WINDOW_LABEL_MARGIN = 6;
 // A bold caption's run is this much wider than its ink at most (the last
 // glyph's advance past its ink and the first glyph's origin): "Set game"
@@ -415,7 +414,7 @@ export function authoredText(
 			return;
 		}
 	}
-	// Port-only (Experimental "Fit window labels", off is the original):
+	// Port-only, not native (owner 2026-11-21: the default, no row):
 	// an authored label (the static carries a text key; value fields
 	// with an empty authored text keep the native fitting) wider than
 	// its box (the trade window's "Purchase amount", right-aligned in
@@ -430,7 +429,7 @@ export function authoredText(
 	// (clipToControl, the guild page's "Guild master" before the race
 	// mark) wraps too, its lines inside the box's columns, instead of
 	// being cut to "Guild ma..." (#3674).
-	if ( clipToControl !== "clip" && frame.fitWindowLabels() && label && value.includes( " " ) ) {
+	if ( clipToControl !== "clip" && label && value.includes( " " ) ) {
 		const measure = ( line: string ) => text.run( line, 0, node.fontIndex ).width;
 		const width = measure( value );
 		if ( width > box[2] ) {
@@ -630,12 +629,12 @@ export function authoredChrome(
 		node.type === "CIFFrame" || node.type === "CIFSubFrame" || node.type === "CIF_NPCTalk" ||
 		node.type === "CIFScrollManager"
 	) {
-		paths.push( ...PARTS.map( p => node.texture + p + ".png" ) );
+		paths.push( ...PARTS.map( p => nativeImageFile( node.texture + p ) ) );
 		quads.push(
 			...frameRing(
 				r,
-				node.texture,
-				PARTS.map( p => resources.size( node.texture + p + ".png" ) ),
+				frameParts().map( p => nativeImageFile( node.texture + p ) ),
+				PARTS.map( p => resources.size( nativeImageFile( node.texture + p ) ) ),
 				full
 			)
 		);
@@ -651,12 +650,22 @@ export function authoredChrome(
 			);
 		}
 	} else if ( node.type === "CIFBarWnd" ) {
-		const bar = barChrome( r, node.texture, resources.size, full );
+		const bar = barChrome(
+			r,
+			barParts().map( part => nativeImageFile( node.texture + part ) ),
+			resources.size,
+			full
+		);
 		paths.push( ...bar.paths );
 		quads.push( ...bar.quads );
 		if ( node.text ) authoredText( frame, { node, ox, oy, value: frame.copy( node.text ) } );
 	} else if ( node.type === "CIFStretchWnd" ) {
-		const ring = stretchRing( r, node.texture, resources.size, full );
+		const ring = stretchRing(
+			r,
+			stretchRingParts().map( part => nativeImageFile( node.texture + part ) ),
+			resources.size,
+			full
+		);
 		paths.push( ...ring.paths );
 		quads.push( ...ring.quads );
 	} else if ( node.type === "CIFLattice" ) {
@@ -668,7 +677,7 @@ export function authoredChrome(
 				Math.floor( r[3] / LATTICE_CELL )
 			)
 		) {
-			const path = node.texture + cell.part + ".png";
+			const path = nativeImageFile( node.texture + cell.part );
 			paths.push( path );
 			if ( resources.has( path ) ) {
 				rect( frame, { r: cell.rect, color: frame.white, textureId: path } );
@@ -734,6 +743,8 @@ export interface MessageBox {
 	// Per drawn line; white where absent. 52E720's SetTextAndResize takes
 	// each appended line's own colour (5D3EB0's gold name line).
 	readonly colors?: readonly UiQuad["color"][];
+	// A dragged box's frame origin; centred where absent.
+	readonly position?: readonly [number, number] | null;
 }
 
 /*
@@ -752,14 +763,24 @@ export function simpleMessageBox( frame: UiAuthoredFrame, box: MessageBox ) {
 	const quads = frame.quads, text = frame.text, resources = frame.resources, full = frame.full;
 	const white: UiQuad["color"] = frame.white, PARTS = frame.chrome.parts;
 	const lines = messageBoxLines( box.lines, value => text.run( value ).width );
-	const layout = textMessageBoxLayout( frame.w, frame.h, lines.map( line => text.run( line ).width ) );
+	const layout = textMessageBoxLayout(
+		frame.w,
+		frame.h,
+		lines.map( line => text.run( line ).width ),
+		box.position ?? null
+	);
 	frame.paths.push( ...partyProposalAssets() );
 	quads.push(
-		...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+		...normalTile(
+			layout.background,
+			nativeImage( MESSAGE_TILE ),
+			resources.size( nativeImage( MESSAGE_TILE ) ),
+			full
+		),
 		...frameRing(
 			layout.frame,
-			MESSAGE_FRAME,
-			PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+			frameParts().map( p => nativeImage( MESSAGE_FRAME + p + ".ddj" ) ),
+			PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 			full
 		),
 		...text.quads( box.title, layout.title, full, white, { hAlign: 1, vAlign: 0 } )
@@ -806,9 +827,9 @@ export function simpleMessageBox( frame: UiAuthoredFrame, box: MessageBox ) {
 
 // ============================================================================
 
-const IFCOMMON = "/assets/images/Media_extracted/interface/ifcommon/";
+const IFCOMMON = "Media/interface/ifcommon/";
 const FRAME_PARTS = frameParts();
-// An unavailable tab with "Grey disabled tabs" on: half-alpha plate, grey label.
+// An unavailable tab (port-only): half-alpha plate, grey label.
 const GREY_TAB_PLATE = [ 1, 1, 1, 0x80 / 255 ] as const;
 const GREY_TAB_LABEL = [ 0x99 / 255, 0x99 / 255, 0x99 / 255, 1 ] as const;
 // CIFMainFrame::OnCreate 6F8230: shared title/drag width is frame minus 21.
@@ -835,12 +856,12 @@ export function nativeFrame(
 ) {
 	const r: UiRect = [ px, py, node.rect[2], node.rect[3] ];
 	frame.blocks.push( r );
-	frame.paths.push( ...FRAME_PARTS.map( p => node.texture + p + ".png" ) );
+	frame.paths.push( ...FRAME_PARTS.map( p => nativeImageFile( node.texture + p ) ) );
 	frame.quads.push(
 		...frameRing(
 			r,
-			node.texture,
-			FRAME_PARTS.map( p => frame.resources.size( node.texture + p + ".png" ) ),
+			frameParts().map( p => nativeImageFile( node.texture + p ) ),
+			FRAME_PARTS.map( p => frame.resources.size( nativeImageFile( node.texture + p ) ) ),
 			frame.full
 		)
 	);
@@ -882,8 +903,10 @@ export function nativeTab(
 		r[2] - client[0] - client[2],
 		r[3] - client[1] - client[3]
 	];
-	const path = IFCOMMON + family + (selected ? "_on" : "_off") + ".png";
-	const grey = disabled && frame.greyDisabledTabs();
+	const path = nativeImageState( IFCOMMON + family + ".ddj", selected ? "_on" : "_off" );
+	// Port-only, not native (owner 2026-11-21: the default, no row): a tab
+	// the player cannot use is dimmed; the original drew it like any other.
+	const grey = disabled;
 	image( frame, { r, path, color: grey ? GREY_TAB_PLATE : frame.white } );
 	frame.controls.push( { id, label: caption, rect: r, kind: "button", selected, disabled: disabled || busy } );
 	frame.quads.push(
@@ -912,7 +935,7 @@ stall's "Items to sell" on 80) keeps the native face, as all do off.
 */
 function tabCaptionFace( frame: UiAuthoredFrame, caption: string, room: number, fontStyle: number ) {
 	const native = { fontIndex: 0, fontStyle };
-	if ( !frame.fitWindowLabels() || frame.text.run( caption, fontStyle, 0 ).width - TAB_RUN_OVERHANG <= room ) {
+	if ( frame.text.run( caption, fontStyle, 0 ).width - TAB_RUN_OVERHANG <= room ) {
 		return native;
 	}
 	const measure = ( line: string, face: number ) => frame.text.run( line, 0, face ).width;
@@ -949,7 +972,7 @@ export function nativeSpin(
 			...node,
 			type: "CIFButton",
 			rect: [ xx, r[1], SPIN_ARROW, SPIN_ARROW ],
-			texture: IFCOMMON + "com_" + side + "_arrow.png"
+			texture: nativeImage( IFCOMMON + "com_" + side + "_arrow.ddj" )
 		};
 		authoredButton( frame, { node: n, ox: 0, oy: 0, id, label: id, disabled } );
 	}

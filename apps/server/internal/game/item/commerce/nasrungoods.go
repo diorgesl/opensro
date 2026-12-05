@@ -3,7 +3,7 @@
 
 nasrungoods.go - the Devil's Spirit token shop's goods
 
-Port-only, not native (#3456 step 3b), on with SRO_NASRUN; off ships the
+Port-only, not native (#3456 step 3b), on with both Nasrun switches; off ships the
 v1.150 stock exactly. Tokens are earned on unique kills (step 3a,
 game/nasrun/tokens.go) and spent here.
 
@@ -43,10 +43,10 @@ const (
 	nasrunGearGoldPrice  = 5_000_000
 )
 
-// nasrunGear is the extension gear (scripts/nasrun_import.py).
+// nasrunGear is the extension gear (scripts/content/nasrun_import.py).
 const nasrunGear = "ITEM_MALL_NASRUN_EXTENSION"
 
-// nasrunJewel is Sabakun's jewel (scripts/nasrun_import.py).
+// nasrunJewel is Sabakun's jewel (scripts/content/nasrun_import.py).
 const nasrunJewel = "ITEM_ETC_NASRUN_ARCHEMY_UPGRADE_STONE"
 
 // nasrunShopTabs are the honor shops' second tabs, one per town.
@@ -58,7 +58,7 @@ var nasrunShopTabs = []string{
 	"STORE_CA_HONOR_TAB2",
 }
 
-// nasrunSpirits are the A grade Spirits (scripts/nasrun_import.py).
+// nasrunSpirits are the A grade Spirits (scripts/content/nasrun_import.py).
 var nasrunSpirits = []string{
 	"ITEM_MALL_AVATAR_M_NASRUN",
 	"ITEM_MALL_AVATAR_W_NASRUN",
@@ -94,11 +94,11 @@ func NasrunGoods() []ExtraGood {
 ================
 NasrunGoodsFromEnv
 
-NasrunGoods while SRO_NASRUN is on, else nil (the native stock).
+NasrunGoods while both Nasrun switches are on, else nil (the native stock).
 ================
 */
 func NasrunGoodsFromEnv() []ExtraGood {
-	if !nasrun.Enabled(os.Getenv(nasrun.Env)) {
+	if !nasrun.UniqueDropsEnabled(os.Getenv) {
 		return nil
 	}
 	return NasrunGoods()

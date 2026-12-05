@@ -192,14 +192,16 @@ func shardShops(dir string, items enterworld.ItemRefSource) (*commerce.Catalog, 
 	if err != nil {
 		return nil, err
 	}
-	// The GameWorld appends the same X-Large potions (SRO_JANGAN_XL_POTIONS).
-	xl, err := commerce.JanganXLPotionGoodsFromEnv()
+	// The GameWorld appends the same X-Large potions (SRO_TOWN_XL_POTIONS).
+	xl, err := commerce.TownXLPotionGoodsFromEnv()
 	if err != nil {
 		return nil, err
 	}
 	extra = append(extra, xl...)
-	// The GameWorld appends the same Devil's Spirit token goods (SRO_NASRUN).
+	// The GameWorld appends the same Devil's Spirit token goods (SRO_NASRUN_UNIQUE_DROPS).
 	extra = append(extra, commerce.NasrunGoodsFromEnv()...)
+	// And the same Battle Arena coin store (SRO_BATTLE_ARENA).
+	extra = append(extra, commerce.ArenaStoreGoodsFromEnv()...)
 	shops, err := commerce.LoadWithExtraGoods(dir, items, extra)
 	if err != nil {
 		return nil, err
@@ -286,6 +288,10 @@ func shardPopulation(dir string, cap110 bool) (monster.Template, error) {
 	if err != nil {
 		return monster.Template{}, fmt.Errorf("catalogue population: %w", err)
 	}
+	template, err = template.WithAlexandriaExtraNests(monster.AlexandriaExtraNestsEnabled(), cap110)
+	if err != nil {
+		return monster.Template{}, fmt.Errorf("catalogue alexandria extra nests: %w", err)
+	}
 	template, err = monster.AppendPharaohTomb(template, dir, monster.PharaohTombEnabled())
 	if err != nil {
 		return monster.Template{}, fmt.Errorf("catalogue tomb population: %w", err)
@@ -306,7 +312,7 @@ func shardPopulation(dir string, cap110 bool) (monster.Template, error) {
 	if err != nil {
 		return monster.Template{}, fmt.Errorf("catalogue roc population: %w", err)
 	}
-	template, err = monster.AppendArabia(template, dir, monster.ArabiaEnabled())
+	template, err = monster.AppendArabia(template, dir, monster.ArabiaEnabled(), monster.BaghdadDungeonEnabled())
 	if err != nil {
 		return monster.Template{}, fmt.Errorf("catalogue arabia population: %w", err)
 	}
@@ -314,6 +320,10 @@ func shardPopulation(dir string, cap110 bool) (monster.Template, error) {
 		template, err = template.WithQinShiTomb(dir)
 		if err != nil {
 			return monster.Template{}, fmt.Errorf("catalogue qinshi tomb population: %w", err)
+		}
+		template, err = template.WithJanganCaveExtraNests(monster.JanganCaveExtraNestsEnabled())
+		if err != nil {
+			return monster.Template{}, fmt.Errorf("catalogue jangan cave extra nests: %w", err)
 		}
 	}
 	template, err = monster.AppendJupiter(template, dir, monster.JupiterEnabled())
@@ -342,6 +352,25 @@ func shardPopulation(dir string, cap110 bool) (monster.Template, error) {
 	if err != nil {
 		return monster.Template{}, fmt.Errorf("catalogue pharaoh temple population: %w", err)
 	}
+	template, err = monster.AppendStrIntUniques(template, monster.StrIntUniquesEnabled())
+	if err != nil {
+		return monster.Template{}, fmt.Errorf("catalogue str/int unique variants: %w", err)
+	}
+	// Port-only, not native: the clamped levels, hit points and the drops
+	// they key, over the shard's level cap, last as in the bootstrap. The
+	// catalogue publishes no attack, so it fits no attack curve (nil source).
+	on, err := monster.MobLevelClampFromEnv()
+	if err != nil || !on {
+		return template, err
+	}
+	levelCap, err := progression.LevelCapFromEnv()
+	if err != nil {
+		return monster.Template{}, err
+	}
+	template, _, err = template.WithLevelClamp(uint8(levelCap), nil)
+	if err != nil {
+		return monster.Template{}, fmt.Errorf("catalogue level clamp: %w", err)
+	}
 	return template, nil
 }
 
@@ -358,13 +387,23 @@ func run(out, release, textdata string) error {
 	if err != nil {
 		return err
 	}
-	header := catalogue.Header{SchemaVersion: catalogue.SchemaVersion, Release: release,
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
+	stamp, err := generatedAt(os.Getenv, time.Now)
+	if err != nil {
+		return err
+	}
+	header := catalogue.Header{SchemaVersion: catalogue.SchemaVersion, Release: release, GeneratedAt: stamp}
 	cap110 := monster.Cap110Enabled()
 	if err := loot.InitCap110(dir, cap110); err != nil {
 		return fmt.Errorf("catalogue loot: %w", err)
 	}
+	loot.InitHighLevelSeals(loot.HighLevelSealsEnabled())
 	if err := loot.InitRoc(dir, monster.RocEnabled()); err != nil {
+		return fmt.Errorf("catalogue loot: %w", err)
+	}
+	if err := loot.InitGod(dir, monster.TempleEnabled()); err != nil {
+		return fmt.Errorf("catalogue loot: %w", err)
+	}
+	if err := loot.InitTempleEntry(dir, monster.ForgottenWorldEntryEnabled()); err != nil {
 		return fmt.Errorf("catalogue loot: %w", err)
 	}
 	refItems, err := shardItems(dir)

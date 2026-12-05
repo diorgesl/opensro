@@ -47,7 +47,7 @@ async function keyer( t ) {
 		await store.shutdown();
 		await rm( root, { recursive: true, force: true } );
 	} );
-	return spec => keyOf( store, defineAction( spec ), {} );
+	return spec => keyOf( store, defineAction( spec ) );
 }
 
 /*
@@ -83,6 +83,19 @@ test("an equipment set's key moves with its donor body", async ( t ) => {
 	// The roster textdata moved CH_M to another model: the files the old
 	// donor read are unchanged, so only the key can tell.
 	assert.notEqual( await key( itemSetAction( itemSet( OTHER_MAN ), donorWithReads ) ), same );
+});
+
+test("an equipment set's key carries the own-modifier rule (#4753)", async ( t ) => {
+	const key = await keyer( t );
+	const donorWithReads = () => {
+		throw new Error( "keying never loads a donor" );
+	};
+	const base = await key( itemSetAction( itemSet( MAN ), donorWithReads ) );
+	// The rule is the default (#4753): an explicit opt-out builds a different
+	// GLB, so it must key apart, and the Devil's Spirit costume's old explicit
+	// opt-in (#4407) keys exactly like the default it joined.
+	assert.notEqual( await key( itemSetAction( { ...itemSet( MAN ), ownModifiers: false }, donorWithReads ) ), base );
+	assert.equal( await key( itemSetAction( { ...itemSet( MAN ), ownModifiers: true }, donorWithReads ) ), base );
 });
 
 const PUBLIC_ROOT = path.resolve( "public-assets" );

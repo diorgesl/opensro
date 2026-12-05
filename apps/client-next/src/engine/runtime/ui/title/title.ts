@@ -11,13 +11,16 @@ credentials belong to ui.ts.
 ===========================================================================
 */
 import { catalogMessage } from "@/engine/foundation/ui/catalog-message";
+import { imageFace, nativeImage } from "@/engine/foundation/assets/native-image-path";
 import { renameCancelledText } from "@/engine/foundation/gameplay/name-change";
+import { deletionWindowMs } from "./deletion-window";
 import type { AssetOwner } from "@/engine/contracts/assets";
 import type { UiRect, UiControl, UiQuad } from "@/engine/contracts/ui";
 import type { FrontendSnapshot } from "@/engine/contracts/frontend";
 import type { ServerRecord, CharacterRecord } from "@/engine/contracts/session";
 import { createTitleResources } from "./resources";
 import { drawCreation } from "./creation";
+import * as v1696Title from "./later-title";
 import { titleText, titleTextBox, titleColoredText } from "@/engine/foundation/rendering/ui-glyphs";
 import { fitUiGroup } from "@/engine/foundation/ui/layout";
 import { buttonAccess, buttonTextColor } from "@/engine/foundation/ui/button-state";
@@ -26,6 +29,7 @@ import { dockSlot } from "@/engine/foundation/rendering/dock-slots";
 import { screenPoint } from "@/engine/foundation/rendering/screen-point";
 import type { TitleNode, TitleInteraction } from "./internal/title-contract";
 import { skillPointReadouts } from "@/engine/foundation/ui/hud-readouts";
+import { serverStateBand } from "@/engine/foundation/ui/title-status";
 
 // The authored width of the title's top and bottom bars (pstitle
 // GDR_STA_SCREENUP / GDR_STA_SCREENDOWN, 1600 x 172).
@@ -41,8 +45,7 @@ createTitleUi
 export function createTitleUi(
 	assets: Pick<AssetOwner, "available" | "request" | "take" | "cancel">,
 	base: string,
-	// The Experimental "Fit window labels" row; off draws the original.
-	fitLabels: () => boolean = () => false
+	later: () => boolean = () => false
 ) {
 	const resources = createTitleResources( assets, base );
 	let listAlpha = 0, lastTime: number | null = null;
@@ -65,7 +68,7 @@ export function createTitleUi(
 		================
 		*/
 		message( value: string ) {
-			return resources.data()?.text[value] ?? value;
+			return v1696Title.titleText( later(), resources.data(), value ) ?? value;
 		},
 		/*
 		================
@@ -73,7 +76,7 @@ export function createTitleUi(
 		================
 		*/
 		catalog( key: string ) {
-			return resources.data()?.text[key] ?? "";
+			return v1696Title.titleText( later(), resources.data(), key ) ?? "";
 		},
 		render(
 			state: FrontendSnapshot,
@@ -89,8 +92,10 @@ export function createTitleUi(
 			roster: readonly CharacterRecord[] = [],
 			selectedCharacter = ""
 		) {
-			resources.step();
-			const data = resources.data(),
+			// Port-only, not native (v1.696 interface, #5118): admit later metadata only during rendering.
+			resources.step( true, later() );
+			const selectedLater = v1696Title.laterTitle( later(), state.phase, resources.data() ),
+				data = v1696Title.laterTitleData( resources.data(), selectedLater ),
 				raceTable = [ "create-arrival", "create", "create-return", "race-zoom", "loading-race" ].includes(
 					state.phase
 				),
@@ -134,8 +139,8 @@ export function createTitleUi(
 						paths.push( path );
 						if ( name.startsWith( "GDR_BTN_" ) ) {
 							paths.push(
-								path.replace( /\.png$/, "_focus.png" ),
-								path.replace( /\.png$/, "_press.png" )
+								imageFace( path, "_focus" ),
+								imageFace( path, "_press" )
 							);
 						}
 					}
@@ -146,12 +151,12 @@ export function createTitleUi(
 					)
 				) {
 					for ( const node of section.nodes ) {
-						if ( node.ddj ) {
+						if ( node.ddj && !(selectedLater && v1696Title.LATER_HIDDEN.has( node.name )) ) {
 							paths.push( node.ddj.publicPath );
 							if ( node.name.startsWith( "GDR_BTN_" ) ) {
 								paths.push(
-									node.ddj.publicPath.replace( /\.png$/, "_focus.png" ),
-									node.ddj.publicPath.replace( /\.png$/, "_press.png" )
+									imageFace( node.ddj.publicPath, "_focus" ),
+									imageFace( node.ddj.publicPath, "_press" )
 								);
 							}
 						}
@@ -163,18 +168,18 @@ export function createTitleUi(
 			if ( data && !dock && !raceTable && !custom ) {
 				paths.push( data.font.image );
 				for ( const [name, n] of Object.entries( data.nodes ) ) {
-					if ( !n.ddj ) continue;
+					if ( !n.ddj || (selectedLater && v1696Title.LATER_HIDDEN.has( name )) ) continue;
 					paths.push( n.ddj.publicPath );
 					if ( name.startsWith( "GDR_BTN_" ) && name !== "GDR_BTN_THUMB" ) {
 						paths.push(
-							n.ddj.publicPath.replace( /\.png$/, "_focus.png" ),
-							n.ddj.publicPath.replace( /\.png$/, "_press.png" )
+							imageFace( n.ddj.publicPath, "_focus" ),
+							imageFace( n.ddj.publicPath, "_press" )
 						);
 					}
 				}
 				paths.push(
-					"/assets/images/Media_extracted/interface/outer/server_select.png",
-					"/assets/images/Media_extracted/interface/outer/server_rollover.png"
+					nativeImage( "Media/interface/outer/server_select.ddj" ),
+					nativeImage( "Media/interface/outer/server_rollover.ddj" )
 				);
 			}
 			const scale = h / 1200,
@@ -319,8 +324,8 @@ export function createTitleUi(
 					access = buttonAccess( inhibited, unavailable ),
 					disabled = access !== "enabled";
 				const focused = input.hover === id || input.focus === id, pressed = input.pressed === id && !disabled;
-				const focusPath = path.replace( /\.png$/, "_focus.png" ),
-					pressPath = path.replace( /\.png$/, "_press.png" );
+				const focusPath = imageFace( path, "_focus" ),
+					pressPath = imageFace( path, "_press" );
 				paths.push( path, focusPath, pressPath );
 				image( pressed ? pressPath : !disabled && focused ? focusPath : path, rect, alpha );
 				const caption = n.text ? data!.text[n.text] ?? n.text : "";
@@ -367,6 +372,12 @@ export function createTitleUi(
 				image( path, rect, 1, barUv );
 				if ( narrow ) quads[quads.length - 1] = { ...quads[quads.length - 1]!, sampling: "nearest" };
 			}
+			// Port-only, not native (#3925): the maintenance notice line
+			// under the top bar, on the login and server-list screens
+			// while the Experimental row is on. Absent is the native title.
+			if ( data && input.notice && !dock && !raceTable && !custom ) {
+				text( input.notice, [ 9, top + 8, w - 18, 20 ], 1, 1, [ 1, .85, .55, 1 ] );
+			}
 			const phase = state.phase;
 			if ( custom ) {
 				for ( let i = 0; i < quads.length; i++ ) quads[i] = { ...quads[i]!, layer: "background" };
@@ -378,7 +389,7 @@ export function createTitleUi(
 						data.text,
 						state.creation,
 						input,
-						{ w, h, interactive: phase === "customize", fitLabels: fitLabels() }
+						{ w, h, interactive: phase === "customize" }
 					);
 					quads.push( ...output.quads );
 					controls.push( ...output.controls );
@@ -500,43 +511,54 @@ export function createTitleUi(
 				);
 				if ( chosen ) {
 					const q = quads.length, c = controls.length, parent: UiRect = [ w - 271, top + 41, 228, 140 ];
-					picture( "GDR_STA_CHARINFO", parent );
-					const values: Record<string, string> = {
-						GDR_STA_NAME: chosen.name,
-						GDR_STA_LEVEL: String( chosen.level ),
-						GDR_STA_EXP: chosen.experiencePercent === undefined ?
-							"—" :
-							chosen.experiencePercent.toFixed( 2 ) + "%",
-						GDR_STA_SP: String( chosen.skillPoints ?? 0 )
-					};
-					for ( const node of data.dockSections.find( section => section.name === "Info" )?.nodes ?? [] ) {
-						const r = node.rect, area: UiRect = [ parent[0] + r.x, parent[1] + r.y, r.width, r.height ];
-						if ( node.ddj ) {
-							const amount = node.name === "GDR_GAU_HP" ?
-								Math.max(
+					// Port-only, not native (v1.696 interface, #5118): draw the later lobby panel.
+					if ( selectedLater ) {
+						v1696Title.drawLaterCharacterInfo(
+							{ image, text, data, later: selectedLater, top },
+							chosen
+						);
+					} else {
+						picture( "GDR_STA_CHARINFO", parent );
+						const values: Record<string, string> = {
+							GDR_STA_NAME: chosen.name,
+							GDR_STA_LEVEL: String( chosen.level ),
+							GDR_STA_EXP: chosen.experiencePercent === undefined ?
+								"—" :
+								chosen.experiencePercent.toFixed( 2 ) + "%",
+							GDR_STA_SP: String( chosen.skillPoints ?? 0 )
+						};
+						for (
+							const node of data.dockSections.find( section => section.name === "Info" )?.nodes ?? []
+						) {
+							const r = node.rect, area: UiRect = [ parent[0] + r.x, parent[1] + r.y, r.width, r.height ];
+							if ( node.ddj ) {
+								const amount = node.name === "GDR_GAU_HP" ?
+									Math.max(
+										0,
+										Math.min( 1, (chosen.currentHp ?? chosen.maxHp) / Math.max( 1, chosen.maxHp ) )
+									) :
+									node.name === "GDR_GAU_MP" ?
+									Math.max(
+										0,
+										Math.min( 1, (chosen.currentMp ?? chosen.maxMp) / Math.max( 1, chosen.maxMp ) )
+									) :
+									1;
+								image( node.ddj.publicPath, [ area[0], area[1], area[2] * amount, area[3] ], 1, [
 									0,
-									Math.min( 1, (chosen.currentHp ?? chosen.maxHp) / Math.max( 1, chosen.maxHp ) )
-								) :
-								node.name === "GDR_GAU_MP" ?
-								Math.max(
 									0,
-									Math.min( 1, (chosen.currentMp ?? chosen.maxMp) / Math.max( 1, chosen.maxMp ) )
-								) :
-								1;
-							image( node.ddj.publicPath, [ area[0], area[1], area[2] * amount, area[3] ], 1, [
-								0,
-								0,
-								amount,
-								1
-							] );
+									amount,
+									1
+								] );
+							}
+							// GDR_STA_SP (49 wide) overflows at beta skill point counts.
+							const value = node.name === "GDR_STA_SP" ?
+								fittingText( skillPointReadouts( chosen.skillPoints ?? 0 ), area[2], node ) :
+								values[node.name] ?? data.text[node.text ?? ""];
+							if ( value ) authoredText( node, value, area, 1 );
 						}
-						// GDR_STA_SP (49 wide) overflows at beta skill point counts.
-						const value = node.name === "GDR_STA_SP" ?
-							fittingText( skillPointReadouts( chosen.skillPoints ?? 0 ), area[2], node ) :
-							values[node.name] ?? data.text[node.text ?? ""];
-						if ( value ) authoredText( node, value, area, 1 );
 					}
-					fitUiGroup( quads, controls, q, c, playfield, full );
+					const fit = v1696Title.lobbyBounds( selectedLater, playfield, w, top, bottom );
+					fitUiGroup( quads, controls, q, c, fit, full );
 				}
 				if ( state.camera ) {
 					roster.slice( 0, 4 ).forEach( ( row, index ) => {
@@ -582,8 +604,8 @@ export function createTitleUi(
 				if ( chosen?.deletePending ) {
 					const parent: UiRect = [ Math.trunc( (w - 328) / 2 ), bottom - 102, 328, 92 ];
 					picture( "GDR_STA_REMAINTIME", parent );
-					const total = 7 * 24 * 3600000,
-						start = Date.parse( chosen.deleteReservedAt ?? "" ),
+					const start = Date.parse( chosen.deleteReservedAt ?? "" ),
+						total = deletionWindowMs( start, Date.parse( chosen.deleteMaturesAt ?? "" ) ),
 						remaining = Number.isFinite( start ) ?
 							Math.max( 0, Math.min( total, start + total - Date.now() ) ) :
 							null;
@@ -659,14 +681,14 @@ export function createTitleUi(
 								path = n.ddj.publicPath;
 							paths.push(
 								path,
-								path.replace( /\.png$/, "_focus.png" ),
-								path.replace( /\.png$/, "_press.png" )
+								imageFace( path, "_focus" ),
+								imageFace( path, "_press" )
 							);
 							image(
 								input.pressed === id ?
-									path.replace( /\.png$/, "_press.png" ) :
+									imageFace( path, "_press" ) :
 									input.hover === id ?
-									path.replace( /\.png$/, "_focus.png" ) :
+									imageFace( path, "_focus" ) :
 									path,
 								area,
 								a
@@ -749,11 +771,14 @@ export function createTitleUi(
 							508 * scale,
 							172 * scale
 						], mainAlpha );
-						const login: UiRect = [ cx - 144, cy + 6, 288, 140 ];
-						picture( "GDR_STA_LOGINWINDOW", login, mainAlpha );
+						// Port-only, not native (v1.696 interface, #5118): the later box uses its authored size.
+						const login = v1696Title.loginBox( selectedLater, nodes!.GDR_STA_LOGINWINDOW!, cx, cy );
+						const loginLocal = ( name: string ) =>
+							v1696Title.loginRow( selectedLater, nodes!, name, local( name, login ) );
+						v1696Title.drawLoginArt( selectedLater, nodes!.GDR_STA_LOGINWINDOW!, login, mainAlpha, image );
 						for ( const name of [ "GDR_STATIC1", "GDR_STATIC2", "GDR_STATIC3" ] ) {
 							const n = nodes![name]!;
-							authoredText( n, data.text[n.text!] ?? "", local( name, login ), mainAlpha );
+							authoredText( n, data.text[n.text!] ?? "", loginLocal( name ), mainAlpha );
 						}
 						for (
 							const [name, id, value, caption, kind] of [ [
@@ -765,7 +790,7 @@ export function createTitleUi(
 							], [ "GDR_EDIT_PASS", "password", password, "Password", "password" ] ] as const
 						) {
 							const n = nodes![name]!,
-								r = local( name, login ),
+								r = loginLocal( name ),
 								c = n.clientRect,
 								display = kind === "password" ? "*".repeat( Math.min( value.length, 24 ) ) : value;
 							const area: UiRect = c ?
@@ -830,7 +855,7 @@ export function createTitleUi(
 						button(
 							"GDR_BTN_SERVER",
 							"native:servers",
-							local( "GDR_BTN_SERVER", login ),
+							loginLocal( "GDR_BTN_SERVER" ),
 							mainAlpha,
 							interactive,
 							input.credentialsLocked === true
@@ -838,7 +863,7 @@ export function createTitleUi(
 						authoredText(
 							nodes!.GDR_STA_SERVER!,
 							servers.find( s => s.id === selected )?.name ?? "",
-							local( "GDR_STA_SERVER", login ),
+							loginLocal( "GDR_STA_SERVER" ),
 							mainAlpha
 						);
 						for (
@@ -852,7 +877,7 @@ export function createTitleUi(
 							button(
 								name,
 								id,
-								[ x, cy + 156, n.rect.width, n.rect.height ],
+								[ x, selectedLater ? login[1] + login[3] + 10 : cy + 156, n.rect.width, n.rect.height ],
 								mainAlpha,
 								interactive,
 								pending
@@ -861,21 +886,19 @@ export function createTitleUi(
 						fitUiGroup( quads, controls, firstQuad, firstControl, playfield, full );
 					}
 					if ( listAlpha > 0 ) {
-						const box: UiRect = [ Math.max( 0, cx - 120 ), Math.max( 0, cy - 175 ), 240, 340 ],
+						// Port-only, not native (v1.696 interface, #5118): the later list uses its authored size.
+						const box = v1696Title.serverBox( selectedLater, nodes!.GDR_STA_SERVERWINDOW!, cx, cy ),
 							list = local( "GDR_LIST_SERVER", box ),
 							a = alpha * listAlpha;
 						const firstQuad = quads.length, firstControl = controls.length;
 						picture( "GDR_STA_SERVERWINDOW", box, a );
 						const offset = Math.min( Math.max( 0, servers.length - 13 ), input.offset );
 						servers.slice( offset, offset + 13 ).forEach( ( server, i ) => {
-							const rect: UiRect = [ list[0], list[1] + i * 20, 204, 20 ], id = "server:" + server.id;
+							const rect: UiRect = [ list[0], list[1] + i * 20, selectedLater ? list[2] : 204, 20 ],
+								id = "server:" + server.id;
 							if ( input.draft === server.id || input.hover === id ) {
-								image(
-									"/assets/images/Media_extracted/interface/outer/server_" +
-										(input.draft === server.id ? "select" : "rollover") + ".png",
-									rect,
-									a
-								);
+								const face = input.draft === server.id ? "select" : "rollover";
+								image( nativeImage( "Media/interface/outer/server_" + face + ".ddj" ), rect, a );
 							}
 							if ( serverList ) {
 								controls.push( {
@@ -890,21 +913,12 @@ export function createTitleUi(
 								} );
 							}
 							text( server.name, [ rect[0] + 15, rect[1], 120, 20 ], a );
-							const ratio = server.capacity > 0 ? server.onlinePlayers / server.capacity : 0;
 							// 0x747E16 tests record +0x24 (operating), not the +0x28 name/test marker.
-							const band = !server.operating ?
-								[ "UIO_STT_SERVER_TEST", 0xc0bdff ] as const :
-								ratio < Number( data.text.UIO_STT_SERVER_35 ) / 100 ?
-								[ "UIO_STT_EXCELLENT", 0x6dffef ] as const :
-								ratio < Number( data.text.UIO_STT_SERVER_75 ) / 100 ?
-								[ "UIO_STT_CROWDEDNESS", 0xffda49 ] as const :
-								ratio >= 1 ?
-								[ "UIO_STT_SERVER_FULL", 0xffb541 ] as const :
-								[ "UIO_STT_SERVER_MAX_FULL", 0xff5858 ] as const;
-							text( data.text[band[0]] ?? "", [ rect[0] + 152, rect[1], 45, 20 ], a, 0, [
-								(band[1] >> 16 & 255) / 255,
-								(band[1] >> 8 & 255) / 255,
-								(band[1] & 255) / 255,
+							const band = serverStateBand( server, key => data.text[key] );
+							text( band.label, [ rect[0] + 152, rect[1], 45, 20 ], a, 0, [
+								(band.color >> 16 & 255) / 255,
+								(band.color >> 8 & 255) / 255,
+								(band.color & 255) / 255,
 								1
 							] );
 						} );
@@ -941,10 +955,11 @@ export function createTitleUi(
 							20,
 							20
 						], a );
+						const buttonShift = v1696Title.serverButtonShift( box );
 						button(
 							"GDR_BTN_SACCEPT",
 							"native:server-accept",
-							[ box[0] + 21, box[1] + 350, 91, 40 ],
+							[ box[0] + 21 + buttonShift, box[1] + 350, 91, 40 ],
 							a,
 							serverList,
 							false,
@@ -953,7 +968,7 @@ export function createTitleUi(
 						button(
 							"GDR_BTN_SCANCEL",
 							"native:server-cancel",
-							[ box[0] + 130, box[1] + 350, 91, 40 ],
+							[ box[0] + 130 + buttonShift, box[1] + 350, 91, 40 ],
 							a,
 							serverList
 						);

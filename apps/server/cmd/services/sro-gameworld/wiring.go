@@ -1,7 +1,9 @@
 /*
 ===========================================================================
 
-wiring.go - GameWorld construction, service ownership and orderly shutdown
+wiring.go - GameWorld construction and service ownership
+
+The shutdown tail (drain, lease release, rollback) is wiring_shutdown.go's.
 
 ===========================================================================
 */
@@ -13,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"opensro.online/server/internal/game/action"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/moderation"
+	livepresence "opensro.online/server/internal/game/social"
 	"opensro.online/server/internal/game/social/chatlog"
 	"opensro.online/server/internal/game/tunables"
 	"opensro.online/server/internal/game/world/simulation"
@@ -38,6 +40,7 @@ import (
 	"opensro.online/server/internal/platform/processguard"
 	"opensro.online/server/internal/platform/readiness"
 	"opensro.online/server/internal/platform/settingsapi"
+	"opensro.online/server/internal/platform/vpnblock"
 	"opensro.online/server/internal/security/auth"
 	"opensro.online/server/internal/transport"
 )
@@ -51,8 +54,14 @@ const (
 	// shutdown log line names the budget and warns when the tail goes
 	// over it.
 	shutdownBudget = 30 * time.Second
-	// bootFillLimit bounds how long admission waits for the population's boot
-	// fill (about 13 s for the full world); past it players are admitted.
+	// bootFillSpan is the world time the boot fill covers before the ticker
+	// starts (fillBeforeTicking). The shipped world settles after 47 s of it
+	// (the live restart of 2026-11-30 waited 46.2 s; the cave-window world
+	// test settles at 47.2 s), and running it takes about half a second.
+	bootFillSpan = 60 * time.Second
+	// bootFillLimit bounds how long admission waits for a fill the span did
+	// not settle, which then goes on under the ticker; past it players are
+	// admitted.
 	bootFillLimit = 60 * time.Second
 
 	envAgentURL        = "SRO_AGENT_URL"
@@ -91,21 +100,31 @@ type gameWorldApplication struct {
 	// certificateWatch is the served WebTransport pair's staff alert
 	// (ops only, #1447); it reports nothing outside the public posture.
 	certificateWatch *transport.CertificateWatch
+	// vpnBlock is the SRO_VPN_BLOCK address lists the transport asks at
+	// HELLO (port-only, not native); nil while the switch is off.
+	vpnBlock *vpnblock.List
 	// killStatsFlush writes the final kill-stat rollup at shutdown
 	// (port-only, #1639); nil while SRO_KILL_STATS is off.
 	killStatsFlush       func() error
 	preserveArenaRewards func()
-	settings             *settingsapi.SQLiteStore
-	skillCache           io.Closer
-	itemCache            io.Closer
-	populationCache      io.Closer
-	transport            *transport.Server
-	authority            *store.Store
-	controlAPI           *agentapi.API
-	publicAPI            *publicAPI
-	controlErrors        <-chan error
-	reporter             *shard.Reporter
-	ticker               *simulation.Ticker
+	// shutdownEventBot despawns a live Hide & Seek hider at shutdown
+	// (port-only, #3536); nil while SRO_EVENT_BOT is off.
+	shutdownEventBot func()
+	// stopBattleArena ends every running Battle Arena match and sends
+	// its fighters home before the sessions drain (port-only, #3910;
+	// a no-op while SRO_BATTLE_ARENA is off).
+	stopBattleArena func()
+	settings        *settingsapi.SQLiteStore
+	skillCache      io.Closer
+	itemCache       io.Closer
+	populationCache io.Closer
+	transport       *transport.Server
+	authority       *store.Store
+	controlAPI      *agentapi.API
+	publicAPI       *publicAPI
+	controlErrors   <-chan error
+	reporter        *shard.Reporter
+	ticker          *simulation.Ticker
 	// returnArrivals is the action runtime's return lane
 	// (RunReturnArrivals): it completes the return-scroll arrivals
 	// the tick hands off, beside the ticker in Run.
@@ -314,6 +333,15 @@ func newGameWorldApplication(
 	ts.SetBootPhase(transport.BootPhaseWiring)
 	application.authority = authority.store
 	application.controlAPI = authority.agentAPI
+	// Before gameplay reads a single stored row: the authority is
+	// bound to the game-data bundle that wrote it (store records the
+	// loaded bundle on a first bind, refuses a different one), so a
+	// world never opens against another bundle's catalogues (#5771).
+	bundleRecord, err := authority.store.BindGameDataBundle(dataPaths.Identity(), dataPaths.BundleRoot)
+	if err != nil {
+		return nil, fmt.Errorf("game-data bundle: %w", err)
+	}
+	log.Infof("store: world bound to game-data bundle %s", bundleRecord.Identity().Describe())
 	journal, err := history.Open(filepath.Join(store.DirForShardFromEnv(ownedShard.ID), "history.sqlite"), "gameworld", ownedShard.ID, history.Build())
 	if err != nil {
 		return nil, fmt.Errorf("operator history: %w", err)
@@ -373,7 +401,14 @@ func newGameWorldApplication(
 		return nil, fmt.Errorf("gameplay construction: %w", err)
 	}
 	installCertificateWatch(application, ts, ownedShard.ID)
+	if err := installVPNBlock(application, ts); err != nil {
+		return nil, err
+	}
 	application.preserveArenaRewards = gameplay.items.PrepareSookShutdown
+	application.stopBattleArena = gameplay.items.ShutdownBattleArena
+	if gameplay.eventBot != nil {
+		application.shutdownEventBot = gameplay.shutdownEventBot
+	}
 	if err := installShardLedgers(application, gameplay, ownedShard.ID); err != nil {
 		return nil, err
 	}
@@ -397,6 +432,10 @@ func newGameWorldApplication(
 		HuntingGuide:        gameplay.deps.MonsterState,
 		// Empty unless SRO_REVERSE_RETURN_MAP is on (port-only, not native).
 		ReverseMapPoints: gameplay.items.ReverseReturnMapPoints(),
+		// Nil unless the v1.696 Magic POP tables are active.
+		GachaPool: gameplay.items.GachaPoolReference(),
+		// Port-only, not native (SRO_V1696_SOCIAL).
+		V1696Social: livepresence.V1696SocialFromEnv(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("browser references: %w", err)
@@ -409,9 +448,14 @@ func newGameWorldApplication(
 	gameplay.wireKillStats(application)
 	// Port-only, not native (SRO_SEAL_CENSUS): wiring_sealcensus.go.
 	gameplay.wireSealCensus(application)
+	gameplay.wireChristmasGiftReport(application)
 	if err := gameplay.register(ts.Hub, authority.loadQuests); err != nil {
 		return nil, fmt.Errorf("gameplay wiring: %w", err)
 	}
+	// The AI caravan runtime exists only once register has wired the job
+	// rules: its memory and hire flush joins the ledgers here, not in
+	// installShardLedgers (which runs before register).
+	application.ledgers.caravans = gameplay.caravanAgents
 	if err := installEnterWorldVerifier(
 		ts.Hub,
 		ownedShard.ID,
@@ -445,6 +489,8 @@ func newGameWorldApplication(
 	application.ticker.Commit = tickCommit(authority.store)
 	configureReadiness(ts, authority.store, application.readiness, application.ticker)
 	gameplay.installFollowFixture(authority.agentAPI, application.ticker)
+	// Port-only, not native (SRO_JOB_WAR): the Job War's tick (jobwar_tick.go).
+	gameplay.installJobWarTick(application.ticker)
 	authority.agentAPI.InstallPassiveCriticalFixture(gameplay.passiveCriticalReader())
 	installMonsterQuery(authority.agentAPI, gameplay.deps.MonsterState, ownedShard.ID)
 	installObservatory(authority.agentAPI, gameplay.deps.MonsterState, ts.Hub, authority.store, ownedShard.ID)
@@ -470,6 +516,13 @@ func newGameWorldApplication(
 		return nil, err
 	}
 	gameplay.mutes = application.mutes
+	if gameplay.gmModeration != nil {
+		gameplay.gmModeration.Mutes = application.mutes
+	}
+	// Staff grants (port-only; owner decision 2026-11-23): the roster and
+	// entry frames join the finished lanes, before the console hooks.
+	gameplay.wireStaff(authority.staff)
+	gameplay.staff = &authority.staff
 	if err := installPlayerOperations(authority.agentAPI, gameplay, ts.Hub, authority.store, ownedShard.ID); err != nil {
 		return nil, fmt.Errorf("player operations: %w", err)
 	}
@@ -512,17 +565,47 @@ func configuredAgentURL() (string, error) {
 
 /*
 ================
+fillBeforeTicking
+
+Fills the world before its first tick: the population passes of the
+bootFillSpan that ends now, run back to back on a driven clock
+(simulation.RunBootFill). Until 2026-12 those passes ran on the ticker
+and admission waited for them in real time, 46 s of every restart's
+downtime for about half a second of work. now is the wall clock the
+ticker is about to start at.
+================
+*/
+func (application *gameWorldApplication) fillBeforeTicking(now time.Time) {
+	population := application.population
+	if population == nil {
+		return
+	}
+	passes := population.RunBootFill(now.UnixMilli(), bootFillSpan, simulation.DefaultTickInterval)
+	log.Infof(
+		"boot: population filled in %s (%d passes over %s of world time, settled=%t)",
+		time.Since(now).Round(time.Millisecond),
+		passes,
+		bootFillSpan,
+		population.PopulationSettled(application.shardID),
+	)
+}
+
+/*
+================
 admit
 
 Opens readiness once the monster population's boot fill has settled. The
 first population passes place every nest's monsters (tens of thousands of
-spawns, each with ground placement), and those ticks run for hundreds of
-milliseconds. Readiness gates admission-token minting and readyz, so no
-new session starts into those ticks; the transport listener is already up
-because it also answers the liveness check. INFERENCE: the native
-GameServer finishes loading its worlds before it accepts clients; this is
-the port's equivalent boundary. bootFillLimit is liveness only, well under
-the job's healthy_deadline: a fill that never settles opens with a warning.
+spawns, each with ground placement); fillBeforeTicking runs them before
+the first tick, so admission normally finds the world settled at its
+first look. A fill the span did not settle goes on under the ticker in
+ticks that run for hundreds of milliseconds, and readiness, which gates
+admission-token minting and readyz, keeps new sessions out of those; the
+transport listener is already up because it also answers the liveness
+check. INFERENCE: the native GameServer finishes loading its worlds before
+it accepts clients; this is the port's equivalent boundary. bootFillLimit
+is liveness only, well under the job's healthy_deadline: a fill that never
+settles opens with a warning.
 ================
 */
 func (application *gameWorldApplication) admit(ctx context.Context) error {
@@ -638,6 +721,10 @@ func (application *gameWorldApplication) Run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		// The fill is the ticker's first work, in its goroutine: nothing
+		// else advances the world, and the lease reporter above is already
+		// renewing beside it.
+		application.fillBeforeTicking(time.Now())
 		application.ticker.Run(groupContext)
 		return nil
 	})
@@ -667,6 +754,14 @@ func (application *gameWorldApplication) Run(ctx context.Context) error {
 			ticker := time.NewTicker(transport.CertificateCheckInterval)
 			defer ticker.Stop()
 			application.certificateWatch.Run(groupContext, ticker.C)
+			return nil
+		})
+	}
+	if application.vpnBlock != nil {
+		group.Go(func() error {
+			ticker := time.NewTicker(vpnblock.ReloadInterval)
+			defer ticker.Stop()
+			application.vpnBlock.Run(groupContext, ticker.C)
 			return nil
 		})
 	}
@@ -788,110 +883,6 @@ func waitForServeError(
 		}
 		return fmt.Errorf("%s stopped unexpectedly: %w", name, err)
 	}
-}
-
-/*
-================
-drainNetwork
-================
-*/
-func (application *gameWorldApplication) drainNetwork() error {
-	if application.preserveArenaRewards != nil {
-		application.preserveArenaRewards()
-	}
-	application.readiness.Close()
-	log.Info("shutdown: draining the game transport and control API")
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		networkDrainTimeout,
-	)
-	defer cancel()
-	var drains errgroup.Group
-	if application.transport != nil {
-		drains.Go(func() error {
-			if err := application.transport.Shutdown(ctx); err != nil {
-				return fmt.Errorf("transport drain: %w", err)
-			}
-			return nil
-		})
-	}
-	if application.controlAPI != nil {
-		drains.Go(func() error {
-			if err := application.controlAPI.Shutdown(ctx); err != nil {
-				return fmt.Errorf("control API drain: %w", err)
-			}
-			return nil
-		})
-	}
-	return drains.Wait()
-}
-
-/*
-================
-releaseLease
-================
-*/
-func (application *gameWorldApplication) releaseLease() {
-	if !application.leaseOwned || application.reporter == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		leaseReleaseTimeout,
-	)
-	defer cancel()
-	if err := application.reporter.Release(ctx); err != nil {
-		log.Warnf("shutdown: releasing shard lease: %v", err)
-	}
-}
-
-/*
-================
-rollback
-================
-*/
-func (application *gameWorldApplication) rollback() {
-	application.readiness.Close()
-	if err := application.drainNetwork(); err != nil &&
-		!errors.Is(err, http.ErrServerClosed) {
-		log.Warnf("startup rollback: %v", err)
-	}
-	if application.publicAPI != nil {
-		if err := application.publicAPI.Close(); err != nil {
-			log.Warnf("startup rollback public api: %v", err)
-		}
-	}
-	for _, cache := range []io.Closer{application.skillCache, application.itemCache} {
-		if cache != nil {
-			if err := cache.Close(); err != nil {
-				log.Warnf("startup rollback reference cache: %v", err)
-			}
-		}
-	}
-	if application.populationCache != nil {
-		if err := application.populationCache.Close(); err != nil {
-			log.Warnf("startup rollback population cache: %v", err)
-		}
-	}
-	if application.authority != nil {
-		application.authority.Close()
-	}
-	application.releaseLease()
-	application.leaseOwned = false
-	if application.economy != nil {
-		_ = application.economy.Close()
-	}
-	_ = application.ledgers.close()
-	if application.settings != nil {
-		_ = application.settings.Close()
-	}
-	// The history journal closes last, as in Run: every rollback line
-	// above is still recorded (#3186).
-	if application.history != nil {
-		_ = application.history.Close()
-	}
-	application.closeGuard("startup rollback")
 }
 
 // boundedCatalogueEnv opts a small host into the disk-backed skill and item

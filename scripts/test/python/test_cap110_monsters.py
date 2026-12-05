@@ -3,16 +3,20 @@
 test_cap110_monsters.py - reference identity and optional equipment boundaries.
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import os
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
+from content import later_tables
+import later_fixtures
 import copy
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-import cap110_monsters as monsters
-import cap110_monster_loot as loot
-import published_ids
+from cap110 import cap110_monsters as monsters
+from cap110 import cap110_monster_loot as loot
+from core import published_ids
 
 
 # ================
@@ -124,12 +128,12 @@ class Cap110MonstersTest(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as folder:
 			pin = Path(folder) / "pin.json"
 			pin.write_text(json.dumps({"format": published_ids.PIN_FORMAT, "characters": pinned}), encoding="utf-8")
-			saved = published_ids.os.environ[published_ids.PIN_VARIABLE]
-			published_ids.os.environ[published_ids.PIN_VARIABLE] = str(pin)
+			saved = os.environ[published_ids.PIN_VARIABLE]
+			os.environ[published_ids.PIN_VARIABLE] = str(pin)
 			try:
 				self.assertEqual(monsters.allocate_characters({100}, ["MOB_SD_ACHNISH"], stale)["MOB_SD_ACHNISH"], 101)
 			finally:
-				published_ids.os.environ[published_ids.PIN_VARIABLE] = saved
+				os.environ[published_ids.PIN_VARIABLE] = saved
 		# Without the pin the staging's previous ids win, as before.
 		self.assertEqual(monsters.allocate_characters({100}, ["COS_P_FOX", "MOB_SD_ACHNISH"], stale, {}),
 			{"COS_P_FOX": 101, "MOB_SD_ACHNISH": 105})
@@ -167,6 +171,20 @@ class Cap110MonstersTest(unittest.TestCase):
 			monsters.merge_skills([], [skill(12, "MSKILL_SD_ATTACK", 9)], [12], {})
 		with self.assertRaises(ValueError):
 			monsters.merge_skills([skill(101, "SKILL_CH_OTHER")], [skill(12, "MSKILL_SD_ATTACK")], [12], {"MSKILL_SD_ATTACK": 101})
+
+	# ================
+	# test_skill_closure_follows_chains_until_a_native_skill
+	#
+	# The avatar packer ships skill_closure(source, defaults) and the
+	# importer merges the same closure: a default skill brings its chain,
+	# and a native codename ends the walk there.
+	# ================
+	def test_skill_closure_follows_chains_until_a_native_skill(self):
+		source = [skill(12, "MSKILL_PET_ATTACK", 9), skill(9, "MSKILL_PET_BASE", 5), skill(5, "MSKILL_BASE", 4), skill(4, "MSKILL_DEEP")]
+		self.assertEqual(sorted(monsters.skill_closure(source, [12])), [4, 5, 9, 12])
+		self.assertEqual(sorted(monsters.skill_closure(source, [12], {"MSKILL_BASE"})), [5, 9, 12])
+		with self.assertRaises(ValueError):
+			monsters.skill_closure(source[:1], [12])
 
 	# ================
 	# test_tomb_codes_admit_elite_and_unique_while_the_field_does_not
@@ -329,33 +347,6 @@ class Cap110MonstersTest(unittest.TestCase):
 		self.assertEqual(general_tomb, monsters.project_population(spawns, refs, tactics, hives, monsters.TOMB_WORLDS, strict=True))
 
 	# ================
-	# test_qinshi_strict_projection_skips_other_families_but_refuses_its_own
-	# ================
-	def test_qinshi_strict_projection_skips_other_families_but_refuses_its_own(self):
-		def spawn(nest, code):
-			return {"nest_id": nest, "codename": code, "game_world_id": 1, "service": 1, "region_id_unsigned": 32772,
-				"tactics_id": 1, "hive_id": 1, "x": 1.0, "y": 0.0, "z": 2.0, "radius": 400, "generate_radius": 300,
-				"max_total_count": 4, "delay_min": 6, "delay_max": 8, "respawn": 1, "direction_unsigned": 0,
-				"champion_percent": 0, "nest_flag": 0, "hive_flag": 0, "spawn_type": 0}
-		tactics = {1: {"dwTacticsID": 1, "dwObjID": 7, "btAIQoS": 0, "nMaxStamina": 0, "btMaxStaminaVariance": 0,
-			"nSightRange": 130, "btAggressType": 0, "AggressData": 0, "btChangeTarget": 2, "btHelpRequestTo": 0,
-			"btHelpResponseTo": 0, "btBattleStyle": 0, "BattleStyleData": 0, "btDiversionBasis": 0, "btDiversionKeepBasis": 0,
-			"btKeepDistance": 0, "KeepDistanceData": 0, "btTraceType": 0, "btTraceBoundary": 0, "TraceData": 0,
-			"btHomingType": 0, "HomingData": 0, "btAggressTypeOnHoming": 0, "btFleeType": 0, "dwChampionTacticsID": 0,
-			"AdditionOptionFlag": 0, **{f"DiversionBasisData{i}": 0 for i in range(1, 9)},
-			**{f"DiversionKeepBasisData{i}": 0 for i in range(1, 9)}}}
-		hives = {1: {"dwOverwriteMaxTotalCount": 0, "btKeepMonsterCountType": 0}}
-		spawns = [spawn(1, "MOB_SD_FIELD"), spawn(2, "MOB_TQ_SOLDIER")]
-		codes = monsters.family_codes(spawns, monsters.QINSHI_FAMILY)
-		self.assertEqual(codes, {"MOB_TQ_SOLDIER"})
-		rows = monsters.project_population(spawns, {"MOB_TQ_SOLDIER": 1}, tactics, hives,
-			monsters.QINSHI_FAMILY["Worlds"], strict=True, codes=codes)
-		self.assertEqual([(r["NestID"], r["WorldID"]) for r in rows["Rows"]], [(2, 1)])
-		with self.assertRaisesRegex(ValueError, "MOB_TQ_SOLDIER"):
-			monsters.project_population(spawns, {}, tactics, hives,
-				monsters.QINSHI_FAMILY["Worlds"], strict=True, codes=codes)
-
-	# ================
 	# test_family_switches_require_the_field_flag
 	# ================
 	def test_family_switches_require_the_field_flag(self):
@@ -398,11 +389,68 @@ class Cap110MonstersTest(unittest.TestCase):
 			[["1", "UIO_OBJ_MOB_SD_FIELD"], ["3"]])
 		text = ("#section\tskill\r\nMOB_SD_FIELD\ta\r\n#section\tcharacterinfo\r\n"
 			"MOB_SD_FIELD\tb\r\nMOB_TQ_SOLDIER\tc\r\n#section\tother\r\nMOB_TQ_SOLDIER\td\r\n")
-		scrubbed = monsters.drop_characterinfo_rows(text, {"MOB_TQ_SOLDIER"})
+		scrubbed = monsters.effects.drop_characterinfo_rows(text, {"MOB_TQ_SOLDIER"})
 		self.assertIn("MOB_SD_FIELD\tb", scrubbed)
 		self.assertNotIn("MOB_TQ_SOLDIER\tc", scrubbed)
 		self.assertIn("MOB_TQ_SOLDIER\td", scrubbed)
-		self.assertEqual(monsters.characterinfo_codenames(scrubbed), {"MOB_SD_FIELD"})
+		self.assertEqual(monsters.effects.characterinfo_codenames(scrubbed), {"MOB_SD_FIELD"})
+
+	# ================
+	# family_trees
+	#
+	# A variant tree holding the native kind and its name row, plus a
+	# VSRO archive and monster export whose later kinds are species -
+	# (codename, name symbol, level, object name, name cell) - on the
+	# same two-nest export. Returns the roots and the text root the
+	# builds stage into.
+	# ================
+	def family_trees(self, base, species):
+		vsro, native, output, source = base / "vsro", base / "native", base / "output", base / "source"
+		text_root = pk2_fixture.variant_text(output)
+		text_root.mkdir(parents=True)
+		vsro.mkdir()
+		pk2_fixture.native_client(native, {})
+		source.mkdir()
+
+		def later_monster(code, symbol, level):
+			row = self.later_row(code, 0, level)
+			row[5] = symbol
+			return row
+
+		native_char = ["0"] * 104
+		native_char[1], native_char[2] = "100", "MOB_NATIVE"
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char]})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
+		(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
+		(text_root / "skilleffect.txt").write_bytes(utf16([
+			["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
+		media = {
+			"characterdata.txt": later_fixtures.index("characterdata_6000.txt"),
+			"characterdata_6000.txt": utf16([later_monster(code, symbol, level)
+				for code, symbol, level, _name, _cell in species]),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_6000.txt": []}),
+			"textdata_object.txt": utf16([
+				[str(i + 1), symbol, "x", "x", name, cell, "x", "a", "b", "c"]
+				for i, (_code, symbol, _level, name, cell) in enumerate(species)]),
+			"skilleffect.txt": utf16([
+				["#section", "characterinfo"],
+				*[[code] + ["0"] * 12 for code, _symbol, _level, _name, _cell in species],
+				["#section", "skillaniset"]]),
+		}
+		(vsro / "Media.pk2").write_bytes(archive_bytes(media))
+		(source / "summary.json").write_text(
+			json.dumps({"backup_sha256": monsters.SOURCE_BACKUP_SHA256}), encoding="utf-8")
+		(source / "all-spawns.json").write_text(json.dumps(
+			[self.nest_fixture(i + 1, code) for i, (code, _s, _l, _n, _c) in enumerate(species)]), encoding="utf-8")
+		(source / "Tab_RefNest.json").write_text(json.dumps(
+			[{"dwNestID": i + 1, "nChampionGenPercentage": 0} for i in range(len(species))]), encoding="utf-8")
+		(source / "Tab_RefTactics.json").write_text(json.dumps([self.tactics_fixture()[1]]), encoding="utf-8")
+		(source / "Tab_RefHive.json").write_text(json.dumps(
+			[{"dwHiveID": 1, "dwOverwriteMaxTotalCount": 0, "btKeepMonsterCountType": 0}]), encoding="utf-8")
+		for name in ("vsro-outdoor-monster-skills", "vsro-outdoor-drop-assignments",
+			"vsro-outdoor-drop-classes", "vsro-outdoor-rare-classes"):
+			(source / (name + ".json")).write_text("[]", encoding="utf-8")
+		return vsro, native, output, source, text_root
 
 	# ================
 	# test_family_off_rebuild_reaps_what_the_first_build_enrolled
@@ -417,56 +465,11 @@ class Cap110MonstersTest(unittest.TestCase):
 		import os
 		from unittest import mock
 
-		def later_monster(code, symbol, level):
-			row = self.later_row(code, 0, level)
-			row[5] = symbol
-			return row
-
 		with tempfile.TemporaryDirectory() as root:
-			base = Path(root)
-			vsro, native, output, source = base / "vsro", base / "native", base / "output", base / "source"
-			text_root = output / monsters.TEXT_ROOT
-			text_root.mkdir(parents=True)
-			vsro.mkdir()
-			native.mkdir()
-			source.mkdir()
-			native_char = ["0"] * 104
-			native_char[1], native_char[2] = "100", "MOB_NATIVE"
-			(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char]))
-			(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-			(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
-			(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
-			(text_root / "skilleffect.txt").write_bytes(utf16([
-				["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
-			media = {
-				"characterdata.txt": utf16([["characterdata_6000.txt"]]),
-				"characterdata_6000.txt": utf16([
-					later_monster("MOB_SD_FIELD", "UIO_OBJ_MOB_SD_FIELD", 105),
-					later_monster("MOB_TQ_SOLDIER", "UIO_OBJ_MOB_TQ_SOLDIER", 95)]),
-				"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-				"skilldata_6000.txt": utf16([]),
-				"textdata_object.txt": utf16([
-					["1", "UIO_OBJ_MOB_SD_FIELD", "x", "x", "Field monster", "f", "x", "a", "b", "c"],
-					["2", "UIO_OBJ_MOB_TQ_SOLDIER", "x", "x", "Tomb soldier", "t", "x", "a", "b", "c"]]),
-				"skilleffect.txt": utf16([
-					["#section", "characterinfo"],
-					["MOB_SD_FIELD"] + ["0"] * 12,
-					["MOB_TQ_SOLDIER"] + ["0"] * 12,
-					["#section", "skillaniset"]]),
-			}
-			(vsro / "Media.pk2").write_bytes(archive_bytes(media))
-			(source / "summary.json").write_text(
-				json.dumps({"backup_sha256": monsters.SOURCE_BACKUP_SHA256}), encoding="utf-8")
-			(source / "all-spawns.json").write_text(json.dumps(
-				[self.nest_fixture(1, "MOB_SD_FIELD"), self.nest_fixture(2, "MOB_TQ_SOLDIER")]), encoding="utf-8")
-			(source / "Tab_RefNest.json").write_text(json.dumps(
-				[{"dwNestID": 1, "nChampionGenPercentage": 0}, {"dwNestID": 2, "nChampionGenPercentage": 0}]), encoding="utf-8")
-			(source / "Tab_RefTactics.json").write_text(json.dumps([self.tactics_fixture()[1]]), encoding="utf-8")
-			(source / "Tab_RefHive.json").write_text(json.dumps(
-				[{"dwHiveID": 1, "dwOverwriteMaxTotalCount": 0, "btKeepMonsterCountType": 0}]), encoding="utf-8")
-			for name in ("vsro-outdoor-monster-skills", "vsro-outdoor-drop-assignments",
-				"vsro-outdoor-drop-classes", "vsro-outdoor-rare-classes"):
-				(source / (name + ".json")).write_text("[]", encoding="utf-8")
+			vsro, native, output, source, text_root = self.family_trees(Path(root), [
+				("MOB_SD_FIELD", "UIO_OBJ_MOB_SD_FIELD", 105, "Field monster", "f"),
+				("MOB_TQ_SOLDIER", "UIO_OBJ_MOB_TQ_SOLDIER", 95, "Tomb soldier", "t"),
+			])
 			env = {"SRO_CAP110_MONSTERS": "on", "SRO_PHARAOH_TOMB": "", "SRO_CAP110_TEMPLE": ""}
 			marker = output / monsters.MARKER
 			with mock.patch.object(loot, "stage_field_equipment", return_value=0):
@@ -475,6 +478,9 @@ class Cap110MonstersTest(unittest.TestCase):
 				self.assertEqual(first["characterInfo"], ["MOB_SD_FIELD", "MOB_TQ_SOLDIER"])
 				enrolled = json.loads(marker.read_text(encoding="utf-8"))
 				self.assertEqual(enrolled["characterInfo"], ["MOB_SD_FIELD", "MOB_TQ_SOLDIER"])
+				# The reap lists of every presentation row the build adds,
+				# stages included, or the off path leaves them behind.
+				self.assertEqual((enrolled["animationBases"], enrolled["effectBases"]), ([], []))
 				self.assertIn("UIO_OBJ_MOB_TQ_SOLDIER", enrolled["nameSymbols"])
 				self.assertTrue((text_root / monsters.QINSHI_FILE).exists())
 				with mock.patch.dict(os.environ, {**env, "SRO_CAP110_QINSHI": ""}):
@@ -482,12 +488,45 @@ class Cap110MonstersTest(unittest.TestCase):
 			self.assertEqual(second["characterInfo"], ["MOB_SD_FIELD"])
 			self.assertNotIn("UIO_OBJ_MOB_TQ_SOLDIER", second["nameSymbols"])
 			effect_text = (text_root / "skilleffect.txt").read_bytes().decode("utf-16")
-			self.assertEqual(monsters.characterinfo_codenames(effect_text), {"MOB_NATIVE", "MOB_SD_FIELD"})
+			self.assertEqual(monsters.effects.characterinfo_codenames(effect_text), {"MOB_NATIVE", "MOB_SD_FIELD"})
 			names = (text_root / "textdataname.txt").read_bytes().decode("utf-16")
 			self.assertIn("UIO_OBJ_MOB_SD_FIELD", names)
 			self.assertNotIn("UIO_OBJ_MOB_TQ_SOLDIER", names)
 			self.assertFalse((text_root / monsters.QINSHI_FILE).exists())
 			self.assertTrue((text_root / monsters.POPULATION_FILE).exists())
+
+	# ================
+	# test_a_kind_reusing_a_base_name_keeps_that_row
+	#
+	# A later kind names a symbol the base table already holds: this
+	# build adds no row for it, so it owns nothing of it, and the
+	# full-off reap leaves the pre-existing row standing (#3767).
+	# ================
+	def test_a_kind_reusing_a_base_name_keeps_that_row(self):
+		import os
+		from unittest import mock
+
+		with tempfile.TemporaryDirectory() as root:
+			vsro, native, output, source, text_root = self.family_trees(Path(root), [
+				("MOB_SD_FIELD", "UIO_OBJ_MOB_NATIVE", 105, "Native name", "n"),
+				("MOB_TQ_SOLDIER", "UIO_OBJ_MOB_TQ_SOLDIER", 95, "Tomb soldier", "t"),
+			])
+			env = {"SRO_CAP110_MONSTERS": "on", "SRO_PHARAOH_TOMB": "", "SRO_CAP110_TEMPLE": ""}
+			marker = output / monsters.MARKER
+			with mock.patch.object(loot, "stage_field_equipment", return_value=0):
+				with mock.patch.dict(os.environ, {**env, "SRO_CAP110_QINSHI": "on"}):
+					monsters.add_monsters(vsro, native, output, source)
+				enrolled = json.loads(marker.read_text(encoding="utf-8"))
+				self.assertNotIn("UIO_OBJ_MOB_NATIVE", enrolled["nameSymbols"])
+				self.assertIn("UIO_OBJ_MOB_TQ_SOLDIER", enrolled["nameSymbols"])
+				with mock.patch.dict(os.environ, {
+						"SRO_CAP110_MONSTERS": "", "SRO_PHARAOH_TOMB": "",
+						"SRO_CAP110_TEMPLE": "", "SRO_CAP110_QINSHI": ""}):
+					off = monsters.add_monsters(vsro, native, output, source)
+			self.assertEqual(off, {"enabled": False})
+			names = (text_root / "textdataname.txt").read_bytes().decode("utf-16")
+			self.assertIn("UIO_OBJ_MOB_NATIVE", names)
+			self.assertNotIn("UIO_OBJ_MOB_TQ_SOLDIER", names)
 
 	# ================
 	# test_new_family_species_do_not_rekey_published_identities
@@ -597,14 +636,13 @@ class Cap110MonstersTest(unittest.TestCase):
 			"items": [{"codename": "ITEM_NATIVE", "group": 1}]},
 			"properties.json": {"items": {"ITEM_NATIVE": {"codename": "ITEM_NATIVE", "type": [3, 1, 6, 2],
 				"country": 0, "rarity": 0, "class": 2, "maxMagic": 4, "extra": 1}}, "magic": [], "assignments": []}}
-		with tempfile.TemporaryDirectory() as temporary:
-			text_root, source = Path(temporary) / "text", Path(temporary) / "source"
-			text_root.mkdir()
-			source.mkdir()
-			self.assertFalse(loot.has_assignments(source))
+		# A tree whose item index lists no shard.
+		variant = pk2_fixture.scratch_variant(self, pk2_fixture.text_files({"itemdata.txt": utf16([])}))
+		with tempfile.TemporaryDirectory() as source:
+			self.assertFalse(loot.has_assignments(Path(source)))
 			with mock.patch.object(loot, "compile_catalogs", return_value=copy.deepcopy(base)):
-				self.assertEqual(loot.stage_field_equipment(text_root, source), 1)
-			staged = json.loads((text_root / loot.EQUIPMENT_FILE).read_text(encoding="utf-8"))
+				self.assertEqual(loot.stage_field_equipment(variant, Path(source)), 1)
+		staged = json.loads(variant.read(pk2_fixture.text_path(loot.EQUIPMENT_FILE)))
 		self.assertEqual(staged["Equipment"], base["equipment.json"])
 		self.assertNotIn("extra", staged["Properties"]["items"]["ITEM_NATIVE"])
 
@@ -703,7 +741,9 @@ class Cap110MonstersTest(unittest.TestCase):
 		radii, generate = {}, {}
 		for line in evidence.read_text(encoding="utf-8").splitlines():
 			columns = line.split("\t")
-			if line.startswith("#") or len(columns) != 22 or columns[11] != "1":
+			# 22 columns, or 23 since the nest spawn kind joined the table
+			# (#4567); the Go loader (population_evidence.go) takes both.
+			if line.startswith("#") or len(columns) not in (22, 23) or columns[11] != "1":
 				continue
 			radii[float(columns[5])] = radii.get(float(columns[5]), 0) + 1
 			generate[float(columns[6])] = generate.get(float(columns[6]), 0) + 1
@@ -761,8 +801,7 @@ class Cap110MonstersTest(unittest.TestCase):
 			low = self.later_row("MOB_SD_LOW", 0, 99)
 			low[1], low[5] = "7003", "UIO_OBJ_MOB_SD_LOW"
 			media = {
-				"characterdata.txt": utf16([["CharacterData_6000.txt"]]),
-				"characterdata_6000.txt": utf16([field, low]),
+				**later_fixtures.sharded("characterdata.txt", {"characterdata_6000.txt": [field, low]}),
 				"npcpos.txt": utf16([
 					["7001", "19001", "1.0", "0.0", "2.0"],
 					["7001", "-32767", "1.0", "0.0", "2.0"],
@@ -781,11 +820,10 @@ class Cap110MonstersTest(unittest.TestCase):
 	# ================
 	def build_fixture(self, base):
 		vsro, native, output = base / "vsro", base / "native", base / "output"
-		text_root = output / monsters.TEXT_ROOT
+		text_root = pk2_fixture.variant_text(output)
 		text_root.mkdir(parents=True)
 		vsro.mkdir()
-		native.mkdir()
-
+		pk2_fixture.native_client(native, {})
 		def later_monster(code, identity, symbol, level):
 			row = self.later_row(code, 0, level)
 			row[1], row[5] = str(identity), symbol
@@ -793,19 +831,17 @@ class Cap110MonstersTest(unittest.TestCase):
 
 		native_char = ["0"] * 104
 		native_char[1], native_char[2] = "100", "MOB_NATIVE"
-		(text_root / "characterdata_5000.txt").write_bytes(utf16([native_char]))
-		(text_root / "skilldata.txt").write_bytes(utf16([["skilldata_5000.txt"]]))
-		(text_root / "skilldata_5000.txt").write_bytes(utf16([]))
+		later_fixtures.write_sharded(text_root, "characterdata.txt", {"characterdata_5000.txt": [native_char]})
+		later_fixtures.write_sharded(text_root, "skilldata.txt", {"skilldata_5000.txt": []})
 		(text_root / "textdataname.txt").write_bytes(utf16([["1", "UIO_OBJ_MOB_NATIVE", "Native"]]))
 		(text_root / "skilleffect.txt").write_bytes(utf16([
 			["#section", "characterinfo"], ["MOB_NATIVE"] + ["0"] * 12, ["#section", "skillaniset"]]))
 		media = {
-			"characterdata.txt": utf16([["characterdata_6000.txt"]]),
+			"characterdata.txt": later_fixtures.index("characterdata_6000.txt"),
 			"characterdata_6000.txt": utf16([
 				later_monster("MOB_SD_FIELD", 7001, "UIO_OBJ_MOB_SD_FIELD", 105),
 				later_monster("MOB_SD_LOW", 7003, "UIO_OBJ_MOB_SD_LOW", 99)]),
-			"skilldata.txt": utf16([["skilldata_6000.txt"]]),
-			"skilldata_6000.txt": utf16([]),
+			**later_fixtures.sharded("skilldata.txt", {"skilldata_6000.txt": []}),
 			"npcpos.txt": utf16([
 				["7001", "19001", "10.5", "0.0", "20.25"],
 				["7001", "19001", "11.5", "0.0", "21.25"],
@@ -847,10 +883,14 @@ class Cap110MonstersTest(unittest.TestCase):
 			self.assertEqual(summary["source"], "client")
 			self.assertEqual(summary["equipmentLoot"], "native")
 			self.assertNotIn("sourceBackupSha256", summary)
-			text_root = output / monsters.TEXT_ROOT
+			text_root = pk2_fixture.variant_text(output)
 			population = json.loads((text_root / monsters.POPULATION_FILE).read_text(encoding="utf-8"))
 			self.assertEqual([(r["Codename"], r["RegionID"], r["X"], r["Z"]) for r in population["Rows"]],
 				[("MOB_SD_FIELD", 19001, 10.5, 20.25), ("MOB_SD_FIELD", 19001, 11.5, 21.25)])
+			# Its shards are listed in the tree's index, the view every later
+			# layer's standing read follows (#4843).
+			self.assertIn(monsters.CHARACTER_SHARD, later_tables.Archive.tree(text_root).files("characterdata.txt"))
+			self.assertIn(monsters.SKILL_SHARD, later_tables.Archive.tree(text_root).files("skilldata.txt"))
 			shard = (text_root / monsters.CHARACTER_SHARD).read_bytes().decode("utf-16")
 			self.assertIn("MOB_SD_FIELD", shard)
 			self.assertNotIn("MOB_SD_LOW", shard)
@@ -900,7 +940,7 @@ class Cap110MonstersTest(unittest.TestCase):
 					summary = monsters.add_monsters(vsro, native, output, source)
 			self.assertEqual(summary["sourceBackupSha256"], monsters.SOURCE_BACKUP_SHA256)
 			self.assertNotIn("source", summary)
-			population = json.loads((output / monsters.TEXT_ROOT / monsters.POPULATION_FILE).read_text(encoding="utf-8"))
+			population = json.loads((pk2_fixture.variant_text(output) / monsters.POPULATION_FILE).read_text(encoding="utf-8"))
 			self.assertEqual([(r["NestID"], r["RegionID"], r["Radius"]) for r in population["Rows"]], [(9, 100, 400)])
 
 	# ================

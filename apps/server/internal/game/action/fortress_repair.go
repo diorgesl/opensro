@@ -74,10 +74,13 @@ func (rt *Runtime) structureRepairTarget(c *enterworld.Character, use skillItemU
 	if c.GuildID != nil {
 		guildID = *c.GuildID
 	}
-	if holder := record.Holder(); holder != 0 && holder != guildID {
+	// The holder test compares guilds outright: a fortress with no
+	// holder refuses every guild (the native 0x18E5), it does not
+	// wave the check through.
+	if record.Holder() != guildID {
 		return none, repairWrongGuild
 	}
-	if rt.guildFortressRole(use.division, c)&uint8(use.ref.NativeFields.Get("itemParam5_2ac")) == 0 {
+	if use.fortressRole&uint8(use.ref.NativeFields.Get("itemParam5_2ac")) == 0 {
 		return none, repairWrongRole
 	}
 	if _, sameWorld := rt.characterMonster(use.division, c, gid); !sameWorld {
@@ -113,20 +116,16 @@ func (rt *Runtime) useStructureRepair(c *enterworld.Character, use skillItemUse,
 		*result = itemUseFailure(code)
 		return false
 	}
-	source, ok := rt.deps.SkillData().(interface {
-		SkillByCodename(string) (enterworld.SkillRow, bool)
-	})
-	if !ok {
-		return false
-	}
-	skill, ok := source.SkillByCodename(use.ref.AssociatedSkillCodename)
+	skill, ok := rt.skillByCodename(use.ref.AssociatedSkillCodename)
 	if !ok || !skill.StructureRepair.Pinned {
 		return false
 	}
 	if rt.playerMotionState(use.division, c, use.nowMs) == simulation.MotionPostureNow || rt.repairPreparingAction(use.division, c.Name) {
 		return false
 	}
-	if code := rt.skillAdmission(use.division, c, skill, use.nowMs, &admitTarget{at: rt.monsterSpawn(use.division, target.Gid, use.nowMs)}, nil, 0x1f); code != 0 {
+	// Inside the item-use door: the role read before it (admitContext.FortressRole).
+	at := &admitTarget{at: rt.monsterSpawn(use.division, target.Gid, use.nowMs)}
+	if code := rt.contextSkillAdmission(use.division, c, skill, use.nowMs, at, nil, 0x1f, admitContext{FortressRole: use.fortressRole, RoleRead: true}); code != 0 {
 		return rt.consumeRefusedRepair(c, use, code, result)
 	}
 	cost, code16 := rt.offensivePhaseCost(use.division, c, skill, use.nowMs, nil)

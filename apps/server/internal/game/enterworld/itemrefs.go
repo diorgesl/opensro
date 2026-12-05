@@ -9,17 +9,14 @@ itemrefs.go - loading itemdata textdata into item references
 package enterworld
 
 import (
-	"encoding/binary"
 	"math"
 	"opensro.online/server/internal/data/recordcache"
-	"opensro.online/server/internal/data/texttable"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf16"
 
 	"opensro.online/server/internal/game/world/monster"
 
@@ -27,6 +24,11 @@ import (
 )
 
 const itemCooldownGroupMask = 0xff
+
+// fortressRoleMaskColumn is Param5 (column 118 + 2*4), the fortress role
+// mask the server's siege-weapon equip and skill checks AND with the
+// member's role; 35 in every v1.150 hammer/axe row, column 124 is -1.
+const fortressRoleMaskColumn = 126
 
 /*
 ==================
@@ -49,7 +51,7 @@ type TextdataItems struct {
 	byCodename             map[string]*ItemRef
 	byID                   map[uint32]*ItemRef
 	charactersByCodename   map[string]*CharacterRef
-	characterIDsByCodename map[string]uint32 // every service row (characterids.go)
+	characterIDsByCodename map[string]characterIdentity // every service row (characterids.go)
 	summonableCharacters   []CharacterRef
 	// refusedSummonRows names service characterdata rows a summon item
 	// reaches that buildCharacterRef refused: authored data the port cannot
@@ -63,21 +65,23 @@ type TextdataItems struct {
 	sharedRows bool
 }
 
-// NewTextdataItems returns a lazy loader over dir (itemdata*.txt +
-// textdataname.txt).
 /*
 ================
 NewTextdataItems
+
+NewTextdataItems returns a lazy loader over dir (itemdata*.txt +
+textdataname.txt).
 ================
 */
 func NewTextdataItems(dir string) *TextdataItems {
 	return &TextdataItems{dir: dir}
 }
 
-// ItemRefByCodename implements ItemRefSource.
 /*
 ================
 ItemRefByCodename
+
+ItemRefByCodename implements ItemRefSource.
 ================
 */
 func (t *TextdataItems) ItemRefByCodename(codename string) (*ItemRef, bool) {
@@ -111,10 +115,11 @@ func (t *TextdataItems) ItemRefByID(id uint32) (*ItemRef, bool) {
 	return row, ok
 }
 
-// Public immutable item identity/type data used by the native GM composer.
 /*
 ================
 ItemCommandReference
+
+Public immutable item identity/type data used by the native GM composer.
 ================
 */
 type ItemCommandReference struct {
@@ -149,10 +154,11 @@ func (t *TextdataItems) ItemCommandReferences() []ItemCommandReference {
 	return rows
 }
 
-// CharacterRefByCodename implements CharacterRefSource.
 /*
 ================
 CharacterRefByCodename
+
+CharacterRefByCodename implements CharacterRefSource.
 ================
 */
 func (t *TextdataItems) CharacterRefByCodename(codename string) (*CharacterRef, bool) {
@@ -161,11 +167,12 @@ func (t *TextdataItems) CharacterRefByCodename(codename string) (*CharacterRef, 
 	return row, ok
 }
 
-// SummonableCharacterRefs implements CharacterRefSource. The returned slice
-// is detached so callers cannot mutate the shared media cache.
 /*
 ================
 SummonableCharacterRefs
+
+SummonableCharacterRefs implements CharacterRefSource. The returned slice
+is detached so callers cannot mutate the shared media cache.
 ================
 */
 func (t *TextdataItems) SummonableCharacterRefs() []CharacterRef {
@@ -173,10 +180,11 @@ func (t *TextdataItems) SummonableCharacterRefs() []CharacterRef {
 	return append([]CharacterRef(nil), t.summonableCharacters...)
 }
 
-// Len reports how many itemdata rows loaded (0 = textdata absent).
 /*
 ================
 Len
+
+Len reports how many itemdata rows loaded (0 = textdata absent).
 ================
 */
 func (t *TextdataItems) Len() int {
@@ -199,9 +207,10 @@ func (t *TextdataItems) parse() {
 		for r := range t.itemRows() {
 			t.byID[r.RefObjID] = r
 		}
+		t.markRentItems()
 	}()
 	t.charactersByCodename = map[string]*CharacterRef{}
-	t.characterIDsByCodename = map[string]uint32{}
+	t.characterIDsByCodename = map[string]characterIdentity{}
 	entries, err := os.ReadDir(t.dir)
 	if err != nil {
 		log.Warnf("bootstrap: textdata not found in verified projection at %s; item reference lookups will be empty", t.dir)
@@ -227,7 +236,7 @@ func (t *TextdataItems) parse() {
 		}
 		for _, fields := range readTextdataFile(filepath.Join(t.dir, entry.Name())) {
 			ref := buildItemRef(fields, names)
-			if ref != nil {
+			if ref != nil && (monster.ForgottenWorldEntryEnabled() || !strings.HasPrefix(ref.Codename, "ITEM_ETC_TELEPORT_HOLE_")) {
 				t.byCodename[ref.Codename] = ref
 				rows++
 			}
@@ -242,7 +251,10 @@ func (t *TextdataItems) parse() {
 			continue
 		}
 		for _, fields := range readTextdataFile(filepath.Join(t.dir, entry.Name())) {
-			t.indexCharacterID(fields)
+			if !monster.ForgottenWorldEntryEnabled() && len(fields) > 2 && strings.HasPrefix(fields[2], "MOB_GOD_PILLAR_") {
+				continue
+			}
+			t.indexCharacterID(fields, names)
 			ref := buildCharacterRef(fields, names)
 			if ref == nil {
 				if len(fields) > 2 && strings.TrimSpace(fields[0]) == "1" && strings.TrimSpace(fields[2]) != "" {
@@ -339,11 +351,15 @@ func buildCharacterRef(fields []string, names map[string]string) *CharacterRef {
 	if !capacityOK || capacity < 0 || capacity > math.MaxUint8 {
 		return nil
 	}
+	canSell, _ := textdataInt(fields[17])
+	sellPrice, _ := textdataInt(fields[31])
 	nameStrID := strings.TrimSpace(fields[5])
 	return &CharacterRef{
 		InventoryCapacity:          uint8(capacity),
 		SatietyMinutes:             satietyMinutes,
 		CanRide:                    canRide != 0,
+		CanSell:                    canSell != 0,
+		SellPrice:                  sellPrice,
 		Parameters:                 monster.CharacterParameters(fields),
 		RefObjID:                   uint32(refObjID),
 		TidWord:                    tidWord,
@@ -415,6 +431,9 @@ var itemdataRecordColumns = []itemdataRecordColumn{
 	// Token 19 (RefObjData+0xA7): bit 0x80 admits the item to the warehouse
 	// (CIFStorage_OnSlotTransfer; 0 refuses with notice 1:0x43).
 	{19, "canBorrow", "int"},
+	// The authored pickup permission: 0 on a ground row refuses the pickup
+	// with the cannot-be-picked notice (action/pickup.go).
+	{21, "canPick", "int"},
 	// Token 22 (server ref +0x8C bit 6, client RefObjData+0xAA): itemdata
 	// CanRepair, read by the server's repair check for NPC and hammer repair.
 	{22, "canRepair", "int"},
@@ -578,10 +597,12 @@ func buildItemRef(fields []string, names map[string]string) *ItemRef {
 		ref.SummonLevelThresholds = summonLevelThresholds(ref)
 	}
 	// Desc1 (RefItem+0x2A4) names the skill a scroll (TID3 13) or a
-	// monster mask (TID 3/2/2), or a fortress repair kit, casts.
+	// monster mask (TID 3/2/2), a fortress repair kit or a fortress
+	// shock bomb (3/3/6/2, action/shock_bomb.go) casts.
 	capsule := ref.TypeIDs[0] == 3 && ref.TypeIDs[1] == 2 && ref.TypeIDs[2] == 2
 	repair := ref.TypeIDs == [4]int64{3, 3, 1, 10}
-	if (ref.TypeIDs[2] == 13 || capsule || repair) && len(fields) > 119 {
+	shockBomb := ref.TypeIDs == [4]int64{3, 3, 6, 2}
+	if (ref.TypeIDs[2] == 13 || capsule || repair || shockBomb) && len(fields) > 119 {
 		ref.AssociatedSkillCodename = strings.TrimSpace(fields[119])
 	}
 	// The typed equip-requirement columns (see ItemRef field docs). All
@@ -589,6 +610,9 @@ func buildItemRef(fields []string, names map[string]string) *ItemRef {
 	// itemdataRecordColumns as reqLevelType1/requiredLevel +
 	// reqLevelType2..4/requiredLevel2..4.
 	if len(fields) > 14 {
+		if v, ok := textdataInt(fields[13]); ok && v > 0 {
+			ref.DecayTimeMs = v
+		}
 		if v, ok := textdataInt(fields[14]); ok {
 			ref.Country = v
 		}
@@ -676,8 +700,8 @@ func buildItemRef(fields []string, names map[string]string) *ItemRef {
 	if len(fields) > 124 {
 		ref.RecoveryMPPercent, _ = textdataFloat(fields[124])
 	}
-	if len(fields) > 124 {
-		if v, ok := textdataInt(fields[124]); ok {
+	if len(fields) > fortressRoleMaskColumn {
+		if v, ok := textdataInt(fields[fortressRoleMaskColumn]); ok {
 			ref.FortressRoleMask = v
 		}
 	}
@@ -783,11 +807,12 @@ func buildItemCombatRef(fields []string) *ItemCombatRef {
 	}
 }
 
-// buildItemNativeFields renders the finite numeric RefItemData projection.
-// Non-finite or absent source cells stay absent instead of fabricating PK2 data.
 /*
 ================
 buildItemNativeFields
+
+buildItemNativeFields renders the finite numeric RefItemData projection.
+Non-finite or absent source cells stay absent instead of fabricating PK2 data.
 ================
 */
 func buildItemNativeFields(fields []string) NativeFields {
@@ -844,10 +869,11 @@ func buildItemNativeFields(fields []string) NativeFields {
 	return NewNativeFields(values)
 }
 
-// textdataInt ports referenceData's toInt: Number(value) must be an integer.
 /*
 ================
 textdataInt
+
+textdataInt ports referenceData's toInt: Number(value) must be an integer.
 ================
 */
 func textdataInt(value string) (int64, bool) {
@@ -864,11 +890,12 @@ func textdataInt(value string) (int64, bool) {
 	return int64(f), true
 }
 
-// plainDecimal accepts [+-]digits with no surrounding space and a magnitude
-// of at most 2^53, the range where float64 represents every integer.
 /*
 ================
 plainDecimal
+
+plainDecimal accepts [+-]digits with no surrounding space and a magnitude
+of at most 2^53, the range where float64 represents every integer.
 ================
 */
 func plainDecimal(value string) (int64, bool) {
@@ -898,11 +925,12 @@ func plainDecimal(value string) (int64, bool) {
 	return v, true
 }
 
-// textdataFloat ports the Number(value)/isFinite reads ("42.0" is a legal
-// integer cell in the media text).
 /*
 ================
 textdataFloat
+
+textdataFloat ports the Number(value)/isFinite reads ("42.0" is a legal
+integer cell in the media text).
 ================
 */
 func textdataFloat(value string) (float64, bool) {
@@ -915,83 +943,4 @@ func textdataFloat(value string) (float64, bool) {
 		return 0, false
 	}
 	return f, true
-}
-
-/*
-==================
-ReadTextdataFile
-
-ReadTextdataFile is the exported face of readTextdataFile for sibling
-lanes that load their own shipped tables (internal/game/quest's questdata /
-questcontentsdata catalog) - one decoder, so a media re-encode can
-never split the lanes' readings of the same file.
-==================
-*/
-func ReadTextdataFile(path string) [][]string {
-	return readTextdataFile(path)
-}
-
-/*
-==================
-readTextdataFile
-
-readTextdataFile reads one tab-separated textdata file, tolerant of the
-encodings Silkroad releases ship (UTF-16LE with BOM, a null-heavy UTF-16LE
-body, or UTF-8), skipping blank and // comment lines.
-==================
-*/
-func readTextdataFile(path string) [][]string {
-	buffer, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	text := decodeTextdata(buffer)
-	cells := make(texttable.Cells)
-	var rows [][]string
-	for _, rawLine := range strings.Split(text, "\n") {
-		line := strings.TrimRight(rawLine, "\r\t ")
-		if line == "" || strings.HasPrefix(line, "//") {
-			continue
-		}
-		rows = append(rows, cells.Split(line))
-	}
-	return rows
-}
-
-/*
-================
-decodeTextdata
-================
-*/
-func decodeTextdata(buffer []byte) string {
-	if len(buffer) >= 2 && buffer[0] == 0xff && buffer[1] == 0xfe {
-		return decodeUTF16LE(buffer[2:])
-	}
-	sampled := len(buffer)
-	if sampled > 512 {
-		sampled = 512
-	}
-	nulls := 0
-	for i := 0; i < sampled; i++ {
-		if buffer[i] == 0x00 {
-			nulls++
-		}
-	}
-	if sampled > 0 && float64(nulls)/float64(sampled) > 0.2 {
-		return decodeUTF16LE(buffer)
-	}
-	return string(buffer)
-}
-
-/*
-================
-decodeUTF16LE
-================
-*/
-func decodeUTF16LE(buffer []byte) string {
-	units := make([]uint16, 0, len(buffer)/2)
-	for i := 0; i+1 < len(buffer); i += 2 {
-		units = append(units, binary.LittleEndian.Uint16(buffer[i:i+2]))
-	}
-	return string(utf16.Decode(units))
 }

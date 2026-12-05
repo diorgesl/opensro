@@ -3,14 +3,21 @@
 
 uniquenotices.go - the shard's unique appearance and death notices
 
-A rarity-3 monster's spawn and death are told to the whole division
-(0x3058, kinds 5 and 6). Each population queues its own notices; the tick
+A grade-3 unique's spawn and death are told to the whole division
+(0x3058, kinds 5 and 6), and only its kill is recorded: the v1.188
+server builds both notices for grade 3 alone (monster.RarityAnnounces),
+so a grade-8 boss spawns, dies and falls unannounced (#4921). Each population queues its own notices; the tick
 drains them once per division. The overworld population always speaks.
 An instance layer speaks only when its world announces its uniques
 (AnnounceUniqueWorld): the v1.188 reference server asks each world
 (IsControlNotifySpawnUniqueMonsterMsg), the Roc's two world classes answer
 no control, and the data-driven worlds read a per-world switch the port
 does not model, so every other layer keeps its notices to itself.
+
+The one switch the port does model is the Forgotten World's: its 22 band
+worlds take the shard's notices over (temple.SilencesUniqueNotices), so a
+boss slain there is not recorded either. The shard never hears of it, and
+the community kill record and leaderboard follow (#5632).
 
 ===========================================================================
 */
@@ -20,6 +27,7 @@ package simulation
 import (
 	"opensro.online/server/internal/game/item/wire"
 	"opensro.online/server/internal/game/world/instance"
+	"opensro.online/server/internal/game/world/temple"
 )
 
 // The 0x3058 kinds: a unique appeared, a unique fell.
@@ -58,7 +66,10 @@ func (s *MonsterState) RecordUniqueKiller(division string, gid uint32, name stri
 	defer s.mu.Unlock()
 	state := s.populationForObject(division, gid)
 	instance, ok := state.instances.lookup(gid)
-	if !ok || instance.Arena || instance.CurrentHP != 0 || instance.Rarity()&15 != 3 || state.uniqueDeaths[gid] {
+	if !ok || instance.Arena || instance.CurrentHP != 0 || !instance.Announces() || state.uniqueDeaths[gid] {
+		return 0, false
+	}
+	if populationSilencesUniques(state) {
 		return 0, false
 	}
 	if state.uniqueDeaths == nil {
@@ -68,8 +79,49 @@ func (s *MonsterState) RecordUniqueKiller(division string, gid uint32, name stri
 	if name == "" {
 		name = "???"
 	}
+	if state.uniqueKillers == nil {
+		state.uniqueKillers = map[uint32]string{}
+	}
+	state.uniqueKillers[gid] = name
 	state.uniqueNotices = append(state.uniqueNotices, uniqueNotice(uniqueNoticeDeath, instance.Ref.RefObjID, name))
 	return instance.Ref.RefObjID, true
+}
+
+/*
+================
+populationSilencesUniques
+
+Whether the world that owns a population takes the unique notices over
+(temple.SilencesUniqueNotices): its uniques' deaths are not recorded. A
+population whose lease names no world (the zero state
+populationForObject answers with when nothing holds the gid) is not
+silenced.
+================
+*/
+func populationSilencesUniques(state *divisionMonsterState) bool {
+	definition, ok := instance.Lookup(state.lease.ID.Definition())
+	return ok && temple.SilencesUniqueNotices(definition.CodeName)
+}
+
+/*
+================
+UniqueKiller
+
+The killer RecordUniqueKiller retained for a slain unique, for
+owners that judge a kill after the fact (the EventBot's Random
+Unique, #3537). False while the unique stands, fell unnamed, or
+its population is gone.
+================
+*/
+func (s *MonsterState) UniqueKiller(division string, gid uint32) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.divs[division]
+	if !ok || state == nil {
+		return "", false
+	}
+	name, ok := state.uniqueKillers[gid]
+	return name, ok && name != ""
 }
 
 /*

@@ -45,6 +45,22 @@ type CaravanAgentMemoryRow struct {
 
 /*
 ================
+CaravanEscortDayRow
+
+One day's paid AI-trader escort count for one Hunter (slice 5 of
+#3704): the daily reward cap's ledger. Day is a UTC calendar day,
+2006-01-02.
+================
+*/
+type CaravanEscortDayRow struct {
+	Division   string
+	HunterName string
+	Day        string
+	PaidCount  int
+}
+
+/*
+================
 CaravanRouteHeatRow
 
 Per-region ambush danger score learned by caravan agents along trade highways.
@@ -56,6 +72,24 @@ type CaravanRouteHeatRow struct {
 	DangerScore int
 	Ambushes    int
 	UpdatedAtMs int64
+}
+
+/*
+================
+CaravanHireRow
+
+One player's hire of an AI caravan agent, kept so a restart resumes it
+instead of burning the fee and the goods' cost.
+================
+*/
+type CaravanHireRow struct {
+	Division      string
+	AgentName     string
+	PlayerName    string
+	HiredAtMs     int64
+	HireTown      string
+	GoodsCostGold int64
+	CargoStacks   int
 }
 
 /*

@@ -63,6 +63,12 @@ const STALL_NETWORK_SUPPLIER_CATEGORY = 0x1b;
 export const STALL_JOB_SUIT_CODE = 0x3b;
 export const STALL_ALCHEMY_CATEGORY = 0x12;
 export const STALL_ALCHEMY_CODE = 0x16;
+// CGInterface_OnWorldClick (698C51) prints {0x12, 0x17} for a click on a
+// stall keeper while the alchemy box shows, after the select.
+export const STALL_VISIT_ALCHEMY_CODE = 0x17;
+// NetClient_SendTradeRequest7237 (6FE93F) prints {0x12, 0x19} and sends
+// nothing while the alchemy box shows.
+export const TRADE_ALCHEMY_CODE = 0x19;
 const OFFERS_END = 0xff;
 // 0x71A8 edit kinds.
 const EDIT_MODIFY = 1;
@@ -218,6 +224,8 @@ export interface StallContext {
 	readonly localGid: number;
 	readonly refs: ReadonlyMap<number, number>;
 	readonly objRefs?: ReadonlyMap<number, number>;
+	// The rental kinds: a listed row of one carries the rent leg.
+	readonly rentRefs?: ReadonlySet<number>;
 	// Item display names by reference id, for the sale line.
 	readonly names?: ReadonlyMap<number, string>;
 	// Port-only, not native: SRO_RAISED_GOLD_CAPS writes the offer price as
@@ -298,7 +306,7 @@ export function stallFrame( state: StallState, frame: WireFrame, ctx: StallConte
 		return String.fromCharCode( ...p.subarray( at, at + n ) );
 	};
 	const item = () => {
-		const decoded = decodeInventoryItem( p, o, ctx.refs, ctx.objRefs );
+		const decoded = decodeInventoryItem( p, o, ctx.refs, ctx.objRefs, ctx.rentRefs );
 		o = decoded.next;
 		if ( !decoded.item ) throw Error( "Empty stall item" );
 		return decoded.item;

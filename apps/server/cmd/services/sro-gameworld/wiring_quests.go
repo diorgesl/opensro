@@ -25,6 +25,22 @@ import (
 
 /*
 ================
+wireQuestRoster
+
+The quest runtime's seats that read the NPC roster: the Blue Berserk level
+(wiring_hwan.go), then the check that every quest marker's NPC has an authored
+placement. Kept here so wiring_gameplay.go stays at the source-size limit.
+================
+*/
+func (game *gameplayPlane) wireQuestRoster(quests *quest.Runtime) error {
+	if err := game.wireHwanLevel(quests); err != nil {
+		return err
+	}
+	return game.validateQuestMarkerRoster()
+}
+
+/*
+================
 wireQuestDoors
 
 The quest runtime's own doors and the item lane's quest hooks: the
@@ -35,14 +51,35 @@ conversation hooks; then the programme composition below.
 */
 func (game *gameplayPlane) wireQuestDoors(quests *quest.Runtime) {
 	quests.PlanInventory = game.items.PlanQuestInventory
+	quests.RewardRoom = game.items.QuestRewardRoom
 	quests.SpawnQuestMonster = func(character *enterworld.Character, request simulation.QuestMonsterSpawn) bool {
 		return game.items.SpawnQuestMonster(game.divisionID, character, request)
+	}
+	quests.SelectedMonster = func(character *enterworld.Character) (string, simulation.Spawn, bool) {
+		return game.items.SelectedMonster(game.divisionID, character)
+	}
+	quests.InSharingParty = func(character *enterworld.Character) bool {
+		return game.items.CharacterInSharingParty(game.divisionID, character)
+	}
+	quests.InNpcConversation = func(character *enterworld.Character) bool {
+		return game.items.CharacterInNpcConversation(game.divisionID, character)
 	}
 	game.wireQuestProgrammes(quests)
 	game.items.CanPlaceQuestTrap = quests.CanPlaceTrap
 	game.items.CaptureQuestTrap = quests.CaptureQuestTrap
 	game.items.UpdateQuestInventory = quests.InventoryUpdater()
 	game.items.UpdateQuestKill = quests.KillUpdater()
+	game.items.UpdateQuestKillFor = quests.CreditKillQuests
+	game.items.NoteQuestKillChains = quests.NoteKillChains
+	game.items.QuestKillTakers = func(character *enterworld.Character, codename string, rarity uint8) []action.QuestKillTaker {
+		var out []action.QuestKillTaker
+		for _, taker := range quests.KillTakers(character, codename, rarity) {
+			out = append(out, action.QuestKillTaker{RefID: taker.RefID, DivideType: taker.DivideType, Drop: taker.Drop})
+		}
+		return out
+	}
+	game.items.QuestMonsterDropsFor = quests.MonsterDropsFor
+	game.items.QuestGatheringPickupRefused = quests.GatheringPickupRefused
 	game.items.UpdateQuestTeleport = quests.TeleportUpdater()
 	game.items.NoteQuestKillSite = quests.NoteKillSite
 	quests.SpawnExitGate = func(world instance.ID, fell simulation.Spawn) bool {
@@ -52,6 +89,7 @@ func (game *gameplayPlane) wireQuestDoors(quests *quest.Runtime) {
 	quests.RemoveExitGates = game.items.RemoveQuestExitGates
 	game.items.QuestTravelBlocks = quests.TravelBlocks
 	game.items.AdvanceQuestMinute = quests.AdvanceMinute
+	game.items.AdvanceQuestSecond = quests.AdvanceSecond
 	game.items.AdvanceQuestItem = quests.AdvanceItemUse
 	game.items.ForgetQuestItem = quests.ForgetItemUse
 	game.items.UseQuestItem = quests.BeginItemUse
@@ -110,6 +148,9 @@ func (game *gameplayPlane) wireQuestDoors(quests *quest.Runtime) {
 			return result.Frames, err
 		},
 		Finish: func(character *enterworld.Character, codename, npcCodename string) ([]wire.Frame, error) {
+			if frames, hire := game.caravanHireService(character, codename); hire {
+				return frames, nil
+			}
 			if codename == action.HalloweenExchangeService {
 				return game.items.ExchangeHalloweenBox(character, npcCodename)
 			}
@@ -161,7 +202,7 @@ func (game *gameplayPlane) wireQuestProgrammes(quests *quest.Runtime) {
 		facts := game.items.InstancePartyFacts(game.divisionID, character.Name)
 		return quest.InstancePartyFacts{
 			Found: facts.Found, InParty: facts.InParty, Leader: facts.Leader,
-			Shared: facts.Shared, Transported: facts.Transported,
+			Shared: facts.Shared, Transported: facts.Transported, JobSuit: facts.JobSuit,
 		}
 	}
 	quests.InstanceInvite = func(leader *enterworld.Character, call quest.InstanceInviteCall) quest.InstanceInviteOutcome {
@@ -172,6 +213,7 @@ func (game *gameplayPlane) wireQuestProgrammes(quests *quest.Runtime) {
 			Entry:      call.Entry,
 			DeadlineMs: call.DeadlineMs,
 			Eligible:   call.Eligible,
+			Solo:       call.Solo,
 		})
 		return quest.InstanceInviteOutcome{
 			Opened:   result.OpenStatus == instance.Success,
@@ -191,4 +233,5 @@ func (game *gameplayPlane) wireQuestProgrammes(quests *quest.Runtime) {
 	quests.RegisterEasteu21Programme()
 	quests.RegisterIvy3Programme()
 	quests.RegisterGoria7Programme()
+	quests.RegisterHwanArenaProgrammes()
 }

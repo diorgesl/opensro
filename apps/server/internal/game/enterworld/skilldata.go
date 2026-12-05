@@ -211,6 +211,12 @@ type SkillRow struct {
 	Duplicate         SkillDuplicate
 	DamageCancel      SkillDamageCancel
 	MonsterSelfEffect SkillMonsterSelfEffect
+	// DeferredVital is the row's pmhp block in its deferred mode
+	// (skilldeferred.go): queued on the caster at engage, self-applied
+	// after the swing.
+	DeferredVital SkillDeferredVital
+	// MonsterStackingEffect is an event-cast persistent mom buff (skillmonsterself.go).
+	MonsterStackingEffect SkillMonsterStackingEffect
 	// HostileDebuff is an enemy-targeted buff instance (skillhostiledebuff.go).
 	HostileDebuff        SkillHostileDebuff
 	Consumption          SkillConsumption
@@ -227,6 +233,9 @@ type SkillRow struct {
 	// FixedDamage marks a pdmg hit (skillfixeddamage.go): its single impact
 	// deals the authored amount, and dmgt converts the damage into MP.
 	FixedDamage SkillFixedDamage
+	// RatioDamage marks a pdm2 hit (skillratiodamage.go): its impact
+	// adds Percent of the target's maximum hit points.
+	RatioDamage SkillRatioDamage
 	// LifeSteal marks an lfst hit (skilllifesteal.go): its damage is the
 	// life taken, which the caster recovers.
 	LifeSteal SkillLifeSteal
@@ -240,6 +249,9 @@ type SkillRow struct {
 	// parameter index: a monster's attack reads it although the player
 	// offense gate refuses its row. OffensiveArea is the admitted player copy.
 	ActionArea SkillOffensiveArea
+	// FixTargetPosition is fitp (0x66697470, RefSkill+0x578): a shape-3
+	// release takes its direction from the position stored at preparation.
+	FixTargetPosition bool
 	// Native encoded alcu/luck blocks feed ParamKeeper AC/AD respectively.
 	AlchemyStoneBonus     uint32
 	AlchemyReinforceBonus uint32
@@ -418,6 +430,19 @@ activities (imbues, speed skills) run beside the walk.
 ==================
 */
 func (r SkillRow) HaltsWalk() bool {
+	return r.QueuedActivity()
+}
+
+/*
+==================
+QueuedActivity
+
+Whether the row is an ordinary queued cast (activity 2). The reference
+server's skill-cast command starts only these; any other activity - 0 on
+every passive - is consumed there with no frame (#4152 cites the read).
+==================
+*/
+func (r SkillRow) QueuedActivity() bool {
 	return r.ActionKind == skillActivityQueued
 }
 
@@ -589,21 +614,6 @@ func (t *TextdataSkills) SkillByID(id uint32) (SkillRow, bool) {
 
 /*
 ================
-EachSkill
-
-Visits every loaded row. The PVP shard reads the whole table to learn a
-new character every skill of its masteries (pvpserver/pvpcharacter).
-================
-*/
-func (t *TextdataSkills) EachSkill(visit func(row SkillRow)) {
-	t.once.Do(t.load)
-	for _, row := range t.rows.values() {
-		visit(row)
-	}
-}
-
-/*
-================
 SkillGroupRank
 
 The same row's group and level as SkillByID answers, without building the
@@ -743,6 +753,10 @@ func (t *TextdataSkills) parse(shards []string) {
 				Sight:                  encodedStatusLevel(fields, 0x647474),
 				DetectRange:            encodedDetectRange(fields),
 			}
+			// The snts row is the skill instance the curse installs on the victim; it names the row.
+			if row.Abnormal.Stone.Present {
+				row.Abnormal.Stone.SkillID = row.ID
+			}
 			// Historical learn-only fixtures stop before the country column.
 			if len(fields) > skilldataColReqRace {
 				row.RequiredRace = uint8(textdataU32(fields[skilldataColReqRace]))
@@ -861,7 +875,8 @@ func (t *TextdataSkills) parse(shards []string) {
 			parseSkillRecovery(fields, &row)
 			parseSkillImbue(fields, &row)
 			parseSkillWall(fields, &row)
-			if replacement, err := compileSkillReplacement(fields); err == nil {
+			if replacement, err := compileSkillReplacementRow(fields); err == nil {
+				replacement.PackedStates = packedStatesFor(row.Codename, replacement.PackedStates)
 				row.Replacement = replacement
 				row.ReplacementPinned = true
 			} else {
@@ -870,6 +885,7 @@ func (t *TextdataSkills) parse(shards []string) {
 			row.InstantSelfEffectPinned = row.Imbue.Pinned || instantMovementSkill(fields, row)
 			row.StructureRepair = compileStructureRepair(fields, row)
 			parseSkillTimedEffect(fields, &row)
+			projectTimedRecoveryRates(fields, &row)
 			parseSkillConcealment(fields, &row)
 			if row.Concealment.Pinned && row.Concealment.Hide {
 				// The plain-setter projection refuses levelled hides; the
@@ -879,6 +895,8 @@ func (t *TextdataSkills) parse(shards []string) {
 			parseSkillMonsterCapture(fields, &row)
 			parseSkillDuplicate(fields, &row)
 			parseSkillMonsterSelfEffect(fields, &row)
+			parseSkillDeferredVital(fields, &row)
+			parseSkillMonsterStackingEffect(fields, &row)
 			if row.Codename != "" {
 				if firstID, dup := t.byCodename[row.Codename]; dup && firstID != row.ID {
 					log.Warnf("bootstrap: skilldata codename %q is ambiguous (ids %d and %d); keeping the first - codename lookups must not seed off ambiguous rows", row.Codename, firstID, row.ID)

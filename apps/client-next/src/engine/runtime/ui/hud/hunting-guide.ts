@@ -10,6 +10,7 @@ Hidden/disabled maps admit no guide work. No live mobs or gameplay commands.
 ===========================================================================
 */
 import type { AssetOwner } from "@/engine/contracts/assets";
+import { nativeImage } from "@/engine/foundation/assets/native-image-path";
 import type { Pose } from "@/engine/contracts/gameplay";
 import type { UiQuad, UiRect } from "@/engine/contracts/ui";
 import { HUNTING_GUIDE_BYTES_LIMIT, type HuntingGuideSource } from "@/engine/contracts/hunting-guide";
@@ -33,7 +34,7 @@ import { featuresAt } from "@/engine/foundation/world/plane";
 
 const EMPTY: HuntingProjection = { quads: [], controls: [], labels: [], paths: [], areas: [] };
 const ART_BYTES_LIMIT = 512 * 1024;
-const CARD_FRAME = "/assets/images/Media_extracted/interface/frame/mframe_wnd_", CARD_PARTS = frameParts();
+const CARD_FRAME = "Media/interface/frame/mframe_wnd_", CARD_PARTS = frameParts();
 const WHITE: [number, number, number, number] = [ 1, 1, 1, 1 ];
 /*
 ================
@@ -59,6 +60,8 @@ export function createHuntingGuideHud(
 	assets: Pick<AssetOwner, "available" | "request" | "take" | "cancel">,
 	base: string
 ) {
+	// Interface lane: loads only while the M window's guide or monster
+	// drawer is open, so the player waits on it (#3977).
 	let source: HuntingGuideSource | undefined, load: Load<HuntingCatalogue> = { kind: "idle" };
 	let art: Load<ReadonlyMap<number, string>> = { kind: "idle" }, cacheKey = "", projection = EMPTY;
 	/*
@@ -90,8 +93,11 @@ export function createHuntingGuideHud(
 				invalidate();
 				changed = true;
 			}
-			if ( load.kind === "idle" && needed && source && assets.available() > 0 ) {
-				load = { kind: "loading", id: assets.request( source.url, HUNTING_GUIDE_BYTES_LIMIT ) };
+			if ( load.kind === "idle" && needed && source && assets.available( "interface" ) > 0 ) {
+				load = {
+					kind: "loading",
+					id: assets.request( source.url, HUNTING_GUIDE_BYTES_LIMIT, undefined, { lane: "interface" } )
+				};
 				changed = true;
 			}
 			if ( load.kind === "loading" ) {
@@ -114,10 +120,12 @@ export function createHuntingGuideHud(
 					changed = true;
 				}
 			}
-			if ( art.kind === "idle" && artNeeded && source && assets.available() > 0 ) {
+			if ( art.kind === "idle" && artNeeded && source && assets.available( "interface" ) > 0 ) {
 				art = {
 					kind: "loading",
-					id: assets.request( new URL( HUNTING_PORTRAITS, base ).href, ART_BYTES_LIMIT )
+					id: assets.request( new URL( HUNTING_PORTRAITS, base ).href, ART_BYTES_LIMIT, undefined, {
+						lane: "interface"
+					} )
 				};
 				changed = true;
 			}
@@ -240,8 +248,8 @@ export function createHuntingGuideHud(
 			quads.push(
 				...frameRing(
 					detail.rect,
-					CARD_FRAME,
-					CARD_PARTS.map( part => resources.size( CARD_FRAME + part + ".png" ) ),
+					frameParts().map( part => nativeImage( CARD_FRAME + part + ".ddj" ) ),
+					CARD_PARTS.map( part => resources.size( nativeImage( CARD_FRAME + part + ".ddj" ) ) ),
 					full
 				)
 			);
@@ -253,11 +261,11 @@ export function createHuntingGuideHud(
 			);
 			for ( const row of detail.rows ) {
 				const [left, top] = row.rect;
-				rect( [ left, top, 32, 32 ], WHITE, HUNTING_PORTRAIT_FRAME );
+				rect( [ left, top, 32, 32 ], WHITE, nativeImage( HUNTING_PORTRAIT_FRAME ) );
 				rect(
 					[ left + 2, top + 2, 28, 28 ],
 					WHITE,
-					resources.has( row.image ) ? row.image : HUNTING_MONSTER_SIGN
+					resources.has( row.image ) ? row.image : nativeImage( HUNTING_MONSTER_SIGN )
 				);
 				quads.push(
 					...text.quads(

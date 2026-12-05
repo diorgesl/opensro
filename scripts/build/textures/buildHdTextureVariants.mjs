@@ -34,7 +34,7 @@ load costs seconds; one process a texture would make the full set a
 multi-day encode). Results are cached by the source's SHA-256 under a
 cache name that carries every tool pin, so a pin change re-encodes.
 
-	node scripts/build/textures/buildHdTextureVariants.mjs
+	node scripts/lib/runMain.mjs scripts/build/textures/buildHdTextureVariants.mjs
 		[--jobs N] [--only /assets/world/prefix] [--limit N]
 		[--out DIR]
 
@@ -50,11 +50,11 @@ import { buildJobs } from "../shared/buildParallelism.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 import { CLIENT_PUBLIC_ROOT, generatedPath } from "../../lib/generatedRoot.mjs";
 import { ENCODERS, encoderPath } from "./encoders.mjs";
 import {
 	astcBlocks,
+	ddsBc7Level,
 	NTX_ASTC_4X4,
 	NTX_BC7,
 	ntxContainer,
@@ -69,14 +69,11 @@ import {
 import { hdTextureVariantPath } from "../../../apps/client-next/src/engine/foundation/assets/texture-variants.ts";
 import { compareText } from "../shared/textOrder.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
+import { replaceFileSync } from "../shared/atomicPublish.mjs";
 
 const run = promisify( execFile );
 
-// A DDS with the DX10 extension: 128 bytes of header, then the format.
-const DDS_HEADER_BYTES = 148;
-const DXGI_FORMAT_BC7_UNORM = 98;
 const BLOCK = 4;
-const BLOCK_BYTES = 16;
 // Client MAX_DIMENSION (native-texture.ts): a variant past it is refused.
 const MAX_DIMENSION = 8192;
 const SCALE = 2;
@@ -173,35 +170,6 @@ function downscaleLevel( rgba, width, height ) {
 		}
 	}
 	return out;
-}
-
-/*
-================
-bc7LevelBytes
-================
-*/
-function bc7LevelBytes( width, height ) {
-	return Math.ceil( width / BLOCK ) * Math.ceil( height / BLOCK ) * BLOCK_BYTES;
-}
-
-/*
-================
-ddsBc7Level
-
-The one BC7 level inside a texconv DDS: DX10 header, then exactly the
-level's blocks.
-================
-*/
-function ddsBc7Level( bytes, width, height ) {
-	const expected = DDS_HEADER_BYTES + bc7LevelBytes( width, height );
-	if (
-		bytes.length !== expected || bytes.subarray( 0, 4 ).toString( "latin1" ) !== "DDS " ||
-		bytes.subarray( 84, 88 ).toString( "latin1" ) !== "DX10" ||
-		bytes.readUInt32LE( 128 ) !== DXGI_FORMAT_BC7_UNORM
-	) {
-		throw new Error( `Unexpected texconv DDS (${bytes.length} bytes for ${width}x${height})` );
-	}
-	return bytes.subarray( DDS_HEADER_BYTES );
 }
 
 /*
@@ -423,7 +391,7 @@ export async function buildHdTextureVariants( flags = {} ) {
 	const publish = ( outputRoot, publicPath, format, variant ) => {
 		const target = path.join( outputRoot, ...hdTextureVariantPath( publicPath, format ).split( "/" ) );
 		mkdirSync( path.dirname( target ), { recursive: true } );
-		writeFileSync( target, variant );
+		replaceFileSync( target, variant );
 		variantBytes += variant.length;
 	};
 
@@ -488,6 +456,13 @@ export async function buildHdTextureVariants( flags = {} ) {
 	return { textures: textures.length, encoded, cached, kept, masked, sourceBytes, variantBytes };
 }
 
-if ( process.argv[1] && path.resolve( process.argv[1] ) === fileURLToPath( import.meta.url ) ) {
-	await buildHdTextureVariants( options( process.argv.slice( 2 ) ) );
+/*
+================
+main
+
+One standalone pass with its options (--jobs, --only, --limit, --out).
+================
+*/
+export async function main( argv ) {
+	await buildHdTextureVariants( options( argv ) );
 }

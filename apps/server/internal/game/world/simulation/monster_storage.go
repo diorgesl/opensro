@@ -33,19 +33,23 @@ actors in a busy population never need.
 ==================
 */
 type residentMonster struct {
-	conditionalUsed     uint8
-	sparse              uint8
-	ref                 unique.Handle[monster.MonsterRef]
-	nest                unique.Handle[monster.NestRow]
-	help                monster.HelpInbox
-	motion              monster.MotionHold
-	spawn               monster.SpawnPoint
-	nestDetached        bool
-	gmSpawned           bool
-	arena               bool
-	spawnHeading        uint16
-	tradeVariant        uint8
-	structureState      uint16
+	conditionalUsed uint8
+	sparse          uint8
+	ref             unique.Handle[monster.MonsterRef]
+	nest            unique.Handle[monster.NestRow]
+	help            monster.HelpInbox
+	motion          monster.MotionHold
+	spawn           monster.SpawnPoint
+	nestDetached    bool
+	gmSpawned       bool
+	arena           bool
+	spawnHeading    uint16
+	tradeVariant    uint8
+	bodyStatus      uint8
+	structureState  uint16
+	// inertScenery marks the Magic POP summon flowers: scenery is no
+	// victim to any scan or damage door (monster.Instance.InertScenery).
+	inertScenery        bool
 	currentHP           uint32
 	damageSinceSummon   uint32
 	lastSummonCommandMs uint32
@@ -54,6 +58,9 @@ type residentMonster struct {
 	summonerGID         uint32
 	summonSightRange    float64
 	summonerFollowRange float64
+	siegeGuildID        uint32
+	// Owner decision (port choice): retain the one-shot pillar death latch.
+	templeDeathSummoned bool
 }
 
 // residentMonster.sparse bits: one per sparse transient map.
@@ -62,6 +69,7 @@ const (
 	sparseAbnormal
 	sparseSelf
 	sparseTarget
+	sparseOwner
 )
 
 /*
@@ -85,13 +93,13 @@ type monsterHotSlot struct {
 	// scalar was the probe's whole cost (#3027). removeHot swaps
 	// whole slots, so the cache travels with its row.
 	maxHP uint32
-	// nestRegion and trainingDummy are cached the same way and for
+	// nestRegion and scripted are cached the same way and for
 	// the same reason: the pending re-check lane
 	// (monsterpending_recheck.go) weighs both per due actor, and the
 	// interned nest and reference rows are far larger than the one
 	// fact it needs from each.
-	nestRegion    uint16
-	trainingDummy bool
+	nestRegion uint16
+	scripted   bool
 }
 
 /*
@@ -110,10 +118,17 @@ type monsterStorage struct {
 	targetEffects  map[uint32]monster.TargetEffects
 	hot            []monsterHotSlot
 	byGID          map[uint32]uint32
-	abnormal       map[uint32]*abnormal.Block // immutable non-nil blocks
+	abnormal       map[uint32]*abnormal.Block         // immutable non-nil blocks
+	owners         map[uint32]*monster.StructureOwner // a camp's guild
 	cold           map[uint32]archivedMonster
-	archive        *monsterArchive
-	maxBodyRadius  float64
+	// hurtQueue holds the gids set wrote alive and below their maximum
+	// since the recovery pass last took it (noteHurt).
+	hurtQueue []uint32
+	// structural holds the gids of the population's fortress structures
+	// and siege flags, hot or cold (monster_structural_index.go).
+	structural    map[uint32]struct{}
+	archive       *monsterArchive
+	maxBodyRadius float64
 }
 
 /*
@@ -150,6 +165,7 @@ func (s *monsterStorage) set(gid uint32, row monster.Instance) {
 	if !exists || s.hot[slot].row.spawn != row.Spawn {
 		s.viewGeneration++
 	}
+	s.noteStructural(gid, row.Ref)
 	var sparse uint8
 	if row.LinkedEffects != nil {
 		sparse |= sparseLinked
@@ -178,8 +194,25 @@ func (s *monsterStorage) set(gid uint32, row monster.Instance) {
 	} else {
 		delete(s.targetEffects, gid)
 	}
+	if row.Owner != nil {
+		sparse |= sparseOwner
+		if s.owners == nil {
+			s.owners = make(map[uint32]*monster.StructureOwner)
+		}
+		s.owners[gid] = row.Owner
+	} else {
+		delete(s.owners, gid)
+	}
 	if s.byGID == nil {
 		s.byGID = make(map[uint32]uint32)
+	}
+	// The pillar death latch is storage-owned: Instance no longer
+	// carries it, so a rewrite must keep the resident row's flag.
+	latch := false
+	if exists {
+		latch = s.hot[slot].row.templeDeathSummoned
+	} else if r, cold := s.cold[gid]; cold {
+		latch = r.templeDeathSummoned
 	}
 	s.removeCold(gid)
 	if row.Abnormal != nil {
@@ -205,12 +238,13 @@ func (s *monsterStorage) set(gid uint32, row monster.Instance) {
 	if radius := float64(row.Ref.BodyRadius); radius > s.maxBodyRadius {
 		s.maxBodyRadius = radius
 	}
+	s.noteHurt(gid, &row)
 	resident := residentMonster{row.ConditionalUsed, sparse, ref, nest, row.Help, row.Motion, row.Spawn,
-		row.NestDetached, row.GMSpawned, row.Arena, row.SpawnHeading, row.TradeVariant, row.StructureState, row.CurrentHP, row.DamageSinceSummon, row.LastSummonCommandMs,
+		row.NestDetached, row.GMSpawned, row.Arena, row.SpawnHeading, row.TradeVariant, row.BodyStatus, row.StructureState, row.InertScenery, row.CurrentHP, row.DamageSinceSummon, row.LastSummonCommandMs,
 		row.Opponents, row.SummonActionUntilMs, row.SummonerGID,
-		row.SummonSightRange, row.SummonerFollowRange}
+		row.SummonSightRange, row.SummonerFollowRange, row.SiegeGuildID, latch}
 	held := monsterHotSlot{gid: gid, row: resident, maxHP: row.Ref.MaxHP,
-		nestRegion: row.Nest.RegionID, trainingDummy: row.Ref.TrainingDummy}
+		nestRegion: row.Nest.RegionID, scripted: row.Ref.Scripted()}
 	if exists {
 		s.hot[slot] = held
 		return
@@ -291,6 +325,8 @@ func (r *residentMonster) fill(dst *monster.Instance, gid uint32) {
 	dst.SpawnHeading = r.spawnHeading
 	dst.TradeVariant = r.tradeVariant
 	dst.StructureState = r.structureState
+	dst.BodyStatus = r.bodyStatus
+	dst.InertScenery = r.inertScenery
 	dst.CurrentHP = r.currentHP
 	dst.DamageSinceSummon = r.damageSinceSummon
 	dst.LastSummonCommandMs = r.lastSummonCommandMs
@@ -299,6 +335,7 @@ func (r *residentMonster) fill(dst *monster.Instance, gid uint32) {
 	dst.SummonerGID = r.summonerGID
 	dst.SummonSightRange = r.summonSightRange
 	dst.SummonerFollowRange = r.summonerFollowRange
+	dst.SiegeGuildID = r.siegeGuildID
 }
 
 /*
@@ -349,6 +386,11 @@ func (s *monsterStorage) hotFill(dst *monster.Instance, gid uint32, r *residentM
 		dst.TargetEffects = s.targetEffects[gid]
 	} else {
 		dst.TargetEffects = monster.TargetEffects{}
+	}
+	if r.sparse&sparseOwner != 0 {
+		dst.Owner = s.owners[gid]
+	} else {
+		dst.Owner = nil
 	}
 }
 
@@ -431,6 +473,41 @@ func (s *monsterStorage) lookupAtInto(dst *monster.Instance, slot uint32, gid ui
 	}
 	s.hotFill(dst, gid, &s.hot[slot].row)
 	return true
+}
+
+/*
+================
+templeDeathSummoned
+
+The pillar death latch lives on the resident row only: Instance is the
+2 KB per-actor expansion the leg snapshots copy, so the one-shot flag
+never rides it (the tick allocation budget counts those copies).
+================
+*/
+func (s *monsterStorage) templeDeathSummoned(gid uint32) bool {
+	if slot, ok := s.hotSlotOf(gid); ok {
+		return s.hot[slot].row.templeDeathSummoned
+	}
+	if r, exists := s.cold[gid]; exists {
+		return r.templeDeathSummoned
+	}
+	return false
+}
+
+/*
+================
+markTempleDeathSummoned
+================
+*/
+func (s *monsterStorage) markTempleDeathSummoned(gid uint32) {
+	if slot, ok := s.hotSlotOf(gid); ok {
+		s.hot[slot].row.templeDeathSummoned = true
+		return
+	}
+	if r, exists := s.cold[gid]; exists {
+		r.templeDeathSummoned = true
+		s.cold[gid] = r
+	}
 }
 
 // monsterSlot.residency values.
@@ -754,7 +831,9 @@ func (s *monsterStorage) remove(gid uint32) {
 	delete(s.targetEffects, gid)
 	s.removeHot(gid)
 	delete(s.abnormal, gid)
+	delete(s.owners, gid)
 	s.removeCold(gid)
+	delete(s.structural, gid)
 }
 
 /*
@@ -788,8 +867,9 @@ func (s *monsterStorage) wake(gid uint32) {
 ================
 freeze
 
-Archive only state represented by the cold record. Active effects and conditional
-command history must remain resident until their owners retire them.
+Archive only state represented by the cold record. Active effects, conditional
+command history and a camp's guild must remain resident until their owners
+retire them.
 ================
 */
 func (s *monsterStorage) freeze(gid uint32) {
@@ -797,7 +877,7 @@ func (s *monsterStorage) freeze(gid uint32) {
 		s.targetEffects[gid] != (monster.TargetEffects{}) {
 		return
 	}
-	if s.archive == nil || s.abnormal[gid] != nil {
+	if s.archive == nil || s.abnormal[gid] != nil || s.owners[gid] != nil {
 		return
 	}
 	row, ok := s.hotRow(gid)
@@ -808,6 +888,7 @@ func (s *monsterStorage) freeze(gid uint32) {
 		return
 	}
 	if r, ok := s.archive.put(row.value(gid)); ok {
+		r.templeDeathSummoned = row.templeDeathSummoned
 		if s.cold == nil {
 			s.cold = make(map[uint32]archivedMonster)
 		}

@@ -38,6 +38,13 @@ const loginStartingRetrySeconds = int(loginAttemptRefill / time.Second)
 // same sentence for the MAINTENANCE code its world hop receives.
 const maintenanceMessageText = "The server is under maintenance. Please try again later."
 
+// nativeTitleStatusAddressRefused is the title login status whose native
+// text is UIO_MSG_ERROR_CONTENT_FAIL_INSUFFICIENT_IP (the client's title
+// refusal table, as title-status.ts titleStatusKey records status 11):
+// the original's refusal for a client address it would not serve, reused
+// for the SRO_VPN_BLOCK lists.
+const nativeTitleStatusAddressRefused = 11
+
 /*
 ================
 admissionOffline
@@ -74,7 +81,11 @@ type serverInfo struct {
 	OnlinePlayers  int    `json:"onlinePlayers"`
 	Capacity       int    `json:"capacity"`
 	Operating      bool   `json:"operating"`
-	TransportURL   string `json:"transportUrl"`
+	// ComingSoon marks an announced shard the operator has not opened
+	// (SRO_COMING_SOON_SHARDS, #3925). Port-only, not native: the row
+	// carries no transport URL, so it can be shown but never entered.
+	ComingSoon   bool   `json:"comingSoon"`
+	TransportURL string `json:"transportUrl"`
 }
 
 /*
@@ -88,26 +99,54 @@ func (server *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, serverRows(server.directory.Snapshot(server.now())))
+	writeJSON(w, http.StatusOK, serverListRows(server.directory.Snapshot(server.now()), server.comingSoonShards))
 }
 
 /*
 ================
 serverRows
 
-The public server list rows of a directory snapshot: the enabled,
-public shards. A disabled shard can never hold a lease or admit a
-login, so it is not a row, and a test shard is never public either:
-the development catalog carries one for its fixtures, and no catalog
-a host hands the Agent may leak it onto the title screen. An enabled
-shard with no live GameWorld stays listed, and the title shows it as
-Check.
+The native public server list: the enabled, public shards. A disabled
+shard can never hold a lease or admit a login, so it is not a row, and
+a test shard is never public either: the development catalog carries
+one for its fixtures, and no catalog a host hands the Agent may leak
+it onto the title screen. An enabled shard with no live GameWorld
+stays listed, and the title shows it as Check.
 ================
 */
 func serverRows(statuses []shard.Status) []serverInfo {
+	return serverListRows(statuses, false)
+}
+
+/*
+================
+serverListRows
+
+serverRows, plus - port-only, not native, behind SRO_COMING_SOON_SHARDS
+(#3925) - the announced-but-unopened shards when comingSoon is set: a
+disabled catalog shard also lists, marked ComingSoon and carrying no
+transport URL. It has no GameWorld and admission refuses it, so the
+row can be shown but never entered. Off is the native list above.
+================
+*/
+func serverListRows(statuses []shard.Status, comingSoon bool) []serverInfo {
 	rows := make([]serverInfo, 0, len(statuses))
 	for _, status := range statuses {
-		if !status.Enabled || status.Test {
+		if status.Test {
+			continue
+		}
+		if !status.Enabled {
+			if !comingSoon {
+				continue
+			}
+			rows = append(rows, serverInfo{
+				ID:             status.ID,
+				NativeServerID: status.NativeServerID,
+				NativeFarmID:   status.NativeFarmID,
+				Name:           status.Name,
+				Capacity:       status.Capacity,
+				ComingSoon:     true,
+			})
 			continue
 		}
 		rows = append(rows, serverInfo{
@@ -188,7 +227,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			Account: server.loggableAccount(request.ID), Shard: server.loggableShard(request.ServerID)})
 	}
 	refuse := func(nativeStatus int, code, message string) {
-		server.history.Record(history.Event{Kind: "login_refused", Code: code, Category: "expected", Message: message, Fields: map[string]string{"claimedAccount": server.loggableAccount(request.ID)}})
+		server.history.Record(history.Event{Kind: "login_refused", Code: code, Category: "expected", Message: message, Fields: server.loginSourceFields(r, map[string]string{"claimedAccount": server.loggableAccount(request.ID)})})
 		logLogin(code, http.StatusOK)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "nativeTitleStatus": nativeStatus,
@@ -196,7 +235,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	passwordRefusal := func(failed bool) {
-		server.history.Record(history.Event{Kind: "login_refused", Code: "invalid_credentials", Category: "expected", Fields: map[string]string{"claimedAccount": server.loggableAccount(request.ID)}})
+		server.history.Record(history.Event{Kind: "login_refused", Code: "invalid_credentials", Category: "expected", Fields: server.loginSourceFields(r, map[string]string{"claimedAccount": server.loggableAccount(request.ID)})})
 		argument, admitted := server.passwordFailures.update(clientIP(r), request.ID, server.now(), failed, false)
 		if !admitted {
 			refuse(5, "RATE_LIMITED", "Credential failure tracking is at capacity.")
@@ -227,13 +266,21 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !server.loginAttempts.Allow(clientIP(r)) {
-		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "rate_limited", Fields: map[string]string{"claimedAccount": server.loggableAccount(request.ID)}})
+		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "rate_limited", Fields: server.loginSourceFields(r, map[string]string{"claimedAccount": server.loggableAccount(request.ID)})})
 		logLogin("RATE_LIMITED", http.StatusTooManyRequests)
 		w.Header().Set("Retry-After", "6")
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"ok": false, "nativeTitleStatus": 5,
 			"code": "RATE_LIMITED", "message": "Too many login attempts.",
 		})
+		return
+	}
+	// Port-only, not native: the SRO_VPN_BLOCK lists. Answered after the
+	// per-address budget, so a listed address cannot probe it for free,
+	// and before any credential or shard work. The native title has a
+	// message for exactly this refusal (titleStatusKey: status 11).
+	if server.addressRefused != nil && server.addressRefused(clientIP(r)) {
+		refuse(nativeTitleStatusAddressRefused, "ADDRESS_REFUSED", "Logins from VPN or proxy addresses are not allowed.")
 		return
 	}
 	definition, ok := server.catalog.Resolve(request.ServerID)
@@ -277,7 +324,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	case server.passwordSlots <- struct{}{}:
 		defer func() { <-server.passwordSlots }()
 	default:
-		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "authentication_busy", Fields: map[string]string{"claimedAccount": server.loggableAccount(request.ID)}})
+		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "authentication_busy", Fields: server.loginSourceFields(r, map[string]string{"claimedAccount": server.loggableAccount(request.ID)})})
 		logLogin("AUTHENTICATION_BUSY", http.StatusTooManyRequests)
 		w.Header().Set("Retry-After", "6")
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
@@ -326,7 +373,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// Proven password, live block: the refusal is not a password
 		// failure, so the failure budget is reset, never fed.
 		server.passwordFailures.update(clientIP(r), request.ID, server.now(), false, true)
-		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "ACCOUNT_BLOCKED", Fields: map[string]string{"claimedAccount": server.loggableAccount(request.ID)}})
+		server.history.Record(history.Event{Kind: "login_refused", Category: "expected", Code: "ACCOUNT_BLOCKED", Fields: server.loginSourceFields(r, map[string]string{"claimedAccount": server.loggableAccount(request.ID)})})
 		logLogin("ACCOUNT_BLOCKED", http.StatusOK)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -372,7 +419,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server.setBrowserSession(w, r, token, false)
-	server.history.Record(history.Event{Kind: "login_succeeded", Code: "authenticated", Category: "expected", Account: accountID, Shard: definition.ID})
+	server.history.Record(history.Event{Kind: "login_succeeded", Code: "authenticated", Category: "expected", Account: accountID, Shard: definition.ID, Fields: server.loginSourceFields(r, nil)})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
@@ -382,6 +429,7 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		"sessionToken":      token,
 		"divisionId":        definition.ID,
 		"transportUrl":      definition.AdvertisedTransportURL(),
+		"transportRoute":    definition.TransportEdgeRoute(),
 		"nextScene":         "character-select",
 	})
 }

@@ -47,7 +47,7 @@ func (c *Catalog) RegisterPvpTabs(tabs []pvpserver.ShopTab, refs enterworld.Item
 		for slot, codename := range tab.Codenames {
 			row := extraTemplate(codename)
 			row[packageColPlus] = strconv.Itoa(int(tab.Plus))
-			content, err := packageContent(row, refs)
+			content, err := packageContent(row, refs, rentTerms{})
 			if err != nil {
 				return fmt.Errorf("%s: %s: %w", pvpserver.EnvPvpServer, codename, err)
 			}

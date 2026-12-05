@@ -27,6 +27,7 @@ import {
 	NET_JOURNAL_OUT
 } from "@/engine/contracts/network";
 import type { NetworkOwner, WireFrame, NetworkFailure } from "@/engine/contracts/network";
+import { gunzipBytes } from "@/engine/foundation/assets/read-bytes";
 
 const PING_INTERVAL_MS = 5000;
 const PING_STALE_MS = 15000;
@@ -91,6 +92,13 @@ const WS_NORMAL_CLOSE_CODE = 1000;
 // goodbye, the WT counterpart of the socket's clean 1000 above. The
 // session's closed promise resolves with it; an abrupt end rejects.
 const WT_CLEAN_CLOSE_CODE = 0;
+// What a WebTransport URL asks for: large server frames gzip-compressed. A
+// server without the form, or with its switch off, ignores it (conn_wt_compress.go).
+const WT_COMPRESS_QUERY = "compress", WT_COMPRESS_GZIP = "gzip";
+// A stream record's length prefix: the top bit marks a gzip-compressed frame,
+// the rest is the record's size. One frame holds at most MAX_STREAM_FRAME_BYTES.
+const STREAM_COMPRESSED_FLAG = 0x80000000, STREAM_SIZE_MASK = 0x7fffffff;
+const MAX_STREAM_FRAME_BYTES = 16 << 20;
 
 /*
 ================
@@ -433,14 +441,18 @@ export function createNetwork(
 						"shutdown",
 						"replaced",
 						"server busy",
-						"unauthorized"
+						"unauthorized",
+						"address refused"
 					];
-				const expected = [ 0, 5, 6, 8 ].includes( reason );
+				// 9 is port-only, not native: the server's SRO_VPN_BLOCK lists
+				// refused the connection's address (a VPN switched on after login).
+				const expected = [ 0, 5, 6, 8, 9 ].includes( reason );
 				const messages: Record<number, string> = {
 					0: "Your session ended.",
 					5: "The server is restarting.",
 					6: "This session was replaced by another login.",
-					8: "Your session authorization ended."
+					8: "Your session authorization ended.",
+					9: "Connections from VPN or proxy addresses are not allowed."
 				};
 				end( `Server ended transport session: ${names[reason] ?? "unknown"} (${reason})`, {
 					category: expected ? "expected" : "unknown",
@@ -598,18 +610,33 @@ export function createNetwork(
 	}
 	/*
 	================
+	transportSibling
+
+	A resource beside the socket's path (".../transport/ws" ->
+	".../transport/<leaf>") on the same authority, or null when the socket
+	path is not a transport's. Whether that authority offers QUIC at all is
+	the Agent's statement (connect's edgeRoute), not this path's.
+	================
+	*/
+	function transportSibling( endpoint: URL, leaf: string, protocol: string ): URL | null {
+		if ( !endpoint.pathname.endsWith( "/transport/ws" ) ) return null;
+		const url = new URL( endpoint );
+		url.protocol = protocol;
+		url.pathname = endpoint.pathname.slice( 0, endpoint.pathname.length - 2 ) + leaf;
+		return url;
+	}
+	/*
+	================
 	wtEndpoint
 
-	The WebTransport URL beside the socket's: same authority, the
-	transport's WT path over https. Null when the socket path is not the
-	transport's own (an edge route the client cannot map): no attempt.
+	The WebTransport URL beside the socket's, over https. It asks for
+	compressed records where the browser can inflate them.
 	================
 	*/
 	function wtEndpoint( endpoint: URL ): string | null {
-		if ( !endpoint.pathname.endsWith( "/transport/ws" ) ) return null;
-		const url = new URL( endpoint );
-		url.protocol = "https:";
-		url.pathname = endpoint.pathname.slice( 0, endpoint.pathname.length - 2 ) + "wt";
+		const url = transportSibling( endpoint, "wt", "https:" );
+		if ( !url ) return null;
+		if ( typeof DecompressionStream !== "undefined" ) url.searchParams.set( WT_COMPRESS_QUERY, WT_COMPRESS_GZIP );
 		return url.toString();
 	}
 	/*
@@ -626,10 +653,8 @@ export function createNetwork(
 	*/
 	async function certHashes( endpoint: URL ): Promise<WebTransportHash[] | undefined> {
 		try {
-			if ( !endpoint.pathname.endsWith( "/transport/ws" ) ) return undefined;
-			const url = new URL( endpoint );
-			url.protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
-			url.pathname = endpoint.pathname.slice( 0, endpoint.pathname.length - 2 ) + "cert-hash";
+			const url = transportSibling( endpoint, "cert-hash", endpoint.protocol === "wss:" ? "https:" : "http:" );
+			if ( !url ) return undefined;
 			const response = await fetch( url, { signal: AbortSignal.timeout( WT_CONNECT_DEADLINE_MS ) } );
 			if ( !response.ok ) return undefined;
 			const doc = await response.json() as {
@@ -776,8 +801,9 @@ export function createNetwork(
 
 	Read the control stream: reassemble u32-length-prefixed records
 	across chunks and feed each frame's bytes to the one dispatch. A
-	malformed stream fails like a bad socket frame; a stream that ends
-	or errors reports through wtClosed.
+	compressed record is inflated before the next is looked at, so frames
+	keep their order. A malformed stream fails like a bad socket frame; a
+	stream that ends or errors reports through wtClosed.
 	================
 	*/
 	async function wtPump(
@@ -805,12 +831,18 @@ export function createNetwork(
 				pending = merged;
 				let offset = 0;
 				while ( pending.byteLength - offset >= 4 ) {
-					const size = new DataView( pending.buffer, pending.byteOffset + offset, 4 ).getUint32( 0, true );
-					if ( size < 2 || size > (16 << 20) ) throw invalid;
+					const prefix = new DataView( pending.buffer, pending.byteOffset + offset, 4 ).getUint32( 0, true );
+					const size = prefix & STREAM_SIZE_MASK;
+					if ( size < 2 || size > MAX_STREAM_FRAME_BYTES ) throw invalid;
 					if ( pending.byteLength - offset - 4 < size ) break;
-					const record = pending.subarray( offset + 4, offset + 4 + size );
+					let frame = pending.slice( offset + 4, offset + 4 + size );
 					offset += 4 + size;
-					if ( !disposed && generation === epoch && link === mine ) receiveBytes( record.slice() );
+					if ( (prefix & STREAM_COMPRESSED_FLAG) !== 0 ) {
+						frame = await gunzipBytes( frame, MAX_STREAM_FRAME_BYTES ).catch( () => {
+							throw invalid;
+						} );
+					}
+					if ( !disposed && generation === epoch && link === mine ) receiveBytes( frame );
 				}
 				pending = pending.slice( offset );
 			}
@@ -990,15 +1022,15 @@ export function createNetwork(
 			}
 			return now - pingReceivedAt < PING_STALE_MS ? measuredPing : null;
 		},
-		enterWorld( division, character, token ) {
+		enterWorld( division, character, token, sessionConstants ) {
 			if ( !welcomed ) throw new Error( "Transport handshake incomplete" );
-			send( codec.enterWorld( division, character, token ) );
+			send( codec.enterWorld( division, character, token, sessionConstants ) );
 			entryPresented = true;
 		},
 		webTransport( enabled: boolean ) {
 			wtEnabled = enabled;
 		},
-		connect( url, admission, resume ) {
+		connect( url, admission, resume, edgeRoute = false ) {
 			if ( disposed ) {
 				throw new Error( "Transport disposed" );
 			}
@@ -1018,6 +1050,16 @@ export function createNetwork(
 			attempt = { endpoint, hello, fellBack: false };
 			const generation = epoch;
 			transportFallback = 0;
+			if ( wtEnabled && edgeRoute ) {
+				// An edge route (catalog.go PublicTransportURL) is proxied by
+				// the web edge over HTTP: a QUIC dial there can only reset
+				// (the local stack's Vite, a LAN HTTPS edge). The socket goes
+				// straight in; the report names it like any route the client
+				// cannot map (reason 1).
+				transportFallback = 1;
+				connectSocket( endpoint, hello, generation );
+				return;
+			}
 			if ( wtEnabled && !wtFailed && typeof WebTransport !== "undefined" ) {
 				void connectWebTransport( endpoint, hello, generation ).then( linked => {
 					// The attempt failed before the hello went out: the

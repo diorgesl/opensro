@@ -225,8 +225,6 @@ func (r *InviteRuntime) handleLeave(s *transport.Session, opcode uint16, payload
 		r.broadcastCampStatus(divisionID, res.MembersBefore, leavePush)
 		r.clearBuffOnMembershipEnd(divisionID, res.Camp.ID, res.RemovedMember, BuffStateRemoval)
 		log.Debugf("mentor: %s left academy (camp %d)", actor.Name, res.Camp.ID)
-	case domain.TrainingCampLeaveDead:
-		_ = s.Send(OpTCLeaveAnswer, encodeResultError(ErrTCDead))
 	case domain.TrainingCampLeaveIsMaster:
 		_ = s.Send(OpTCLeaveAnswer, encodeResultError(ErrTCNotCancel))
 	case domain.TrainingCampLeaveWait24h:
@@ -292,8 +290,6 @@ func (r *InviteRuntime) handleKick(s *transport.Session, opcode uint16, payload 
 		r.broadcastCampStatus(divisionID, res.MembersBefore, kickPush)
 		r.clearBuffOnMembershipEnd(divisionID, res.Camp.ID, res.RemovedMember, BuffStateRemoval)
 		log.Debugf("mentor: %s kicked %s from academy (camp %d)", actor.Name, targetName, res.Camp.ID)
-	case domain.TrainingCampKickDead:
-		_ = s.Send(OpTCKickAnswer, encodeResultError(ErrTCDead))
 	case domain.TrainingCampKickWait24h:
 		_ = s.Send(OpTCKickAnswer, encodeResultError(ErrTCNotBan24h))
 	case domain.TrainingCampKickTargetNotFound:
@@ -470,7 +466,9 @@ func EncodeHonorRankB2D0(rows []domain.TrainingCampHonorRanking) []byte {
 handleHonorRank
 
 Handles 0x72D0 (client 703070, {u32 npcGid}). Replies with 0xB2D0 carrying
-the division's top 50 Honor Rank camps.
+the division's top 50 Honor Rank camps, or, with the port-only
+Activity Honor on, its weekly ranking (HonorRankRows) after the
+points-column frame.
 ================
 */
 func (r *InviteRuntime) handleHonorRank(s *transport.Session, opcode uint16, payload []byte) {
@@ -478,9 +476,24 @@ func (r *InviteRuntime) handleHonorRank(s *transport.Session, opcode uint16, pay
 	if !bound || (len(payload) != 4 && len(payload) != 1) || r.deps.TrainingCampAuthority() == nil {
 		return
 	}
-	rows := r.deps.TrainingCampAuthority().HonorRankings(divisionID)
+	var rows []domain.TrainingCampHonorRanking
+	if r.HonorRankRows != nil {
+		rows = r.HonorRankRows(divisionID)
+	} else {
+		rows = r.deps.TrainingCampAuthority().HonorRankings(divisionID)
+	}
+	if r.HonorRankPointsColumn {
+		_ = s.Send(OpHonorPointsColumn, []byte{1})
+	}
 	_ = s.Send(OpTCHonorRankAnswer, EncodeHonorRankB2D0(rows))
 }
+
+// OpHonorPointsColumn is the port-only frame Activity Honor sends
+// before each 0xB2D0 (SRO_ACTIVITY_HONOR), body {u8 1}: the ranking's count
+// column holds weekly honor points, and the browser client heads it so.
+// A separate frame, not a tail on 0xB2D0, so a tab that predates it drops
+// it as unknown and still reads the native rows. Natively never sent.
+const OpHonorPointsColumn uint16 = 0x3FD5
 
 /*
 ================
@@ -499,26 +512,37 @@ func (r *InviteRuntime) HonorPoints(divisionID string, character *enterworld.Cha
 
 /*
 ================
-SpendHonorPoints
+SpendHonorPointsInDoor
 
-Deducts cost honor points from a character's camp membership row and
-broadcasts 0x3AC5 status 5 flag 3 to all online camp members.
+Debits cost honor points from a character's camp membership row from
+inside the caller's store door (the Honor Shop's purchase door), so
+the payment commits with the goods or not at all. False changes
+nothing. The spend notice is the caller's post-commit step
+(NotifyHonorPointsSpent): a refused door must not announce a spend
+that never landed.
 ================
 */
-func (r *InviteRuntime) SpendHonorPoints(divisionID string, character *enterworld.Character, cost uint32) bool {
+func (r *InviteRuntime) SpendHonorPointsInDoor(divisionID string, character *enterworld.Character, cost uint32) (uint32, []domain.TrainingCampMemberRecord, bool) {
 	if r == nil || character == nil || r.deps == nil || r.deps.TrainingCampAuthority() == nil {
-		return false
+		return 0, nil, false
 	}
-	if cost == 0 {
-		return true
-	}
-	remaining, members, ok := r.deps.TrainingCampAuthority().SpendHonorPoints(divisionID, character.ID, cost)
-	if !ok {
-		return false
+	return r.deps.TrainingCampAuthority().SpendHonorPointsInDoor(divisionID, character.ID, cost)
+}
+
+/*
+================
+NotifyHonorPointsSpent
+
+Broadcasts 0x3AC5 status 5 flag 3 for a committed honor debit to all
+online camp members.
+================
+*/
+func (r *InviteRuntime) NotifyHonorPointsSpent(divisionID string, character *enterworld.Character, remaining uint32, members []domain.TrainingCampMemberRecord) {
+	if r == nil || character == nil {
+		return
 	}
 	memberGID := enterworld.ObjectIDForCharacter(character)
 	r.broadcastCampStatus(divisionID, members, EncodeCampMemberHonorUpdate3AC5(memberGID, remaining))
-	return true
 }
 
 /*

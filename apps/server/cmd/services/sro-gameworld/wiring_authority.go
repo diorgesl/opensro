@@ -21,17 +21,23 @@ import (
 	"opensro.online/server/internal/cluster/shard"
 	"opensro.online/server/internal/data/store"
 	"opensro.online/server/internal/domain"
+	"opensro.online/server/internal/game/achievement"
 	"opensro.online/server/internal/game/action"
+	"opensro.online/server/internal/game/combat"
 	"opensro.online/server/internal/game/enterworld"
+	"opensro.online/server/internal/game/item/inventory"
 	"opensro.online/server/internal/game/item/loot"
 	"opensro.online/server/internal/game/progression"
 	"opensro.online/server/internal/game/pvpserver"
 	"opensro.online/server/internal/game/pvpserver/pvpcharacter"
 	"opensro.online/server/internal/game/quest"
 	"opensro.online/server/internal/game/social/crest"
+	"opensro.online/server/internal/game/title"
+	"opensro.online/server/internal/game/world/battlearena"
 	"opensro.online/server/internal/game/world/monster"
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/platform/readiness"
+	"opensro.online/server/internal/releaseprotocol"
 	"opensro.online/server/internal/security/auth"
 	"opensro.online/server/internal/transport"
 )
@@ -69,6 +75,9 @@ type authorityPlane struct {
 	// the Agent API (the /marks/ resolver). Nil when no marks
 	// directory is configured - uploads have nowhere to live.
 	crests *crest.Store
+	// staff is the console's staff book and the host allowlist, already
+	// projected onto the stored characters (wiring_staff.go).
+	staff staffSources
 }
 
 /*
@@ -150,7 +159,38 @@ func loadAuthorityTextdata(devPaths enterworld.DevPaths) (authorityTextdata, err
 	if err := loot.InitCap110(textdataDir, monster.Cap110Enabled()); err != nil {
 		return authorityTextdata{}, err
 	}
+	// Port-only, not native (#4393): after InitCap110, so the level 95-110
+	// seal rows follow whichever ordinary table is installed.
+	loot.InitHighLevelSeals(loot.HighLevelSealsEnabled())
 	if err := loot.InitRoc(textdataDir, monster.RocEnabled()); err != nil {
+		return authorityTextdata{}, err
+	}
+	// Port-only, not native (#4892): the Forgotten World bosses' and
+	// treasure boxes' authored rewards, after the Roc overlay so neither
+	// changes a rule the other owns.
+	if err := loot.InitGod(textdataDir, monster.TempleEnabled()); err != nil {
+		return authorityTextdata{}, err
+	}
+	if err := loot.InitTempleEntry(textdataDir, monster.ForgottenWorldEntryEnabled()); err != nil {
+		return authorityTextdata{}, err
+	}
+	// Later-native (#3502): the title table every name line resolves
+	// through; no switch, and a missing generated file leaves ids
+	// unresolved (game/title).
+	if err := title.InitTitles(textdataDir); err != nil {
+		return authorityTextdata{}, err
+	}
+	// Later-native (#3502 slice D): the worn titles' magic options,
+	// audited against this build's magicoption table so the options
+	// it cannot apply are named at boot, not discovered missing.
+	if err := title.InitTitleOptions(textdataDir); err != nil {
+		return authorityTextdata{}, err
+	}
+	auditTitleOptions(textdata.MagicOptions)
+	// Later-native (#3502 slice C): the achievement tables the kill
+	// tracker advances; a missing generated file leaves every
+	// achievement unknown and nothing advances (game/achievement).
+	if err := achievement.InitAchievements(textdataDir); err != nil {
 		return authorityTextdata{}, err
 	}
 	textdata.Items.ApplyAttackPetExpansion()
@@ -214,6 +254,35 @@ func loadAuthorityTextdata(devPaths enterworld.DevPaths) (authorityTextdata, err
 	return authorityTextdata{catalogs: textdata, loadQuests: loadQuests}, nil
 }
 
+/*
+================
+auditTitleOptions
+
+Names the title options this build cannot apply: a title option
+whose codename the v1.150 magicoption table carries no row for
+(the move-speed, critical and party-damage titles among them)
+grants nothing while worn, and that is owed at boot as one line,
+not discovered title by title. The deferred families are recorded
+on #3502.
+================
+*/
+func auditTitleOptions(source *enterworld.TextdataMagicOptions) {
+	codenames := title.OptionCodenames()
+	if len(codenames) == 0 || source == nil {
+		return
+	}
+	var unapplied []string
+	for _, codename := range codenames {
+		if !combat.TitleOptionApplies(codename, source) {
+			unapplied = append(unapplied, codename)
+		}
+	}
+	if len(unapplied) > 0 {
+		log.Infof("titles: %d of %d title option codenames apply in this build; unapplied: %s",
+			len(codenames)-len(unapplied), len(codenames), strings.Join(unapplied, ", "))
+	}
+}
+
 // crestMarksSubdir is the marks directory's name inside a shard's
 // authority directory when no operator names one (crestMarksDir).
 const crestMarksSubdir = "marks"
@@ -272,6 +341,17 @@ func openAuthorityPlane(
 	// created at the 2.5-page inventory base; the world entry raises the
 	// rest (wiring_gameplay.go publishes the same reading to the entry).
 	options.InventoryPages = enterworld.InventoryPagesFromEnv()
+	// Port-only, not native (owner, 2026-11-21): raised account and guild
+	// warehouses (storage_pages.go); unset is native.
+	storagePages, err := storagePagesFromEnv()
+	if err != nil {
+		return authorityPlane{}, err
+	}
+	options.StoragePages = storagePages
+	if storagePages.Personal > 0 || storagePages.Guild > 0 {
+		log.Infof("storage: account warehouse %d pages, level-5 guild warehouse %d pages (%s, %s; 0 is native)",
+			storagePages.Personal, storagePages.Guild, EnvStoragePages, EnvGuildStoragePages)
+	}
 	options.DefaultSkills = enterworld.DefaultSkillSeeder(textdata.Skills)
 	options.DefaultInventory = enterworld.StarterInventorySeeder(
 		characterRoster,
@@ -292,6 +372,32 @@ func openAuthorityPlane(
 	if err != nil {
 		return authorityPlane{}, fmt.Errorf("store: %w", err)
 	}
+	// Before any session: a build that numbered an object afresh (#3994)
+	// leaves stored rows under the old id, so every row, and the companion
+	// it carries (#4019), takes its codename's current one.
+	rebound, err := authorityStore.RebindItemIdentities(ownedShard.ID, store.ObjectIdentities{
+		Item: func(codename string) (uint32, bool) {
+			ref, ok := textdata.Items.ItemRefByCodename(codename)
+			if !ok || ref == nil {
+				return 0, false
+			}
+			return ref.RefObjID, true
+		},
+		Companion: func(codename string) (uint32, bool) {
+			ref, ok := textdata.Items.CharacterRefByCodename(codename)
+			if !ok || ref == nil {
+				return 0, false
+			}
+			return ref.RefObjID, true
+		},
+	})
+	if err != nil {
+		authorityStore.Close()
+		return authorityPlane{}, fmt.Errorf("shard %q item identities: %w", ownedShard.ID, err)
+	}
+	if rebound > 0 {
+		log.Infof("store: %d stored item rows moved to their codename's current id", rebound)
+	}
 	authorityStore.ReapMaturedDeletions()
 	if err := authorityStore.ValidateShardState([]string{ownedShard.ID}); err != nil {
 		authorityStore.Close()
@@ -305,12 +411,11 @@ func openAuthorityPlane(
 			err,
 		)
 	}
-	gmIdentities, err := store.GMCharactersFromEnv()
+	staffSources, err := openStaffSources(authorityStore, ownedShard.ID)
 	if err != nil {
 		authorityStore.Close()
-		return authorityPlane{}, fmt.Errorf("GM allowlist: %w", err)
+		return authorityPlane{}, err
 	}
-	authorityStore.ReconcileGMPrivilege(gmIdentities)
 
 	levelCap, err := progression.LevelCapFromEnv()
 	if err != nil {
@@ -348,23 +453,26 @@ func openAuthorityPlane(
 		CharacterCreationValid: func(character *domain.Character) bool {
 			return enterworld.CharacterCreationValid(character, characterRoster)
 		},
-		CharacterNameAllowed:    textdata.NameFilter.Allowed,
-		ShardID:                 ownedShard.ID,
-		AgentSessionVerifier:    sessionVerifier,
-		PrivateNetwork:          os.Getenv("SRO_GAMEWORLD_PRIVATE_NETWORK") == "1",
-		Readiness:               ready,
-		EnterWorldAuthSecret:    enterWorldSecret,
-		MarksDir:                marksDir,
-		Crests:                  crests,
-		MaintenanceGatePath:     strings.TrimSpace(os.Getenv(agentapi.EnvMaintenanceGate)),
-		MaintenanceMessage:      agentapi.MaintenanceMessageFromEnv(),
+		CharacterNameAllowed: textdata.NameFilter.Allowed,
+		ShardID:              ownedShard.ID,
+		AgentSessionVerifier: sessionVerifier,
+		PrivateNetwork:       os.Getenv("SRO_GAMEWORLD_PRIVATE_NETWORK") == "1",
+		Readiness:            ready,
+		EnterWorldAuthSecret: enterWorldSecret,
+		MarksDir:             marksDir,
+		Crests:               crests,
+		MaintenanceGatePath:  strings.TrimSpace(os.Getenv(agentapi.EnvMaintenanceGate)),
+		MaintenanceMessage:   agentapi.MaintenanceMessageFromEnv(),
+		// The roster publishes the same port-only suit-look rules the
+		// world entry publishes, from the same shard env flags (#4128).
+		JobSuitHidesArmor:       action.JobSuitHidesArmorFromEnv(),
+		MoonlitThiefSuit:        action.MoonlitThiefSuitFromEnv(),
 		AuthoredAreas:           devPaths.AuthoredAreas,
 		BenchmarkFixtureControl: os.Getenv(agentapi.EnvBenchmarkFixtureControl) == "1",
 		LevelCap:                levelCap,
-		SkillGroup: func(id uint32) (uint32, bool) {
-			row, ok := textdata.Skills.SkillByID(id)
-			return row.Group, ok
-		},
+		Skill:                   benchmarkSkills(textdata.Skills),
+		WeaponEquipper:          benchmarkWeapons(textdata.Items),
+		OldestProtocol:          shardOldestProtocol(),
 	}
 	// Port-only, not native: the PVP shard creates every character finished
 	// (pvpserver). An unreadable switch refuses startup.
@@ -413,6 +521,7 @@ func openAuthorityPlane(
 		loadQuests: loaded.loadQuests,
 		textdata:   textdata,
 		crests:     crests,
+		staff:      staffSources,
 	}, nil
 }
 
@@ -597,4 +706,116 @@ func logAuthorityReady(authorityStore *store.Store, deps *enterworld.Deps) {
 		ground.ItemCount(),
 		meta.GidCounter,
 	)
+}
+
+/*
+================
+benchmarkSkills
+
+The fixture's view of a skill row (agentapi.BenchmarkSkill): group, rank,
+and the masteries and prerequisite groups it requires, empty slots (id 0)
+left out.
+================
+*/
+func benchmarkSkills(skills *enterworld.TextdataSkills) agentapi.SkillResolver {
+	return func(id uint32) (agentapi.BenchmarkSkill, bool) {
+		return benchmarkSkill(skills, id)
+	}
+}
+
+/*
+================
+benchmarkSkill
+================
+*/
+func benchmarkSkill(skills *enterworld.TextdataSkills, id uint32) (agentapi.BenchmarkSkill, bool) {
+	row, ok := skills.SkillByID(id)
+	if !ok {
+		return agentapi.BenchmarkSkill{}, false
+	}
+	_, rank, _ := skills.SkillGroupRank(id)
+	skill := agentapi.BenchmarkSkill{Group: row.Group, Rank: rank}
+	for _, mastery := range row.Masteries {
+		if mastery.ID != 0 {
+			skill.Masteries = append(skill.Masteries, domain.CharacterMastery{ID: mastery.ID, Level: mastery.Level})
+		}
+	}
+	for _, prerequisite := range row.Prerequisites {
+		if prerequisite.ID != 0 {
+			skill.Prerequisites = append(skill.Prerequisites,
+				agentapi.BenchmarkSkillPrerequisite{Group: prerequisite.ID, Rank: prerequisite.Level})
+		}
+	}
+	return skill, true
+}
+
+/*
+================
+shardOldestProtocol
+
+The oldest release protocol this shard's browser routes serve. With
+SRO_BATTLE_ARENA on (port-only, #3910) the arena manager stands in town
+and its select grant carries the state word only a protocol-26 tab
+reads, so the shard serves only from 26 and an older tab reloads at its
+next token; off, it serves what every shard serves.
+================
+*/
+func shardOldestProtocol() int {
+	if battlearena.Enabled() {
+		return releaseprotocol.ArenaProtocol
+	}
+	return releaseprotocol.Oldest
+}
+
+/*
+================
+benchmarkWeapons
+
+The fixture's loadout weapon (agentapi.WeaponEquipper): the item must be
+a weapon in itemdata and pass the game's own equip gate for the character
+(action.EquipRefusal: race, level, gender, mastery). Its row is a fresh
+item, as the creation roster grants one.
+================
+*/
+func benchmarkWeapons(items *enterworld.TextdataItems) agentapi.WeaponEquipper {
+	return func(character *domain.Character, codename string) (domain.InventoryRow, string) {
+		return benchmarkWeapon(items, character, codename)
+	}
+}
+
+/*
+================
+benchmarkWeapon
+================
+*/
+func benchmarkWeapon(items *enterworld.TextdataItems, character *domain.Character, codename string) (domain.InventoryRow, string) {
+	ref, ok := items.ItemRefByCodename(codename)
+	if !ok || ref == nil {
+		return domain.InventoryRow{}, "unknownItem"
+	}
+	typeFlags := ref.TypeFlags()
+	if socket, ok := inventory.EquipSocketForTypeFlags(typeFlags); !ok || socket != inventory.SocketWeapon {
+		return domain.InventoryRow{}, "notWeapon"
+	}
+	durability := enterworld.FreshItemDurability(ref)
+	item := inventory.Item{
+		Slot:       inventory.SocketWeapon,
+		RefObjID:   ref.RefObjID,
+		Codename:   ref.Codename,
+		TypeFlags:  typeFlags,
+		Durability: uint32(durability),
+		Quantity:   1,
+	}
+	if fault := action.EquipRefusal(items, character, item); fault != nil {
+		return domain.InventoryRow{}, fault.Reason
+	}
+	return domain.InventoryRow{
+		Slot:         int64(inventory.SocketWeapon),
+		RefObjID:     ref.RefObjID,
+		Codename:     ref.Codename,
+		TypeFlags:    typeFlags,
+		VarianceBits: "0",
+		Durability:   durability,
+		StackCount:   1,
+	}, ""
 }

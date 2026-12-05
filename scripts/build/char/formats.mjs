@@ -6,7 +6,9 @@ formats.mjs - native asset compilation
 ===========================================================================
 */
 import { readMeshCloth } from "../shared/meshCloth.mjs";
+import { readBmsSectionOffsets } from "../shared/bmsSections.mjs";
 import { parseModDataSection } from "../shared/bsrModifiers.mjs";
+import { readBsrMeshSection } from "../shared/bsrMeshSection.mjs";
 // SRO skinned-character file parsers (build-time).
 // Formats reverse-engineered and validated against the native client.
 //
@@ -50,7 +52,7 @@ export function parseCharacterBsr( buf, where = "<bsr>" ) {
 			environmentModifiers: []
 		};
 
-	const meshPaths = readCountedStringList( buf, ptr[1] );
+	const meshPaths = ptr[1] ? readBsrMeshSection( buf, ptr, where ).paths : [];
 
 	// Skeleton section @ptr[2]: u32 count, then count x {string bskPath, string attachBone}.
 	// attachBone is the WEARER bone the item's whole bone branch is parented to (RE:
@@ -262,25 +264,6 @@ export function parseAttachPartLink( buf ) {
 	return { a, b, c, pairs };
 }
 
-/*
-================
-readCountedStringList
-================
-*/
-function readCountedStringList( buf, off ) {
-	if ( !off || off + 4 > buf.length ) return [];
-	const count = buf.readUInt32LE( off );
-	if ( count > 4096 ) return [];
-	let p = off + 4;
-	const out = [];
-	for ( let i = 0; i < count && p + 4 <= buf.length; i += 1 ) {
-		const s = readStr( buf, p );
-		out.push( s.value );
-		p = s.nextOffset;
-	}
-	return out;
-}
-
 // ---------------------------------------------------------------- skinned BMS
 /*
 ================
@@ -289,7 +272,7 @@ parseSkinnedBms
 */
 export function parseSkinnedBms( buf, where = "<bms>" ) {
 	readSig( buf, BMS_SIG, where );
-	const ptr = readU32Array( buf, 0x0c, 12 );
+	const ptr = readBmsSectionOffsets( buf, where );
 
 	// metadata @0x3c: u32,u32,u32, meshName, materialName, then u32 vertexFlags
 	let o = 0x3c + 12;
@@ -412,6 +395,28 @@ export function parseBsk( buf, where = "<bsk>" ) {
 	const byName = new Map( bones.map( ( bn ) => [ bn.name, bn.index ] ) );
 	for ( const bn of bones ) bn.parentIndex = bn.parent ? (byName.get( bn.parent ) ?? -1) : -1;
 	return { boneCount, bones, byName };
+}
+
+/*
+================
+findBone
+
+The skeleton index a mesh's bone name binds to. The native skeleton lookup
+(0xa64bd0, called from PrimGeometry_BakeSkinBlendWeights at 0xa855f5) walks
+the bones in order and compares with _stricmp (0x9cce93), so the first bone
+whose name matches regardless of case wins: the Hell/Soul Horse mesh's
+"Bip01 R Forearm" binds to c_pegasus.bsk's "Bip01 R ForeArm".
+================
+*/
+export function findBone( skeleton, name ) {
+	if ( !skeleton.byFoldedName ) {
+		skeleton.byFoldedName = new Map();
+		for ( const bone of skeleton.bones ) {
+			const folded = bone.name.toLowerCase();
+			if ( !skeleton.byFoldedName.has( folded ) ) skeleton.byFoldedName.set( folded, bone.index );
+		}
+	}
+	return skeleton.byFoldedName.get( name.toLowerCase() );
 }
 
 /*

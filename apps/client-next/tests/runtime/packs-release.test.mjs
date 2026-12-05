@@ -104,6 +104,8 @@ test("the live packs manifest compare sees a moved client-data generation", asyn
 	} );
 	const signal = new AbortController().signal;
 	await packs.read( new URL( "http://localhost/assets/a.bin" ), 100, signal );
+	// No wait for the admitted digest: the compare awaits it (packs.ts), so
+	// a check made right after admission still sees a moved generation.
 	assert.equal( await packs.liveManifestChanged( "http://localhost" ), false );
 	live = JSON.stringify( { ...f.manifest, generatedAt: "later" } );
 	assert.equal( await packs.liveManifestChanged( "http://localhost" ), true );

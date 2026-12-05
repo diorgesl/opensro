@@ -165,7 +165,8 @@ The reference server's move command drops ground commands while frozen, asleep, 
 Petrified joins them: the stone curse holds its victim in place while
 its pulses land. The native curse gates the cast side at the manager's
 standing stone record (0x3009); the move side is the port's inference
-from the same hold, carried here as abnormal slot 12.
+from the same hold, carried here as abnormal slot 12. A Battle Arena
+flag take or placement holds its actor busy too (battleArenaFlagBusy).
 ================
 */
 func (rt *Runtime) PlayerMovementBlocked(division, name string) bool {
@@ -174,7 +175,12 @@ func (rt *Runtime) PlayerMovementBlocked(division, name string) bool {
 		return true
 	}
 	petGID, mounted := rt.mountedCosGID(division, name)
-	return mounted && rt.cosMovementBlockedFor(division, name, petGID)
+	if mounted && rt.cosMovementBlockedFor(division, name, petGID) {
+		return true
+	}
+	// A Battle Arena fighter busy with a flag take or placement: the
+	// reference server's busy dispatcher drops the move.
+	return rt.battleArenaFlagBusy(division, rt.findCharacter(division, name))
 }
 
 /*
@@ -252,11 +258,19 @@ type playerAbnormalOwner struct {
 	deathEffects []wire.Frame
 	deathTarget  []wire.Frame
 	deathKiller  *enterworld.Character
-	deathKill    playerKill
-	warCombat    domain.GuildWarCombat
-	endedEffects []statuseffect.Effect
-	endedPublic  []wire.Frame
-	endedActor   []wire.Frame
+	// deathAttacker is the object the fatal tick's death event names as
+	// the killer: the credited source (a companion's owner), 0 for a tick
+	// whose source is gone (battleArenaRecordDeathBy).
+	deathAttacker uint32
+	deathKill     playerKill
+	warCombat     domain.GuildWarCombat
+	endedEffects  []statuseffect.Effect
+	endedPublic   []wire.Frame
+	endedActor    []wire.Frame
+
+	// petrifyBefore is slot 12 as it stood when this owner began: the
+	// attached-effect instance a teardown in this change must retire.
+	petrifyBefore abnormal.Slot
 }
 
 /*
@@ -276,6 +290,7 @@ func (rt *Runtime) newPlayerAbnormalOwner(division string, c *enterworld.Charact
 		o.block = &abnormal.Block{}
 	}
 	o.maskBefore = o.block.Mask
+	o.petrifyBefore = o.block.Slots[abnormal.Petrify]
 	return o
 }
 
@@ -536,14 +551,17 @@ Vfunc 4FC commits the debit and a possible lethal transition in the same write.
 ================
 */
 func (o *playerAbnormalOwner) Hit(source uint32, credited bool, damage uint32, reason uint8, _ abnormal.Status) {
-	if run := o.rt.sookRun(o.division, o.c); run != nil && run.program.PausedAt != 0 {
-		return
+	if run := o.rt.sookRun(o.division, o.c); run != nil {
+		if run.program.PausedAt != 0 {
+			return
+		}
+		damage = sookIncomingDamage(o.c, damage)
 	}
 	if !o.Alive() || damage == 0 || credited && source == enterworld.ObjectIDForCharacter(o.c) {
 		return
 	}
 	remaining := int64(o.CurrentHP())
-	if o.sources[source].killer.monster != nil && o.rt.petShieldRecipientAllowed(o.c) {
+	if o.sources[source].killer.monster != nil && o.rt.petShieldRecipientAllowed(o.division, o.c) {
 		damage = o.rt.absorbPetShield(o.division, enterworld.ObjectIDForCharacter(o.c), damage, o.now)
 	}
 	if o.sources[source].killer.monster != nil {
@@ -570,6 +588,12 @@ func (o *playerAbnormalOwner) Hit(source uint32, credited bool, damage uint32, r
 		killer := o.sources[source].killer
 		if credited {
 			o.deathKiller = killer.player
+			switch {
+			case killer.player != nil:
+				o.deathAttacker = enterworld.ObjectIDForCharacter(killer.player)
+			case killer.monster != nil:
+				o.deathAttacker = source
+			}
 		}
 		o.warCombat = o.rt.prepareGuildWarCombat(o.division, o.c, killer)
 		o.deathKill = playerKill{kind: o.rt.deathKind(o.division, o.c, killer), victimLevel: rewardLevel(o.c)}
@@ -683,65 +707,6 @@ func (rt *Runtime) clearPlayerAbnormalInDoor(division string, c *enterworld.Char
 
 /*
 ==================
-settlePlayerDeathInDoor
-
-settlePlayerDeathInDoor is the shared fatal transition: the corpse settles
-at its live point, body effects retire, and the death penalty commits in
-the same door as the lethal HP.
-==================
-*/
-func (rt *Runtime) settlePlayerDeathInDoor(division string, c *enterworld.Character, killer deathKiller, now int64) (effects, progression []wire.Frame) {
-	rt.clearPotionRecovery(division, c.Name)
-	state := rt.Worlds.Update(simulation.WorldKey(division, c.Name),
-		func() simulation.WorldState { return simulation.SeedWorldState(c) },
-		func(world *simulation.WorldState) { world.SettleDeath(now) })
-	writeBackWorld(c, state)
-	// Also retire the legacy persisted segment echo. A reconnect must seed
-	// the corpse, not the destination of its last living movement.
-	c.World.MoveSegment = nil
-	// Natively the death records where the player died, the
-	// reverse return's second destination.
-	if point, ok := recordedPoint(c, state.Spawn); ok {
-		c.World.LastDeathPoint = point
-	}
-	effects = rt.retireBodyEffectsOnDeath(division, c)
-	// The native death writes the interaction state 0:
-	// an open warehouse ends with its user's death.
-	rt.endStorageInteraction(division, c.Name)
-	// Natively the ridden vehicle is released with its rider's death.
-	// A player killer's account marks the scattered goods lost to it (job honor).
-	lostTo := ""
-	if killer.player != nil {
-		lostTo = killer.player.AccountID
-	}
-	released, owned := rt.releaseRiddenVehicleInDoor(division, c, now, lostTo)
-	effects = append(effects, released...)
-	// Natively a pending return or reverse-return cast is cancelled.
-	effects = append(effects, rt.cancelReturnOnDeathInDoor(division, c)...)
-	// The native death leaves battle before the life change.
-	effects = append(effects, rt.leaveBattleState(division, c, now)...)
-	// The death's cost (pkdeath.go) commits in the fatal HP closure, so the
-	// corpse and its EXP loss, drop and PK relief are one durable
-	// transition; packet routing happens after the door closes.
-	cost := rt.settleDeathCostInDoor(division, c, killer, now)
-	effects = append(effects, cost.public...)
-	progression = cost.actor
-	// Port-only, not native: any death clears the streak (mostwanted.go).
-	wantedPrivate, wantedPublic := rt.clearMostWantedInDoor(division, c, "death", now)
-	effects = append(effects, wantedPublic...)
-	progression = append(progression, wantedPrivate...)
-	if rt.ReleaseQuestCapturesOnDeath != nil {
-		frames, _ := rt.ReleaseQuestCapturesOnDeath(c)
-		progression = append(progression, frames...)
-	}
-	// Natively the death ends with the victim's private notice of its kind,
-	// which labels the death box's rebirth button (wire/deathnotice.go).
-	progression = append(progression, owned...)
-	return effects, append(progression, wire.DeathNoticeFrame(rt.deathNoticeKind(c.DeathKind)))
-}
-
-/*
-==================
 playerAbnormalFrames
 
 playerAbnormalFrames splits one committed owner's publication: frames every
@@ -781,6 +746,7 @@ func (rt *Runtime) playerAbnormalPublication(division string, c *enterworld.Char
 	out.actor = append(out.actor, o.endedActor...)
 	gid := enterworld.ObjectIDForCharacter(c)
 	out.sourceGID = gid
+	out.public = append(out.public, rt.playerPetrifyFrames(o, gid)...)
 	if o.cancel {
 		rt.ClearCombatIntent(division, c.Name)
 		finals := rt.cancelPreparingProjectile(division, c.Name)
@@ -832,6 +798,11 @@ func (rt *Runtime) playerAbnormalPublication(division string, c *enterworld.Char
 	}
 	if o.fatal {
 		rt.recordFortressDeath(division, c, o.deathKiller, o.now)
+		// The reference server lands a status tick through the victim's
+		// own hit, which raises the death event a blow raises, naming the
+		// tick's source: the Battle Arena hears a tick's death as a
+		// blow's.
+		out.public = append(out.public, rt.battleArenaRecordDeathBy(division, c, o.deathKiller, o.deathAttacker)...)
 		rt.publishGuildWarCombat(division, o.warCombat, o.now)
 		if o.deathKiller != nil {
 			killer := rt.findCharacterByGid(division, enterworld.ObjectIDForCharacter(o.deathKiller))

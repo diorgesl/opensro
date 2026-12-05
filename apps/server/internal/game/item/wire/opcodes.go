@@ -137,12 +137,25 @@ const (
 	// ErrCodeStorageFull is UIIT_MSG_STRGERR_INVENTORY_FULL (01:07): the bag
 	// genuinely has no free slot.
 	ErrCodeStorageFull uint8 = 0x07
+	// ErrCodeStorageOperationBlocked is
+	// UIIT_MSG_STRGERR_STORAGE_OPERATION_BLOCKED (01:34, "You cannot move
+	// items or trade at the moment."): the guild warehouse answers it
+	// when the acting member does not hold the room (#3568).
+	ErrCodeStorageOperationBlocked uint8 = 0x34
 	// ErrCodeSpiritAsleep is the v1.188 server's 0x18F9 (port-only behind
 	// SRO_NASRUN, nasrun/clock.go): a Devil's Spirit that is dormant or
 	// whose awakening has lapsed cannot be worn. The v1.150 notice table
 	// has no 01:F9 entry, so its client shows nothing, as for any code it
 	// lacks.
 	ErrCodeSpiritAsleep uint8 = 0xF9
+	// ErrCodeStorageAdditionLimit is the later v1.696 client's 0x18FE,
+	// UIIT_STT_STORAGE_EXPANSION_USE_ERORR ("Limit is reached, unable to
+	// use it."): its category-1 jump (base 0x180F) sends index 0xEF to
+	// that text. A bag addition already spent or a full bag, and a
+	// warehouse addition past its two uses or the room's ceiling, answer
+	// it (expansion.go, #3904). The v1.150 notice table has no 01:FE row;
+	// the port's client adds it beside the other later-client rows.
+	ErrCodeStorageAdditionLimit uint8 = 0xFE
 	// ErrCodeCannotEnterCosBag is UIIT_MSG_COSPETERR_CANT_MOVETO_SUMITEM
 	// (01:B1, a banner): an item class that never enters a companion's
 	// bag. The generic code leaves such a refusal silent; this names the
@@ -212,6 +225,14 @@ const (
 	// CGInterface_ShowSystemNotification 689CDE: table index 0xD1 + 3): an
 	// honor-priced package the character's honor points cannot pay.
 	ErrCodeNotEnoughHonor uint8 = 0xD4
+	// ErrCodeNotEnoughArenaCoin is UIIT_MGS_ARENA_NOT_ENOUGH_COIN (port-only,
+	// SRO_BATTLE_ARENA, #3910): the v1.188 server's payment check returns
+	// 0x184D for a coin-priced package the bag's arena coins cannot pay
+	// (its shop-payment check), and the VSRO client's notice table shows
+	// that string for it (the VSRO client's case 0x184D at 7B9613). The
+	// v1.150 client authors nothing at 01:4D; the reply lanes carry the low
+	// byte, as everywhere in this table.
+	ErrCodeNotEnoughArenaCoin uint8 = 0x4D
 	// ErrCodeLevelRequired is UIIT_MSG_STRGERR_HIGHER_LEVEL_REQUIRED
 	// (01:10, banner + guide): the character level is below the item's
 	// RequiredLevel floor (native full-mask CSOItem_Query_789C60 bit
@@ -250,6 +271,10 @@ const (
 	ErrCodeCosRefused     uint8 = 0x03
 	ErrCodeItemReuseDelay uint8 = 0x5B
 	ErrCodeMultipleCOS    uint8 = 0x5C
+	// ErrCodeSummonInDungeon is the low byte of the expendable handler's
+	// 0x1879: a monster summon scroll other than the anti-bot stone used
+	// in a dungeon region. v1.150 notice 01:79 is UIIT_MSG_COS_CREATE_DUNGEON.
+	ErrCodeSummonInDungeon uint8 = 0x79
 	// ErrCodeInputFewerThanRemain is
 	// UIIT_MSG_STRGERR_ENABLEINPUT_FEWERTHAN_REMAIN (01:14): a quantity
 	// larger than the stack holds. INFERRED from the client notice table;
@@ -307,6 +332,11 @@ const (
 	// durability attribute (instance blob (+0xc0)[5]; itemdata Dur_U > 0)
 	// refuses to equip while its current durability reads 0.
 	ErrCodeCantEquipRazed uint8 = 0x37
+	// ErrCodeFortressPosition is UIIT_STT_FORT_ITEMUSE_ERROR_POSITION
+	// (01:e0, guide type 5), the low byte of the server's 0x18E0: a
+	// fortress siege weapon equipped without a guild, a member record or
+	// a fortress role its role mask names.
+	ErrCodeFortressPosition uint8 = 0xE0
 	// ErrCodeTargetGone is UIIT_MSG_STRGERR_INVALID_TARGET (01:03, "Cannot
 	// find target"): the ground item is already gone. The v1.188 server's
 	// pickup gate sets 3 before its object lookup and returns it when the
@@ -319,6 +349,13 @@ const (
 	// drop is a different native byte (ErrCodeLockedByOther); the two were
 	// once conflated here, which cost the specific message.
 	ErrCodeCannotBePicked uint8 = 0x39
+	// ErrCodeQuestGoalHeld is
+	// UIIT_MSG_STRGERR_CANNOT_BE_PICKED_AT_QUEST_ACHIEVE_CONDITION
+	// (01:74): the v1.188 server's 0x1874 for picking up a quest item
+	// while every gathering goal asking for it already holds its
+	// count; a mission whose item is given past the count never
+	// refuses.
+	ErrCodeQuestGoalHeld uint8 = 0x74
 	// ErrCodeCannotBeDropped is UIIT_MSG_STRGERR_CANNOT_BE_DROPPED
 	// (01:38, "The selected item is indisposable"): the ground-drop
 	// refusal for an item that may never leave for the ground.
@@ -330,6 +367,14 @@ const (
 	// clear) is untraced; the byte is the safe answer either way, and
 	// a server-side refusal of the sale uses it.
 	ErrCodeCannotDealAtShop uint8 = 0x3B
+	// ErrCodeMagicCubeFull is UIIT_STT_MAGIC_CUBE_INVENTORY_FULL (01:8A):
+	// deposit into a full Magic Cube (v1.696 client notice table at
+	// client 0xbf42c0 index 123; issue #3906).
+	ErrCodeMagicCubeFull uint8 = 0x8A
+	// ErrCodeMagicCubeStoreSell is UIIT_STT_MAGIC_CUBE_STORE_SELL_ERROR
+	// (01:8E): selling a non-empty Magic Cube to a merchant (v1.696
+	// client notice table index 127; issue #3906).
+	ErrCodeMagicCubeStoreSell uint8 = 0x8E
 	// ErrCodeLockedByOther is UIIT_MSG_STRGERR_LOCKED_BY_OTHER_ONE
 	// (01:12, banner + guide type 5): the drop is inside its ownership
 	// window and this character is neither its owner nor entitled by the

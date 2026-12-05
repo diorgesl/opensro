@@ -94,6 +94,25 @@ func QinShiTombChainOwned(region uint16, codename string) bool {
 
 /*
 ================
+QinShiTombCodenames
+
+Every monster codename the embedded tomb character table holds (the MOB_TQ_
+family and its quest copies). Exported for the quest tests, which check each
+authored quest actor against the primary media and the embedded tomb table.
+================
+*/
+func QinShiTombCodenames() []string {
+	var names []string
+	for _, row := range SplitTabbedText(qinshiTombCharacterDataTSV) {
+		if len(row) > 2 && row[0] == "1" {
+			names = append(names, strings.TrimSpace(row[2]))
+		}
+	}
+	return names
+}
+
+/*
+================
 QinShiTombFromEnv
 
 Reports whether SRO_QINSHI_TOMB enables the Qin-Shi Emperor Tomb Floor 1-4
@@ -153,7 +172,7 @@ func (t Template) WithQinShiArenaRefs(textdataDir string) (Template, error) {
 	if err != nil {
 		return Template{}, err
 	}
-	out := TemplateFromParts(withTomb.Refs, t.Nests)
+	out := TemplateFromParts(withTomb.Refs, t.Nests).withTempleEntry(t)
 	out.SummonRefs = slices.Clone(t.SummonRefs)
 	out.EvidenceMatches = t.EvidenceMatches
 	return out, nil
@@ -274,7 +293,7 @@ func (t Template) WithQinShiTomb(textdataDir string) (Template, error) {
 		evidenceMatches++
 	}
 
-	out := TemplateFromParts(refs, nests)
+	out := TemplateFromParts(refs, nests).withTempleEntry(t)
 	out.SummonRefs = slices.Clone(t.SummonRefs)
 	out.EvidenceMatches = evidenceMatches
 	return out, nil

@@ -40,11 +40,15 @@ export const OFF = Object.freeze( {
 	ambientOcclusion: false,
 	// Off by default: sky detail is a port-only deviation.
 	skyDetail: false,
+	// Off by default: hiding the weather is a port-only deviation.
+	hideWeather: false,
 	// On by default (owner 2026-10-25): a press walks at once and stops
 	// where the server casts.
 	predictedRunUp: true,
 	// On by default (owner 2026-10-15): the camera eases its height and release.
 	smoothCamera: true,
+	// Off by default: zooming out past the rail is a port-only deviation.
+	unlimitedZoom: false,
 	// On by default (owner 2026-10-17): +8 and higher weapons and shields wear enchant sparks.
 	enchantSparks: true,
 	// On by default (owner 2026-10-14); it changes only devices without BC.
@@ -52,12 +56,14 @@ export const OFF = Object.freeze( {
 	// Off by default (owner 2026-11-07, #2061): off fetches none of the
 	// HD set, not even its index.
 	hdTextures: false,
-	// On by default (owner 2026-10-14): near effects outrank far characters.
-	sharedActorRoom: true,
-	// On by default (owner 2026-10-25): the own walk is stepped on the main thread.
-	mainThreadOwnWalk: true,
-	// On by default (owner 2026-10-15): a disabled tab is dimmed.
-	greyDisabledTabs: true,
+	// Off by default (#3926): off, the background install stops after the
+	// essentials; on, it downloads the whole game.
+	wholeGameInstall: false,
+	// Off by default (#2060): the BC7 set is served only on request.
+	bc7Textures: false,
+	// The native step (#3921): every player's effects draw unless a
+	// crowd step was explicitly saved.
+	otherPlayerEffects: "all",
 	// On by default (owner 2026-10-15): the shard's job-kill notices show.
 	jobKillNotices: true,
 	// On by default (owner 2026-10-15): the shard's drop and plus notices show.
@@ -68,14 +74,16 @@ export const OFF = Object.freeze( {
 	highlightEventNotices: true,
 	// Off by default: each player opts in to the unique damage ranking.
 	uniqueDamageRank: false,
+	// Off by default: each player opts in to the Unique Status window (#3531).
+	uniqueStatus: false,
+	// Off by default: each player opts in to the Unique History window (#4961).
+	uniqueHistory: false,
+	// Off by default: each player opts in to the Dynamic Ranking window (#4960).
+	dynamicRanking: false,
+	// Off by default: each player opts in to the market's menu entry (#3529).
+	consignmentMarket: false,
 	// Off by default: V hides only monsters and players, as the original does.
 	vHidesCompanions: false,
-	// On by default (port-only, not native): hides characters in dungeon blocks the active block does not draw.
-	dungeonCharacterPvs: true,
-	// On by default (owner 2026-10-15): labels and lists stay inside their window.
-	fitWindowLabels: true,
-	// On by default (owner 2026-10-15): a drop on a bag tab moves the item there.
-	dropOnBagTab: true,
 	// On by default (owner 2026-10-24): click shortcuts stage into an exchange.
 	exchangeClickShortcuts: true,
 	// On by default (owner 2026-10-15): a notice's player and item are links.
@@ -85,19 +93,21 @@ export const OFF = Object.freeze( {
 	// On by default (owner 2026-10-15): the notice banner shows for 5 s.
 	shortNotices: true,
 	autoSelect: false,
-	// On by default (owner 2026-10-15): Withdraw asks before a guild ban.
-	confirmGuildBan: true,
 	// Off by default: straight projectiles keep their launch-captured endpoint (8D8580).
 	homingProjectiles: false,
+	// Off by default (#4527): the quiver reloads from the native lowest
+	// bag slot; on, the server takes the smallest matching stack.
+	smallestAmmoStack: false,
+	predictedQueuedCast: false,
 	// On by default (owner 2026-11-07, #2741): companion and vigor auto-potions;
 	// off, the automatic potion watches only the player (70C550).
 	transportAutoPotion: true,
 	// On by default (owner 2026-10-18, BUG-086): clicking CIFPetMiniInfo opens CIFCos;
 	// off restores the native no-op click (6B3760).
 	petClickOpensWindow: true,
-	// On by default (owner 2026-10-20): keep bit 0x80 enabled on 0xB4/0xB5 so the
-	// pet keeps picking up gold when full; off restores the native 0x0077DD61 disable.
-	smartPetPickup: true,
+	// Off by default (#3924): the player action menu opens on a click only
+	// while the row is on; off, a click only selects, as native.
+	playerMenuOnClick: false,
 	// Off by default (#841): the pickup pet proposes the native categories
 	// until the item filter is turned on.
 	petPickupFilter: false,
@@ -116,6 +126,9 @@ export const OFF = Object.freeze( {
 	// Off by default: the M window shows only the five native towns and 28 x 8 overview.
 	// Off by default (#840): the maps mark the tracked quest's targets only.
 	questTrackerMarkers: false,
+	// Off by default (#3394): the guide shows its ground on the M map only,
+	// as the later client does (sub_e75d50).
+	guideWaypoint: false,
 	// On by default (owner 2026-11-07): the world map's unique nest signs.
 	uniqueSpawnPoints: true,
 	// Off by default (#1640): only the native plate and no ground ring.
@@ -123,12 +136,11 @@ export const OFF = Object.freeze( {
 	// Off by default: port-only portal-out cue on arrival; the native
 	// gate has no traced caller, so silence is the native default.
 	warpArrivalSound: false,
-	// On by default (owner 2026-11-15, #3547): a wing dress flies without
-	// the Default run's fallback footsteps.
-	silentWingFlight: true,
 	// On by default (owner 2026-11-15): port-only carols during the
 	// Christmas event's snowfalls; no v1.150 code sets the native carol mode.
 	christmasCarols: true,
+	// On by default (owner 2026-11-28): staff name boards wear the animated layers.
+	staffNameplateFx: true,
 	// Off by default (#2496): the seal line under the item name instead of
 	// after the requirement rows (558FF0 at 56B099).
 	sealUnderHeading: false,
@@ -139,5 +151,26 @@ export const OFF = Object.freeze( {
 	silkHistory: false,
 	// Off by default (#3257): the later mall's categories, HOT shop and
 	// item search; the native mall stands.
-	mallCategories: false
+	mallCategories: false,
+	// On by default (owner 2026-11-21, #3907): the v1.696 SRO Macro
+	// windows are port-only and ship on in the next release.
+	sroMacro: true,
+	// Off by default (#3532): the Event Calendar is port-only; off, the
+	// System menu has no calendar entry.
+	eventCalendar: false,
+	// Off by default (#4962): the Main Menu entries are port-only; off,
+	// the menu offers none of them.
+	mainMenu: false,
+	jobHonor: false,
+	// Off by default (#3255): the Attendance Calendar is port-only; off,
+	// the System menu has no attendance entry.
+	attendanceCalendar: false,
+	// Off by default (#3925): the login maintenance notice is port-only;
+	// off, the title never reads the schedule feed.
+	maintenanceNotice: false,
+	// Off by default (#5118): the v1.696 interface is port-only; off, every window is v1.150's.
+	v1696Interface: false,
+	// Off by default (#3917): the guild manager's GP history row is port-only; off,
+	// the manager's menu is the native list.
+	guildGpHistory: false
 } );

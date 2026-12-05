@@ -11,14 +11,12 @@ skinned JMXVBMS 0110.
 ===========================================================================
 */
 import { pickAttachedMotionClips } from "./attachedMotionClips.mjs";
+import { groundClipFeet, groundedBanBasename } from "./clipGrounding.mjs";
 
-import fs from "node:fs";
-import { fileURLToPath } from "node:url";
 import { defaultMotionClipPaths, findDefaultAnimationSet, pickAnimationSetStateClip } from "./animationUtils.mjs";
-import { parseBan, parseBsk, parseCharacterBsr, parseSkinnedBms } from "./formats.mjs";
+import { findBone, parseBan, parseBsk, parseCharacterBsr, parseSkinnedBms } from "./formats.mjs";
 import { parseJmxResourceBsr } from "../world/objects/formats.mjs";
 import { loadDataAsset, loadMaterialTextures } from "../shared/jmxAssetIO.mjs";
-import { isMainScript } from "../shared/fsUtils.mjs";
 import { quatRotateComponents } from "../shared/math3d.mjs";
 import { materialBsrModifiers } from "../shared/bsrModifiers.mjs";
 
@@ -39,6 +37,11 @@ export const NATIVE_CREATE_PREVIEW_ANIMATION_SET_NAMES = [
 	"twohand_staff"
 ];
 
+/*
+================
+previewAnimationRoleForSetName
+================
+*/
 export function previewAnimationRoleForSetName( setName ) {
 	return `preview-state0-${setName.toLowerCase().replace( /[^a-z0-9]+/g, "-" ).replace( /^-|-$/g, "" )}`;
 }
@@ -98,6 +101,11 @@ export const NATIVE_EMOTE_STATE_CLIPS = Array.from(
 	( _, action ) => ({ stateId: 50 + action, role: `emote${action}` })
 );
 
+/*
+================
+characterSelectAnimationRoleForStateId
+================
+*/
 export function characterSelectAnimationRoleForStateId( stateId ) {
 	return `charselect-state${stateId}`;
 }
@@ -108,6 +116,11 @@ const PREVIEW_WEAPON_SET_RULES = NATIVE_CREATE_PREVIEW_ANIMATION_SET_NAMES.map( 
 	stateId: 0
 }) );
 
+/*
+================
+pickPreviewWeaponClips
+================
+*/
 export function pickPreviewWeaponClips( bsr ) {
 	const clips = [];
 	const usedRoles = new Set();
@@ -122,6 +135,11 @@ export function pickPreviewWeaponClips( bsr ) {
 	return clips;
 }
 
+/*
+================
+pickCharacterSelectStateClips
+================
+*/
 export function pickCharacterSelectStateClips( bsr ) {
 	const clips = [];
 	const defaultSet = findDefaultAnimationSet( bsr );
@@ -137,6 +155,11 @@ export function pickCharacterSelectStateClips( bsr ) {
 	return clips;
 }
 
+/*
+================
+pickDeathStateClips
+================
+*/
 export function pickDeathStateClips( bsr ) {
 	const clips = [];
 	const defaultSet = findDefaultAnimationSet( bsr );
@@ -149,14 +172,29 @@ export function pickDeathStateClips( bsr ) {
 	return clips;
 }
 
+/*
+================
+pickReactionStateClips
+================
+*/
 export function pickReactionStateClips( bsr ) {
 	return pickStateClips( bsr, NATIVE_REACTION_STATE_CLIPS );
 }
 
+/*
+================
+pickIdleStateClips
+================
+*/
 export function pickIdleStateClips( bsr ) {
 	return pickStateClips( bsr, NATIVE_IDLE_STATE_CLIPS );
 }
 
+/*
+================
+pickStateClips
+================
+*/
 function pickStateClips( bsr, rules ) {
 	const clips = [];
 	const defaultSet = findDefaultAnimationSet( bsr );
@@ -169,6 +207,11 @@ function pickStateClips( bsr, rules ) {
 	return clips;
 }
 
+/*
+================
+pickWeaponAttackStateClips
+================
+*/
 export function pickWeaponAttackStateClips( bsr ) {
 	const clips = [];
 	for ( const setName of NATIVE_CREATE_PREVIEW_ANIMATION_SET_NAMES ) {
@@ -187,6 +230,11 @@ export function pickWeaponAttackStateClips( bsr ) {
 	return clips;
 }
 
+/*
+================
+pickAttackStateClips
+================
+*/
 export function pickAttackStateClips( bsr ) {
 	const clips = [];
 	const defaultSet = findDefaultAnimationSet( bsr );
@@ -305,7 +353,7 @@ export async function assembleAvatar( bsrAssetPath, options = {} ) {
 		let resolvedBoneCount = 0;
 		const bakeByLocal = new Map(); // local bone index -> {q,t} vertex pre-transform
 		const localToGlobal = mesh.boneNames.map( ( bn, localIndex ) => {
-			const gi = skeleton.byName.get( bn );
+			const gi = findBone( skeleton, bn );
 			// A direct name match can still be a COLLISION (item-private "Bone01" vs an
 			// unrelated donor "Bone01"): natively item hierarchies resolve inside the item's
 			// own CRTBranch, never against the wearer. Let the caller veto via bind compare.
@@ -473,6 +521,19 @@ export async function assembleAvatar( bsrAssetPath, options = {} ) {
 		}
 	}
 
+	// Retail BANs registered in clipGrounding.mjs author their feet
+	// through the ground plane; with no native ground snap to hide it,
+	// the import lifts the root track onto the plane (#4416).
+	for ( const entry of clips ) {
+		if ( !groundedBanBasename( entry.path ) ) continue;
+		const lifts = groundClipFeet( skeleton, parts, entry.clip );
+		if ( lifts ) {
+			console.warn(
+				`[avatar] ${entry.path}: feet grounded at import (#4416), max lift ${Math.max( ...lifts ).toFixed( 2 )}`
+			);
+		}
+	}
+
 	// Materials come from the BSR header — same rule as static world objects.
 	const materialSetPaths = options.materialSetPaths ?? bsrResource.materialPaths;
 	const materials = await loadMaterialTextures( materialSetPaths, {
@@ -502,65 +563,4 @@ export async function assembleAvatar( bsrAssetPath, options = {} ) {
 		// Native dress part-link tail ({coverKey -> prim index}; null for mounts/props).
 		partLink: bsr.partLink
 	};
-}
-
-function bbox( avatar ) {
-	const min = [ Infinity, Infinity, Infinity ];
-	const max = [ -Infinity, -Infinity, -Infinity ];
-	let verts = 0, tris = 0;
-	for ( const { mesh } of avatar.parts ) {
-		verts += mesh.vertexCount;
-		tris += mesh.triangleCount;
-		for ( let i = 0; i < mesh.vertexCount; i += 1 ) {
-			for ( let a = 0; a < 3; a += 1 ) {
-				const v = mesh.positions[i * 3 + a];
-				if ( v < min[a] ) min[a] = v;
-				if ( v > max[a] ) max[a] = v;
-			}
-		}
-	}
-	return { min, max, verts, tris };
-}
-
-// ---- CLI sanity dump
-if ( isMainScript( import.meta.url ) ) {
-	const target = process.argv[2] ?? "res/char/europe/europeman_adventurer.bsr";
-	const avatar = await assembleAvatar( target );
-	const bb = bbox( avatar );
-	console.log( `avatar "${avatar.name}"  (${avatar.bsrAssetPath})` );
-	console.log( `  skeleton: ${avatar.skeleton.boneCount} bones; root="${avatar.skeleton.bones[0].name}"` );
-	console.log( `  parts: ${avatar.parts.length}` );
-	for ( const p of avatar.parts ) {
-		console.log(
-			`    - ${p.mesh.meshName} v=${p.mesh.vertexCount} t=${p.mesh.triangleCount} mat="${p.mesh.materialName}" bones=[${p.mesh.boneNames.length}] -> global[${
-				p.localToGlobal.join( "," )
-			}]`
-		);
-	}
-	console.log( `  geometry: ${bb.verts} verts, ${bb.tris} tris` );
-	console.log(
-		`  bbox min=[${bb.min.map( ( v ) => v.toFixed( 2 ) )}] max=[${bb.max.map( ( v ) => v.toFixed( 2 ) )}]  height=${
-			(bb.max[1] - bb.min[1]).toFixed( 2 )
-		}`
-	);
-	const walkClip = avatar.clips.find( ( entry ) => entry.role === "walk" )?.clip;
-	if ( walkClip ) {
-		const c = walkClip;
-		console.log( `  walk clip: "${c.name}" (${avatar.walkPath})` );
-		console.log( `    durationMs=${c.durationMs} frames=${c.frameCount} animBones=${c.animBoneCount}` );
-		const allInSkel = c.bones.every( ( b ) => avatar.skeleton.byName.has( b.name ) );
-		console.log( `    all anim bones present in skeleton: ${allInSkel}` );
-	} else {
-		console.log( "  walk clip: NONE FOUND" );
-	}
-	console.log( `  run clip: ${avatar.runPath ?? "NONE FOUND"}` );
-	// weight sanity
-	let bad = 0;
-	for ( const { mesh } of avatar.parts ) {
-		for ( let i = 0; i < mesh.vertexCount; i += 1 ) {
-			const s = mesh.boneWeights[i * 2] + mesh.boneWeights[i * 2 + 1];
-			if ( Math.abs( s - 1 ) > 1e-3 ) bad += 1;
-		}
-	}
-	console.log( `  vertices with non-normalized weights: ${bad}` );
 }

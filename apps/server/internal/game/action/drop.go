@@ -93,13 +93,15 @@ func PlanItemDrop(dropped inventory.Item, dropCount uint16, at simulation.Spawn,
 		Durability:   dropped.Durability,
 		MagicOptions: append([]uint64(nil), dropped.MagicOptions...),
 		Data:         dropped.Data, Summon: domain.CloneCOS(dropped.Summon),
-		ForgeBound: dropped.ForgeBound,
-		StackCount: dropCount,
-		Position:   point,
-		Y:          y,
-		Heading:    heading,
-		DroppedBy:  droppedBy,
-		DroppedAt:  now,
+		LinkedStorage: domain.CloneCOSContainer(dropped.LinkedStorage),
+		ForgeBound:    dropped.ForgeBound,
+		EarnedBought:  dropped.EarnedBought,
+		StackCount:    dropCount,
+		Position:      point,
+		Y:             y,
+		Heading:       heading,
+		DroppedBy:     droppedBy,
+		DroppedAt:     now,
 	}
 }
 
@@ -176,6 +178,19 @@ func (rt *Runtime) scatterMonsterDrop(item grounditem.Item, at simulation.Spawn,
 	case 5:
 		minRadius, maxRadius = 20, 100
 	}
+	return rt.scatterWithin(item, at, minRadius, maxRadius)
+}
+
+/*
+================
+scatterWithin
+
+scatterMonsterDrop's draws on a ring of minRadius..maxRadius around at:
+the native scatter itself, which a port-only drop (the Job War caravan's
+wider ring) reuses with its own radii.
+================
+*/
+func (rt *Runtime) scatterWithin(item grounditem.Item, at simulation.Spawn, minRadius, maxRadius float32) grounditem.Item {
 	draw := func() (float32, bool) {
 		if rt.DropRoll == nil {
 			return 0, false

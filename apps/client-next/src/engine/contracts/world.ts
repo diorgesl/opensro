@@ -84,6 +84,7 @@ export interface EntityState {
 		readonly kind: 1 | 2;
 	};
 	readonly petCounterPulse?: { readonly revision: number; readonly atMs: number; };
+	readonly huntShield?: EntityState["shield"];
 	readonly shield?: {
 		readonly amount: number;
 		readonly maxHp: number;
@@ -95,6 +96,9 @@ export interface EntityState {
 	readonly gid: number;
 	readonly refObjId: number;
 	readonly kind: string;
+	// The catalogue row's codename (a later-client talk row or a port rule
+	// may decide by it; absent when the bootstrap never named the ref).
+	readonly codename?: string;
 	readonly regionId: number;
 	// Port-only, not native: the dungeon room the navmesh puts this entity in (navigation.block),
 	// read by the Experimental dungeon room culling. Absent outdoors or before ownership resolves.
@@ -111,6 +115,9 @@ export interface EntityState {
 	readonly skillObject?: { readonly skillId: number; readonly appear?: number; };
 	readonly spawnAppearance?: number;
 	readonly teleport?: { readonly radius: number; readonly height: number; readonly fortressId?: number; };
+	// An NPC's bound fortress (its reference's column 55 codename, record
+	// +0x118 in the client): its select grant ends with that tax ratio.
+	readonly fortressId?: number;
 	readonly nameColor?: number;
 	readonly holdType?: number;
 	readonly merchantBranches?: readonly MerchantBranch[];
@@ -128,9 +135,19 @@ export interface EntityState {
 	readonly structureHp?: number;
 	readonly eventStructId?: number;
 	readonly structureState?: number;
+	// 0x351E kind 0x10: a Forgotten World gate zone's enabled flag. True is
+	// open; a gate the client was told to open is hidden, as the native
+	// zone object's enabled model is.
+	readonly zoneEnabled?: boolean;
 	readonly spawnSkills?: readonly SpawnSkill[];
 	readonly titleText?: string;
 	readonly titleId?: number;
+	// The worn character title (later-native #3502, the peer title frame
+	// 0x3FC3): its RefTitle id and the name-line format the server
+	// resolved for it ("<Big Spender> %s"); the name board prints the
+	// name through the format. Absent is no title.
+	readonly characterTitleId?: number;
+	readonly characterTitleFormat?: string;
 	readonly transformSkin?: TransformSkin;
 	readonly cosAppearanceRefObjId?: number;
 	readonly spawnDestination?: Pose;
@@ -158,6 +175,9 @@ export interface EntityState {
 	// by the worker: HOVER_ATTACK_PLAIN without Alt, HOVER_ATTACK_ALT with it
 	// (foundation/gameplay/player-attack.ts).
 	readonly hoverAttack?: number;
+	// The despawn removes the body at once instead of fading it over 1.5 s:
+	// a MOB_AUTOMOB (CIGIDObject_Despawn 0x852848, foundation/gameplay/automob.ts).
+	readonly vanishes?: boolean;
 	readonly appearanceState?: readonly number[];
 	readonly groundItem?: {
 		readonly typeFlags: number;

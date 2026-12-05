@@ -23,6 +23,7 @@ import { socialGuildUnionPacket } from "./social-guild-union";
 import { viewOf } from "@/engine/foundation/binary/byte-view";
 export type { SocialState, PartyMember, GuildMember, GuildVote, Guild, GuildWar } from "./social-roster";
 import { readPartyMember, unknownPartyMember } from "./party-member";
+import { RECALL_PROMPT_MS } from "./party-recall";
 // The 0x3393 type a resurrection skill proposes to a dead player.
 export const RESURRECTION_PROPOSAL = 4;
 // The 0x3393 type a revival with an rmut skill proposes (7644E0 case 7).
@@ -79,6 +80,38 @@ export function withoutInstance( state: SocialState ): SocialState {
 
 /*
 ================
+withoutSummonPrompt
+
+The state with the party summon invitation closed; the slot is dropped
+rather than nulled, as withoutInstance.
+================
+*/
+export function withoutSummonPrompt( state: SocialState ): SocialState {
+	if ( !state.summonPrompt ) {
+		return state;
+	}
+	const { summonPrompt: _closed, ...rest } = state;
+	return rest;
+}
+
+/*
+================
+withoutPartyRecallPrompt
+
+The state with the Forgotten World recall prompt closed; the slot is
+dropped rather than nulled, as withoutSummonPrompt.
+================
+*/
+export function withoutPartyRecallPrompt( state: SocialState ): SocialState {
+	if ( !state.partyRecallPrompt ) {
+		return state;
+	}
+	const { partyRecallPrompt: _closed, ...rest } = state;
+	return rest;
+}
+
+/*
+================
 socialPacket
 
 Decode a complete frame before publishing any state. Only evidenced
@@ -110,6 +143,11 @@ export function socialPacket(
 			0xb56e,
 			0xb66e,
 			0xb77a,
+			// The About text and GP history lane (#3917), decoded in
+			// the guild lane (social-guild-union).
+			0x3fd8,
+			0x3fd9,
+			0xb501,
 			0xb40f,
 			0xb2bc,
 			0xb65f,
@@ -120,6 +158,16 @@ export function socialPacket(
 			0xb795,
 			0xb680,
 			0xb44e,
+			// The Forgotten World attendants' recall family
+			// (temple_attendant.go): the roster, the pick answer, the
+			// member's answer and the instance exit. 0x751A is the
+			// member's prompt, a server push on an opcode the v1.150
+			// client sends its party invite on.
+			0x751a,
+			0xb519,
+			0xb51b,
+			0xb51c,
+			0xb51d,
 			0x341e,
 			0x32bb,
 			0x34f3,
@@ -133,7 +181,10 @@ export function socialPacket(
 			0xb330,
 			0xb332,
 			0xb515,
-			0x3a6c
+			0x3a6c,
+			// The party summon answers (party_summon.go): roster,
+			// refusal, invitation prompt and leader-side notice.
+			0xb4c6
 		].includes( op )
 	) {
 		return null;
@@ -399,6 +450,117 @@ export function socialPacket(
 			}
 		} else {
 			throw Error( "Unsupported party update" );
+		}
+	} else if ( op === 0xb4c6 ) {
+		// The party summon answers (party_summon.go). Kind 0 is the
+		// native-shaped refusal {0, u16 code} through the item-use error
+		// router; kind 1 the roster (the native row shape under a port
+		// header); kinds 2 and 3 are the port's completion: the
+		// invitation prompt and a leader-side UIIT key.
+		const kind = u8();
+		if ( kind === 0 ) {
+			next = { ...next, summonNotice: { code: u16() } };
+		} else if ( kind === 1 ) {
+			const allowed = u16(),
+				summoned = u8(),
+				limitSeconds = u32(),
+				count = u8();
+			if ( count > 8 ) {
+				throw Error( "Party summon roster budget" );
+			}
+			const rows = Array.from( { length: count }, () => {
+				const gid = u32(),
+					eligibility = u8(),
+					entered = u8(),
+					remaining = u16();
+				if ( eligibility !== 2 && eligibility !== 3 ) {
+					throw Error( "Invalid party summon eligibility" );
+				}
+				return { gid, eligibility, entered: entered !== 0, remaining };
+			} );
+			next = { ...next, summon: { allowed, summoned, limitSeconds, rows } };
+		} else if ( kind === 2 ) {
+			const gid = u32();
+			if ( !gid ) {
+				throw Error( "Invalid party summon prompt" );
+			}
+			next = { ...next, summonPrompt: { gid, name: str() } };
+		} else if ( kind === 3 ) {
+			next = { ...next, summonNotice: { key: str() } };
+		} else {
+			throw Error( "Invalid party summon answer" );
+		}
+	} else if ( op === 0x751a ) {
+		// The member's recall prompt (temple_attendant.go): the native
+		// shape {u32 serial, u32 leaderGid, u32 5, string leaderName}.
+		// The serial is echoed in 0x751C; the native client stores the
+		// leader id and never reads it, and drops the constant. The box
+		// lives 20 s; the worker drops it at the deadline without sending.
+		const serial = u32();
+		u32();
+		u32();
+		const name = str();
+		if ( !serial ) {
+			throw Error( "Invalid party recall prompt" );
+		}
+		next = {
+			...next,
+			partyRecallPrompt: { serial, name, expiresAt: (noticeContext.now ?? 0) + RECALL_PROMPT_MS }
+		};
+	} else if ( op === 0xb519 ) {
+		// The leader's recall roster: {u8 1, u8 n, n x {u32 gid,
+		// u8 status, u8 level, u16 cooldownMinutes}}, or {u8 2, u16}.
+		const result = u8();
+		if ( result === 2 ) {
+			next = { ...next, partyRecallNotice: { code: u16() } };
+			const { partyRecall: _closed, ...rest } = next;
+			next = rest;
+		} else if ( result === 1 ) {
+			const count = u8();
+			if ( count > 8 ) {
+				throw Error( "Party recall roster budget" );
+			}
+			const rows = Array.from( { length: count }, () => {
+				const gid = u32(), status = u8(), level = u8(), cooldownMinutes = u16();
+				if ( status < 1 || status > 3 ) {
+					throw Error( "Invalid party recall status" );
+				}
+				return { gid, status, level, cooldownMinutes };
+			} );
+			next = { ...next, partyRecall: { rows } };
+		} else {
+			throw Error( "Invalid party recall roster result" );
+		}
+	} else if ( op === 0xb51b || op === 0xb51c || op === 0xb51d ) {
+		// The pick answer, the member's answer and the instance exit:
+		// {u8 1} does nothing, {u8 2, u16 code} prints through the GOD
+		// router. The member's box closes on its own answer either way.
+		const result = u8();
+		if ( result === 2 ) {
+			next = { ...next, partyRecallNotice: { code: u16() } };
+		} else if ( result !== 1 ) {
+			throw Error( "Invalid attendant result" );
+		}
+		if ( op === 0xb51c ) {
+			const { partyRecallPrompt: _closed, ...rest } = next;
+			next = rest;
+		}
+	}
+	// The roster belongs to the party leader: a disband, a leave or a
+	// delegation drops it, so a stale window cannot outlive the party.
+	if ( next.partyRecall && (!next.leader || next.self !== next.leader) ) {
+		const { partyRecall: _stale, ...rest } = next;
+		next = rest;
+	}
+	// A member who leaves while the leader keeps the window open must not
+	// stay clickable: a row whose gid the roster no longer holds is dropped.
+	if ( next.partyRecall ) {
+		const rows = next.partyRecall.rows.filter( row => next.members.some( m => m.id === row.gid ) );
+		if ( rows.length === 0 ) {
+			const { partyRecall: _stale, ...rest } = next;
+			next = rest;
+		} else if ( rows.length !== next.partyRecall.rows.length ) {
+			next = { ...next, partyRecall: { rows } };
 		}
 	}
 	if ( o !== p.length ) {

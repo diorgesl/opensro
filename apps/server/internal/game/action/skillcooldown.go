@@ -35,7 +35,7 @@ func (rt *Runtime) playerSkillCooldown(division string, character *enterworld.Ch
 		return skill.CoolTimeMs
 	}
 	percent, _ := stats.Param(actionSpeedParameter)
-	return skill.CooldownDurationMs(percent)
+	return skill.CooldownDurationMs(rt.playerSkillActionPercent(division, character, skill, percent))
 }
 
 /*
@@ -56,7 +56,7 @@ func (rt *Runtime) registerPlayerSkillCooldown(division string, character *enter
 		stats, _, err := rt.playerCombatStats(division, character)
 		if err == nil {
 			percent, _ := stats.Param(actionSpeedParameter)
-			character.SkillActionRecoveryUntilMs = now + int64(skill.ActionRecoveryDurationMs(percent))
+			character.SkillActionRecoveryUntilMs = now + int64(skill.ActionRecoveryDurationMs(rt.playerSkillActionPercent(division, character, skill, percent)))
 		}
 	}
 	skill.CoolTimeMs = rt.playerSkillCooldown(division, character, skill)
@@ -86,9 +86,10 @@ parameters and are filtered out of the one parameter this read
 serves. The cast copy keeps all of that: every non-inventory child,
 the equipment and avatar rows and every companion-carrying bag row.
 TestEntryActionSpeedCastCopyMatchesFullCopy pins this root against
-the full copy. The copy is kept across ticks while the record's write
-epoch holds (keptCastCopy, #3427): prepareTick reads this for every
-session before any tick bracket opens.
+the full copy. The copy is kept across ticks while every input above
+stands on the record (keptCastCopy, #3427; the input key, #4587):
+prepareTick reads this for every session before any tick bracket
+opens.
 ================
 */
 func (rt *Runtime) EntryActionSpeed(division, name string) float32 {
@@ -107,4 +108,20 @@ func (rt *Runtime) EntryActionSpeed(division, name string) float32 {
 		return 100
 	}
 	return percent
+}
+
+/*
+================
+playerSkillActionPercent
+
+The keeper carries Howl's basic attack factor. Use its smaller cast
+factor for skills while preserving other action-speed modifiers.
+================
+*/
+func (rt *Runtime) playerSkillActionPercent(division string, c *enterworld.Character, skill enterworld.SkillRow, percent float32) float32 {
+	if isPinnedBaseAttack(c, skill.Codename) {
+		return percent
+	}
+	howl := rt.wolfHowlFor(division, c)
+	return float32(float64(percent) * howl.attackRate() / howl.castRate())
 }

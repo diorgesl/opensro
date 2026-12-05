@@ -16,10 +16,13 @@ import (
 	"math"
 	"slices"
 
+	log "github.com/sirupsen/logrus"
+
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/abnormal"
 	"opensro.online/server/internal/game/combat"
 	"opensro.online/server/internal/game/enterworld"
+	"opensro.online/server/internal/game/item/commerce"
 	"opensro.online/server/internal/game/item/inventory"
 	"opensro.online/server/internal/game/item/recovery"
 	"opensro.online/server/internal/game/item/wire"
@@ -158,6 +161,44 @@ func (rt *Runtime) HandleItemUse(
 	character *enterworld.Character,
 	payload []byte,
 ) OpResult {
+	result := rt.handleItemUse(divisionID, character, payload)
+	// A refused use is otherwise silent on the server: name it, so an operator
+	// can tell a use that never arrived from one the rules turned away.
+	if character != nil && len(payload) >= 3 && (result.DiagnosticRefusal != "" || itemUseRefused(result)) {
+		log.WithFields(log.Fields{"character": character.Name, "slot": payload[0], "typeFlags": binary.LittleEndian.Uint16(payload[1:3]),
+			"code": itemUseFailureCode(result), "reason": result.DiagnosticRefusal}).Info("item-use: refused")
+	}
+	return result
+}
+
+/*
+================
+itemUseRefused
+
+Whether the result is the [2][code] refusal of an item use.
+================
+*/
+func itemUseRefused(result OpResult) bool {
+	for _, frame := range result.Frames {
+		if frame.Opcode == wire.OpItemUseResponse && len(frame.Payload) == 2 && frame.Payload[0] == wire.ResultError {
+			return true
+		}
+	}
+	return false
+}
+
+/*
+================
+handleItemUse
+
+The item use itself (HandleItemUse names a refusal in the log).
+================
+*/
+func (rt *Runtime) handleItemUse(
+	divisionID string,
+	character *enterworld.Character,
+	payload []byte,
+) OpResult {
 	request, tail, err := wire.ReadItemUseRequest(payload)
 	// Check the wire's maximum here; the authority door checks the current
 	// character capacity before a persisted row can authorize an effect.
@@ -194,14 +235,33 @@ func (rt *Runtime) HandleItemUse(
 	// A crest delete the closure admitted: the crest clears after this
 	// door closes, then the item is spent (crestdelete.go).
 	var crestDelete string
+	// A warehouse addition the closure admitted: the room grows after
+	// this door closes, then the item is spent (expansion.go).
+	var warehouseUse *pendingWarehouseUse
 	// A guild recall the closure admitted: the gates judge, the scroll
 	// is spent and the guild is asked after this door closes
 	// (guildrecall.go).
 	var recallUse *guildRecallUse
+	// A reverse party move the closure admitted: the member's standing
+	// point is judged and the cast started after this door closes
+	// (reverseuser.go).
+	var reverseParty *reversePartyMove
+	// A siege manual the closure admitted: judged, spent and raised
+	// after this door closes (siege_manual.go).
+	var siegeManual *siegeManualUse
+	// A fortress tablet the closure admitted: judged, spent and its
+	// monster raised after this door closes (siege_tablet.go).
+	var siegeTablet *siegeTabletUse
+	// A shock bomb the closure admitted: judged, cast and spent after
+	// this door closes (shock_bomb.go).
+	var shockBomb *shockBombUse
 	// The object the 0x3449 sparkle plays on: the user, unless the item
 	// names a pet (petItemVisualTarget).
 	var visualGID uint32
 	var mercenaryContext domain.MercenaryContext
+	// Read before the door: the guild read inside it would deadlock
+	// (admitContext.FortressRole).
+	fortressRole := rt.guildFortressRole(divisionID, character)
 	update := func() bool {
 		if character.DeletePending || rt.deps.ItemReferences() == nil ||
 			!inventory.IsBagSlot(request.Slot, inventory.BagEnd(character)) {
@@ -250,6 +310,20 @@ func (rt *Runtime) HandleItemUse(
 			result.DiagnosticRefusal = "item-use: name change scroll is off (" + EnvNameChangeScroll + ")"
 			return false
 		}
+		// Port-only: a reset scroll with its own switch off is the native
+		// game, its item sold nowhere (commerce/resetscrolls.go).
+		if scroll, isReset := commerce.ResetScrollByCodename(ref.Codename); isReset && !rt.ResetScrolls[scroll.Kind] {
+			result.DiagnosticRefusal = "item-use: reset scroll is off (" + scroll.Env + ")"
+			return false
+		}
+		if family == itemUseEquipSwitch {
+			// Port-only: with its own flag off a switch scroll is the
+			// native game (commerce/equipswitch.go).
+			if scroll, _ := commerce.EquipSwitchScrollByCodename(ref.Codename); !rt.EquipSwitch[scroll.Kind] {
+				result.DiagnosticRefusal = "item-use: equipment switch scroll is off (" + scroll.Env + ")"
+				return false
+			}
+		}
 		if code := itemUseRequirements(character, ref); code != 0 {
 			result = itemUseFailure(code)
 			return false
@@ -259,6 +333,10 @@ func (rt *Runtime) HandleItemUse(
 				return false
 			}
 			return rt.wakeSpirit(character, ref, rowIndex, request, &result)
+		}
+		if code := rt.hwanItemRequirement(character, ref); code != 0 {
+			result = itemUseFailure(code)
+			return false
 		}
 		nowMs := rt.Now().UnixMilli()
 		if family == itemUseMercenary {
@@ -279,6 +357,15 @@ func (rt *Runtime) HandleItemUse(
 			}
 			return rt.usePartySummonScroll(persistentSummonUse{division: divisionID, character: character, ref: ref, row: rowIndex, request: request, nowMs: nowMs}, &result)
 		}
+		if family == itemUseSummonFlower {
+			return rt.useSummonFlower(persistentSummonUse{division: divisionID, character: character, ref: ref, row: rowIndex, request: request, nowMs: nowMs}, tail, &result)
+		}
+		if family == itemUseMonsterSummonScroll {
+			if len(tail) != 0 {
+				return false
+			}
+			return rt.useMonsterSummonScroll(persistentSummonUse{division: divisionID, character: character, ref: ref, row: rowIndex, request: request, nowMs: nowMs}, &result)
+		}
 		if family == itemUsePandoraBox {
 			if len(tail) != 0 {
 				return false
@@ -286,7 +373,7 @@ func (rt *Runtime) HandleItemUse(
 			return rt.usePandoraBox(persistentSummonUse{division: divisionID, character: character, ref: ref, row: rowIndex, request: request, nowMs: nowMs}, &result)
 		}
 		if family == itemUseStructureRepair {
-			return rt.useStructureRepair(character, skillItemUse{division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs}, tail, &result)
+			return rt.useStructureRepair(character, skillItemUse{division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs, fortressRole: fortressRole}, tail, &result)
 		}
 		if family == itemUseQuestTool {
 			if len(tail) != 0 || rt.UseQuestItem == nil || character.NativeTeleportMode != 0 {
@@ -328,6 +415,18 @@ func (rt *Runtime) HandleItemUse(
 			result.Frames = append(result.Frames, rt.updateQuestInventory(character)...)
 			return true
 		}
+		if family == itemUseTempleHole {
+			if len(tail) != 0 {
+				return false
+			}
+			return rt.useTempleHole(divisionID, character, ref, rowIndex, request, nowMs, &result)
+		}
+		if family == itemUseCollectionBook {
+			if len(tail) != 0 {
+				return false
+			}
+			return rt.useCollectionBook(character, ref, rowIndex, request, &result)
+		}
 		if family == itemUseComposite {
 			if len(tail) != 0 {
 				return false
@@ -339,14 +438,28 @@ func (rt *Runtime) HandleItemUse(
 		}
 		if family == itemUseReverseReturn {
 			// The tail is the u8 point the client's choice box picked (6971B0),
-			// or the port-only map choice 7 with its u32 point id (reversemap.go).
+			// or the port-only map choice 7 with its u32 point id (reversemap.go),
+			// or one of the two later destinations (reverseuser.go): the party
+			// choice 4 with its u32 member gid, the user choice 5 and the
+			// enroll choice 6 with no tail behind the byte.
 			target := reverseReturnTarget{}
 			switch {
 			case len(tail) == 1:
 				target.choice = tail[0]
 			case len(tail) == reverseMapTailBytes && tail[0] == reverseReturnMapChoice:
 				target.choice, target.point = tail[0], binary.LittleEndian.Uint32(tail[1:])
+			case len(tail) == reverseMapTailBytes && tail[0] == reverseReturnPartyChoice:
+				target.choice, target.member = tail[0], binary.LittleEndian.Uint32(tail[1:])
 			default:
+				return false
+			}
+			if target.choice == reverseReturnEnrollChoice {
+				return rt.enrollReverseUserPoint(divisionID, character, request, uint16(row.StackCount), nowMs, &result)
+			}
+			if target.choice == reverseReturnPartyChoice {
+				// The member's standing point is read after this door
+				// closes (finishReversePartyMove): admit the shape here.
+				reverseParty = &reversePartyMove{member: target.member, nowMs: nowMs}
 				return false
 			}
 			return rt.beginReverseReturnScroll(divisionID, character, ref, rowIndex, target, nowMs, &result)
@@ -396,6 +509,16 @@ func (rt *Runtime) HandleItemUse(
 				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
 			}, character, tail, family == itemUseSkillTimeTicket, &result)
 		}
+		if family == itemUseExpScroll {
+			return rt.useExpScroll(skillItemUse{
+				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
+			}, character, tail, &result)
+		}
+		if family == itemUseExpansion {
+			return rt.useExpansion(skillItemUse{
+				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
+			}, character, tail, &result, &warehouseUse)
+		}
 		if family == itemUseNameChange {
 			// The queue door takes the store's own lock, so it cannot
 			// run inside this character door: admit here, queue and
@@ -409,6 +532,36 @@ func (rt *Runtime) HandleItemUse(
 			// cannot run inside this character door: admit here, clear
 			// and spend after the door closes (finishCrestDeleteUse).
 			crestDelete = rt.admitCrestDeleteUse(character, ref, tail, &result)
+			return false
+		}
+		if family == itemUseSiegeManual {
+			// The fortress authority and the guild store take their own
+			// locks: admit here, judge and raise after the door closes.
+			// A use without the client's {fortress, zone} tail is refused
+			// here, like the other queued admissions refuse a bad tail:
+			// an unanswered use would leave the client waiting on 0xB5BD.
+			siegeManual = admitSiegeManualUse(tail, nowMs)
+			if siegeManual == nil {
+				result = itemUseFailure(wire.ErrCodeInvalidRequest)
+			}
+			return false
+		}
+		if family == itemUseSiegeTablet {
+			// The same queued admission as a manual, with the client's
+			// {fortress, region, x, y, z} tail.
+			siegeTablet = admitSiegeTabletUse(tail, nowMs)
+			if siegeTablet == nil {
+				result = itemUseFailure(wire.ErrCodeInvalidRequest)
+			}
+			return false
+		}
+		if family == itemUseShockBomb {
+			// The bomb's side test reads other characters and the
+			// unions: admit here, judge, cast and spend after the door.
+			shockBomb = admitShockBombUse(tail, nowMs)
+			if shockBomb == nil {
+				result = itemUseFailure(wire.ErrCodeInvalidRequest)
+			}
 			return false
 		}
 		if family == itemUseGuildRecall {
@@ -431,6 +584,11 @@ func (rt *Runtime) HandleItemUse(
 		}
 		if family == itemUseModelSwitcher {
 			return rt.useModelSwitcher(skillItemUse{
+				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
+			}, character, tail, &result)
+		}
+		if family == itemUseEquipSwitch {
+			return rt.useEquipSwitchScroll(skillItemUse{
 				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
 			}, character, tail, &result)
 		}
@@ -474,6 +632,11 @@ func (rt *Runtime) HandleItemUse(
 			result.Frames = append(result.Frames, rt.updateQuestInventory(character)...)
 			return true
 		}
+		if family == itemUseSkillRecall {
+			return rt.useSkillRecall(skillItemUse{
+				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
+			}, character, tail, &result)
+		}
 		if family == itemUseResurrection {
 			return rt.useResurrectionScroll(character, skillItemUse{
 				division: divisionID, ref: ref, row: rowIndex, request: request, nowMs: nowMs,
@@ -493,7 +656,7 @@ func (rt *Runtime) HandleItemUse(
 			if len(tail) != 0 {
 				return false
 			}
-			return rt.useMonsterCapsule(divisionID, character, ref, rowIndex, request, nowMs, &result)
+			return rt.useMonsterCapsule(divisionID, character, ref, rowIndex, request, nowMs, fortressRole, &result)
 		}
 
 		if family == itemUsePetSkill {
@@ -535,77 +698,18 @@ func (rt *Runtime) HandleItemUse(
 			if len(tail) != 0 {
 				return false
 			}
-			if character.NativeBodyStatus == 6 || character.NativeBodyStatus == 7 {
-				result = itemUseFailure(cosSummonPosture) // posture admission precedes actor creation.
-				return false
-			}
-			// The refusal sequence mirrors the persistent lane's native
-			// order: posture, teleport, the seated motion busy, battle,
-			// then the casting and motion-change locks.
-			if teleportBlocks(character.NativeTeleportMode) {
-				result = itemUseFailure(0x69) // v1.150 consumes this byte silently.
-				return false
-			}
-			if rt.playerMotionState(divisionID, character, nowMs) == simulation.MotionSitting {
-				result = itemUseFailure(cosSummonBusy)
-				return false
-			}
-			if inBattleState(character, nowMs) {
-				result = itemUseFailure(cosSummonInBattle) // riding and transport summons refuse battle.
-				return false
-			}
-			if rt.PlayerAttackLocked(divisionID, character.Name) || rt.objectActionCommitted(divisionID, character.Name) {
-				result = itemUseFailure(cosSummonBusy) // shared motion-change lock.
-				return false
-			}
-			characters, ok := rt.deps.ItemReferences().(enterworld.CharacterRefSource)
-			if !ok || ref.AssociatedCharacterCodename == "" {
-				return false
-			}
-			if character.ActiveCOS != nil && character.ActiveCOS.Summoned {
-				result = itemUseFailure(wire.ErrCodeMultipleCOS)
-				return false
-			}
-			cosRef, found := enterworld.SummonCharacterReference(characters, ref, (&characterEquipRequirements{character: character}).characterLevel())
-			if !found ||
-				(cosRef.TidWord>>11 != 1 && cosRef.TidWord>>11 != 2) || !cosRef.CanRide || cosRef.MaxHP == 0 {
-				return false
-			}
-			// A murderer may not summon a riding horse, 0x1876; the
-			// transport summon skips the check.
-			if cosRef.TidWord>>11 == cosBandRiding && murderer(character) {
-				result = itemUseFailure(errCodeMurdererTransport)
-				return false
-			}
-			if cosRef.TidWord>>11 == cosBandTransport && !transportJob(character) {
-				result = itemUseFailure(errCodeCantActivateCart)
-				return false
-			}
-			// Port-only, not native (denreturn.go): no transport during the
-			// Bandit Den countdown; the same 0x69 as the native mode-1 refusal.
-			if rt.denTransportRefused(divisionID, character, cosRef.TidWord>>11 == cosBandTransport) {
-				result = itemUseFailure(0x69)
-				return false
-			}
-			// #721, the summon side of the stolen-goods rule: a thief (job
-			// state 2) cannot summon a transport (TID 1/2/3/2) in a protected
-			// region (IsBattleField clear), the Thieves' Den included: v1.188
-			// item use answers 0x1895, the
-			// client's error 149, whose English text names the Thieves' Den.
-			if cosRef.TidWord>>11 == cosBandTransport && enterworld.DressedJob(character) == domain.JobThief &&
-				townRegion(rt.liveSpawn(simulation.WorldKey(divisionID, character.Name), character, rt.Now().UnixMilli()).RegionID) {
-				result = itemUseFailure(errCodeThiefCartInTown)
+			live := rt.liveSpawn(simulation.WorldKey(divisionID, character.Name), character, rt.Now().UnixMilli())
+			cosRef, refusal, admitted := rt.vehicleSummonAdmission(divisionID, character, ref, live, nowMs)
+			if !admitted {
+				if refusal != 0 {
+					result = itemUseFailure(refusal)
+				}
 				return false
 			}
 			gid, gidOK := enterworld.CosObjectIDForCharacter(character)
 			if !gidOK {
 				return false
 			}
-			live := rt.liveSpawn(
-				simulation.WorldKey(divisionID, character.Name),
-				character,
-				rt.Now().UnixMilli(),
-			)
 			name := cosRef.Name
 			if name == "" {
 				name = cosRef.Codename
@@ -624,11 +728,12 @@ func (rt *Runtime) HandleItemUse(
 			// Natively the summoned vehicle is bound ridden; the ride owner
 			// sets it (cosmount.go).
 			rideNewVehicle(pet)
-			// The creation arm keeps the reference capacity
-			// (+0x224) for everything but pets, so a transport carries a
-			// cargo bag of its authored size; a riding horse authors none.
+			// The creation arm keeps a bag for everything but pets, sized
+			// by the owner's level (#4490 U11-01), not the row's authored
+			// size; a riding horse authors none. The pages deviation
+			// raises the native size as before.
 			if cosRef.InventoryCapacity > 0 {
-				pet.Container = &domain.COSContainer{Capacity: rt.PetInventoryPages.TransportCapacity(cosRef.InventoryCapacity)}
+				pet.Container = &domain.COSContainer{Capacity: rt.PetInventoryPages.TransportCapacity(rt.transportBagCapacity(character, cosRef))}
 			}
 			// Validate the complete private record before inventory debit. Native
 			// summoning automatically binds both riding and transport vehicles.
@@ -832,58 +937,20 @@ func (rt *Runtime) HandleItemUse(
 	} else {
 		committed = rt.deps.Update(character, "item-use", update)
 	}
-	if committed && after != nil {
-		after()
-	}
-	if committed && used != nil {
-		rt.publishItemUseVisual(character, used, visualGID, &result)
-	}
-	if queuedName != "" {
-		rt.finishNameChangeUse(divisionID, character, request, used, queuedName, queuedNowMs, &result)
-	}
-	if crestDelete != "" {
-		rt.finishCrestDeleteUse(divisionID, character, request, used, crestDelete, &result)
-	}
-	if recallUse != nil {
-		rt.finishGuildRecallUse(divisionID, character, request, used, recallUse, &result)
-	}
+	rt.settleItemUseFinishes(divisionID, character, request, itemUseFinishes{
+		committed:    committed,
+		after:        after,
+		used:         used,
+		visualGID:    visualGID,
+		queuedName:   queuedName,
+		queuedNowMs:  queuedNowMs,
+		crestDelete:  crestDelete,
+		warehouseUse: warehouseUse,
+		recallUse:    recallUse,
+		reverseParty: reverseParty,
+		siegeManual:  siegeManual,
+		siegeTablet:  siegeTablet,
+		shockBomb:    shockBomb,
+	}, &result)
 	return result
-}
-
-/*
-================
-publishItemUseVisual
-
-The native item use (v1.188) ends every successful use the same
-way: the 0xB04C success, then 0x305C {gid, item reference} to the nearby
-sessions, v1.150's 0x3449 (the client's external item effect, 74F540).
-The gid is the user's, unless the item's handler named another object
-(petItemVisualTarget); target 0 is the user:
-the potion sparkle, the scroll glow, the firework. The native client holds
-every item record; the browser holds only the references it was sent, so
-both audiences, the user and the observers, get the item's reference right
-before the visual names it (peer_references.go). The user's copy matters
-when the used row was the last of its kind the browser knew of: a repeat
-of a known reference is harmless.
-================
-*/
-func (rt *Runtime) publishItemUseVisual(character *enterworld.Character, ref *enterworld.ItemRef, target uint32, result *OpResult) {
-	at := -1
-	for index, frame := range result.Frames {
-		if frame.Opcode == wire.OpItemUseResponse && len(frame.Payload) > 0 && frame.Payload[0] == wire.ResultSuccess {
-			at = index
-			break
-		}
-	}
-	if at < 0 {
-		return
-	}
-	reference := rt.commerceReferences([]inventory.Item{{RefObjID: ref.RefObjID, Codename: ref.Codename, TypeFlags: ref.TypeFlags()}}, nil)
-	if target == 0 {
-		target = enterworld.ObjectIDForCharacter(character)
-	}
-	visual := wire.Frame{Opcode: wire.OpItemUseVisual,
-		Payload: wire.NewWriter(8).U32(target).U32(ref.RefObjID).Payload()}
-	result.Frames = append(result.Frames[:at+1], append([]wire.Frame{reference, visual}, result.Frames[at+1:]...)...)
-	result.Broadcast = append(result.Broadcast, reference, visual)
 }

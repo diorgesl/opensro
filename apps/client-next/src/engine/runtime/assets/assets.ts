@@ -4,7 +4,9 @@
 assets.ts - the main-thread owner of the asset worker
 
 Every asset request crosses to the asset worker through this owner, which
-holds at most four request slots shared by all runtime owners, enforces
+holds the request slots every runtime owner shares (five: four for the
+streams and one the interface lane always has, foundation/assets/
+asset-slots.ts), enforces
 per-request deadlines and byte budgets, and fails every handle when the
 worker dies. install() starts the worker's background install without
 using a slot.
@@ -13,19 +15,29 @@ A cancelled request keeps its slot until the worker acknowledges it, and the
 release can lag when the worker is inside a native decode that AbortSignal
 cannot interrupt (loader.ts createImageBitmap / DecompressionStream). A slow
 release is abandoned, not fatal: its slot stays reserved and the fault is
-reported as a degraded incident. Only a worker holding every slot in
-unacknowledged cancellations is treated as dead.
+reported as a degraded incident. Only a worker holding every stream slot in
+unacknowledged cancellations is treated as dead: the world could never load
+again.
 
 ===========================================================================
 */
 
 import { assetRequestBudget } from "@/engine/foundation/assets/asset-budget";
+import { ASSET_STREAM_SLOTS, assetSlotsFree } from "@/engine/foundation/assets/asset-slots";
 import { createWorldLease } from "./world-lease";
-import type { AssetOwner, AssetRequest, AssetResult, AssetWorkerMessage } from "@/engine/contracts/assets";
+import type {
+	AssetLane,
+	AssetOwner,
+	AssetRequest,
+	AssetRequestTiming,
+	AssetResult,
+	AssetWorkerMessage,
+	BackgroundInstallStatus
+} from "@/engine/contracts/assets";
 import type { Degradation } from "@/engine/contracts/network";
 import { storedExperimentalOptions } from "@/engine/foundation/ui/experimental-options";
 import { chooseHdTextureVariant, chooseTextureVariant } from "@/engine/foundation/assets/texture-variants";
-const REQUEST_CAPACITY = 4;
+import { packMirrorOrigin } from "@/engine/foundation/assets/pack-mirror";
 // A load's watchdog is a stall window, not a total budget: the worker notes
 // the bytes it reads per job (job-progress), and a job that keeps moving
 // bytes may run past any fixed total on a slow link (a trickling route to
@@ -45,6 +57,9 @@ const REQUEST_ABSOLUTE_MS = 600000;
 // REQUEST_DECODE_STALL_MS of silence. A shorter window reports that
 // healthy worker as unanswering (#2871), so the two windows are one.
 const CANCEL_ACK_MS = REQUEST_DECODE_STALL_MS;
+// Recent finished download attempts kept for the bug report (#4580): at a
+// report's scale a few minutes of requests, never a session's whole history.
+const REQUEST_TIMINGS_MAX = 128;
 // The degraded code an unacknowledged cancellation reports (client AGENTS.md).
 const CANCEL_UNACKNOWLEDGED = "asset-cancel-unacknowledged";
 const PACKS_CHECK_FAILED = "asset-packs-check-failed";
@@ -66,6 +81,7 @@ export function createAssets(): AssetOwner {
 		url: string;
 		limit: number;
 		decode?: Extract<AssetRequest, { kind: "load"; }>["decode"];
+		lane?: AssetLane;
 		result: AssetResult | null;
 		// Cumulative worker bytes noted for this job, and whether the worker
 		// marked its primary bytes in (the decode stall window then applies).
@@ -92,9 +108,24 @@ export function createAssets(): AssetOwner {
 		abandoned?: boolean;
 	}>();
 	const degradations: Degradation[] = [];
+	// The report's recent download attempts (#4580), oldest first; the
+	// worker measures them, this ring only keeps the tail.
+	const requestTimings: AssetRequestTiming[] = [];
 	let progress: import("@/engine/contracts/assets").AssetProgress | null = null;
 	let releaseStale = false;
 	let nextId = 0, disposed = false, failure: string | null = null;
+
+	/*
+	================
+	free
+
+	Slots a load of this lane may take. A job holds its slot until it is
+	taken, released or abandoned, exactly as the worker counts it.
+	================
+	*/
+	function free( lane?: AssetLane ) {
+		return disposed || failure ? 0 : assetSlotsFree( lane, jobs.values() );
+	}
 
 	/*
 	================
@@ -151,10 +182,10 @@ export function createAssets(): AssetOwner {
 	checkDeadline
 
 	Enforce the stall windows of active loads and of cancellation
-	acknowledgements. A load dies only of silence (no worker bytes inside its
-	window, the shorter one once decoding) or of the absolute ceiling; byte
-	progress slides the window (noteJobProgress), so a slow link is slow,
-	never fatal. Expiry is per job: the job takes the same transient error
+	acknowledgements. A load dies only of worker silence (no job's bytes
+	or decoder work inside its window, the shorter one once decoding) or
+	of the absolute ceiling; worker activity slides the windows
+	(noteWorkerActivity), so a slow link is slow, never fatal. Expiry is per job: the job takes the same transient error
 	the old whole-runtime failure carried, the worker is asked to cancel it,
 	and every other job continues. The expired job keeps its slot until the
 	worker acknowledges (its late result or release), like a cancellation:
@@ -197,7 +228,7 @@ export function createAssets(): AssetOwner {
 			send( { kind: "cancel", id } );
 		}
 		const abandoned = [ ...jobs.values() ].filter( job => job.abandoned );
-		if ( abandoned.length >= REQUEST_CAPACITY ) {
+		if ( abandoned.length >= ASSET_STREAM_SLOTS ) {
 			fail(
 				"Asset worker stopped acknowledging cancellations: " +
 					abandoned.map( job => new URL( job.url ).pathname ).join( ", " )
@@ -207,19 +238,43 @@ export function createAssets(): AssetOwner {
 
 	/*
 	================
+	noteWorkerActivity
+
+	The worker reported work: bytes read for one job, or one decoder's
+	work units. The worker is one thread behind one pipe, so work on any
+	job is the only liveness every job has - the loader already credits
+	one download's bytes to every waiting load for the same reason
+	(#4508). Each live job's stall window therefore slides, in the phase
+	that job is in; the absolute ceiling in checkDeadline never slides,
+	and a job the busy worker never reaches dies of it. A worker serving
+	nothing reports nothing, and total silence still expires each job
+	inside its own window.
+	================
+	*/
+	function noteWorkerActivity() {
+		const now = performance.now();
+		for ( const job of jobs.values() ) {
+			if ( job.result || job.cancelled ) continue;
+			job.deadline = now + (job.decoding ? REQUEST_DECODE_STALL_MS : REQUEST_STALL_MS);
+		}
+	}
+
+	/*
+	================
 	noteJobProgress
 
-	The worker read more of a job's stream: slide its stall window. The
-	window that slides is the phase the job is in; the absolute ceiling in
-	checkDeadline never slides. Notes for finished, cancelled or unknown
-	jobs are inert (a load's last bytes can race its own completion).
+	The worker read more of a job's stream: its byte count grows, and the
+	read is worker activity (noteWorkerActivity), so every live job's
+	window slides, each in its own phase. Notes for finished, cancelled
+	or unknown jobs are inert (a load's last bytes can race its own
+	completion).
 	================
 	*/
 	function noteJobProgress( id: number, bytes: number ) {
 		const job = jobs.get( id );
 		if ( !job || job.result || job.cancelled || bytes <= job.bytes ) return;
 		job.bytes = bytes;
-		job.deadline = performance.now() + (job.decoding ? REQUEST_DECODE_STALL_MS : REQUEST_STALL_MS);
+		noteWorkerActivity();
 	}
 
 	/*
@@ -246,17 +301,20 @@ export function createAssets(): AssetOwner {
 	The decoder reported more of its own work: slide the decode window.
 	Pure CPU work moves no bytes, so without these notes a city decode
 	that outlasts the decode window reads as a hung worker and dies
-	mid-decode (#2862). Only an increase inside the decoding phase
-	counts; the worker counts one job's decode calls into one monotonic
-	total, so a note at or under the high-water mark is a stale echo.
-	The absolute ceiling in checkDeadline never slides.
+	mid-decode (#2862). The work is also worker activity
+	(noteWorkerActivity): while the one thread decodes, every other
+	job's turn waits behind it, so their windows slide too. Only an
+	increase inside the decoding phase counts; the worker counts one
+	job's decode calls into one monotonic total, so a note at or under
+	the high-water mark is a stale echo. The absolute ceiling in
+	checkDeadline never slides.
 	================
 	*/
 	function noteJobDecodingProgress( id: number, units: number ) {
 		const job = jobs.get( id );
 		if ( !job || job.result || job.cancelled || !job.decoding || units <= job.decodeUnits ) return;
 		job.decodeUnits = units;
-		job.deadline = performance.now() + REQUEST_DECODE_STALL_MS;
+		noteWorkerActivity();
 	}
 
 	/*
@@ -283,6 +341,17 @@ export function createAssets(): AssetOwner {
 			if ( !disposed && !failure ) noteJobProgress( event.data.id, event.data.bytes );
 			return;
 		}
+		if ( event.data.kind === "request-timings" ) {
+			// Diagnostics only (#4580): kept for the report's snapshot,
+			// never acted on.
+			if ( !disposed && !failure ) {
+				requestTimings.push( ...event.data.records );
+				if ( requestTimings.length > REQUEST_TIMINGS_MAX ) {
+					requestTimings.splice( 0, requestTimings.length - REQUEST_TIMINGS_MAX );
+				}
+			}
+			return;
+		}
 		if ( event.data.kind === "job-decoding" ) {
 			if ( !disposed && !failure ) noteJobDecoding( event.data.id );
 			return;
@@ -293,6 +362,12 @@ export function createAssets(): AssetOwner {
 		}
 		if ( event.data.kind === "job-fetching" ) {
 			if ( !disposed && !failure ) noteJobFetching( event.data.id );
+			return;
+		}
+		if ( event.data.kind === "install-status" ) {
+			// Port-only (#3926): the Experimental row polls this; nothing
+			// here acts on it.
+			if ( !disposed && !failure ) latestInstallStatus = event.data.status;
 			return;
 		}
 		if ( event.data.kind === "hd-availability" ) {
@@ -380,12 +455,16 @@ export function createAssets(): AssetOwner {
 	};
 	worker.onerror = () => fail( "Asset worker failed" );
 	worker.onmessageerror = () => fail( "Asset worker message could not be decoded" );
+	// The desktop launcher's pack copy, if this page runs inside it. Sent
+	// first, so the worker knows it before the first pack read.
+	send( { kind: "pack-mirror", origin: packMirrorOrigin() } );
 	// Port-only: whether a device without BC is served re-encoded textures
 	// (texture-variants.ts). The switch is read here because the worker
 	// starts before the platform; native texture reads wait for the answer,
 	// so with the switch off it is given at once, else when the device knows
-	// its features (textureFeatures).
-	let compressedTextures = false, variantSent = false;
+	// its features (textureFeatures). The BC7 row (#2060) is read with it:
+	// with both switches off the answer is likewise given at once.
+	let compressedTextures = false, bc7Textures = false, variantSent = false;
 	// Port-only (#2061): the HD set's row, read from the same stored
 	// record. Nothing is sent while it is off, so the worker fetches
 	// none of the set; when it is on, the format follows the device's
@@ -394,12 +473,19 @@ export function createAssets(): AssetOwner {
 	// all, told by the worker with the main pack index. Until it does,
 	// the saved row is inert: no format is ever sent.
 	let hdTexturesEnabled = false, hdSetAvailable = false, lastFeatures: readonly string[] | null = null;
+	// Port-only (#3926): the "Download the whole game" row, read from the
+	// same stored record; it rides the install message when the install
+	// starts, and a live toggle re-sends it. The installer's published
+	// state is kept here for the Experimental row to poll.
+	let wholeGameInstallEnabled = false, latestInstallStatus: BackgroundInstallStatus | null = null;
 	try {
 		const options = storedExperimentalOptions( globalThis.localStorage ).options;
 		compressedTextures = options.compressedTextures;
+		bc7Textures = options.bc7Textures;
 		hdTexturesEnabled = options.hdTextures;
+		wholeGameInstallEnabled = options.wholeGameInstall;
 	} catch {}
-	if ( !compressedTextures ) {
+	if ( !compressedTextures && !bc7Textures ) {
 		send( { kind: "texture-variant", variant: null } );
 		variantSent = true;
 	}
@@ -431,7 +517,10 @@ export function createAssets(): AssetOwner {
 			if ( disposed || variantSent ) return;
 			variantSent = true;
 			lastFeatures = features;
-			send( { kind: "texture-variant", variant: chooseTextureVariant( new Set( features ), true ) } );
+			send( {
+				kind: "texture-variant",
+				variant: chooseTextureVariant( new Set( features ), compressedTextures, bc7Textures )
+			} );
 			sendHdTextures( features );
 		},
 		/*
@@ -473,7 +562,7 @@ export function createAssets(): AssetOwner {
 			return {
 				phase: disposed ? "disposed" : failure ? "failed" : "running",
 				error: failure,
-				available: disposed || failure ? 0 : REQUEST_CAPACITY - jobs.size,
+				available: free(),
 				jobs: [ ...jobs ].map( ( [id, job] ) => ({
 					id,
 					path: new URL( job.url ).pathname,
@@ -486,7 +575,8 @@ export function createAssets(): AssetOwner {
 						"loading" as const,
 					result: job.result?.kind ?? null
 				}) ),
-				store: progress?.store ?? null
+				store: progress?.store ?? null,
+				requests: requestTimings.slice()
 			};
 		},
 		progress: () => progress,
@@ -498,7 +588,7 @@ export function createAssets(): AssetOwner {
 				{ phase: "failed", error: failure } :
 				{ phase: "running" };
 		},
-		available: () => disposed || failure ? 0 : REQUEST_CAPACITY - jobs.size,
+		available: ( lane?: AssetLane ) => free( lane ),
 		takeReleaseStale: () => {
 			const stale = releaseStale;
 			releaseStale = false;
@@ -519,7 +609,7 @@ export function createAssets(): AssetOwner {
 			}
 			const url = new URL( value ).href;
 			if (
-				jobs.size >= REQUEST_CAPACITY || !Number.isSafeInteger( limit ) || limit < 1 ||
+				free( options?.lane ) === 0 || !Number.isSafeInteger( limit ) || limit < 1 ||
 				limit > assetRequestBudget( decode )
 			) {
 				throw new Error( "Asset request exceeds budget" );
@@ -532,6 +622,7 @@ export function createAssets(): AssetOwner {
 				url,
 				limit,
 				decode,
+				lane: options?.lane,
 				result: null,
 				bytes: 0,
 				decoding: false,
@@ -545,7 +636,8 @@ export function createAssets(): AssetOwner {
 					url,
 					limit,
 					decode,
-					...(options?.pickAlpha ? { pickAlpha: true } : {})
+					...(options?.pickAlpha ? { pickAlpha: true } : {}),
+					...(options?.lane ? { lane: options.lane } : {})
 				} );
 			} catch ( error ) {
 				jobs.delete( id );
@@ -615,7 +707,33 @@ export function createAssets(): AssetOwner {
 		*/
 		install( listUrl ) {
 			if ( disposed || failure ) return;
-			send( { kind: "install", url: new URL( listUrl ).href } );
+			send( { kind: "install", url: new URL( listUrl ).href, wholeGame: wholeGameInstallEnabled } );
+		},
+
+		/*
+		================
+		wholeGameInstall
+
+		The whole-game row's live state (#3926): sent on to the worker,
+		whose installer starts or stops the list's rest tier.
+		================
+		*/
+		wholeGameInstall( enabled: boolean ) {
+			if ( disposed ) return;
+			wholeGameInstallEnabled = enabled;
+			send( { kind: "whole-game-install", enabled } );
+		},
+
+		/*
+		================
+		installStatus
+
+		The installer's latest published state (#3926), or null before
+		the worker first reports; the Experimental row renders it.
+		================
+		*/
+		installStatus() {
+			return latestInstallStatus;
 		},
 
 		/*

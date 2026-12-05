@@ -21,6 +21,12 @@ import (
 	"opensro.online/server/internal/game/world/simulation"
 )
 
+// flagActionBusyActionError is the busy refusal's error, v1.188's 0x4004
+// as the mounted refusal sends it (mountedCommandError): v1.150 reads
+// its low byte under notice category 0x19, which shows no text. The
+// count is zero: the take's start emptied the command queue.
+const flagActionBusyActionError = mountedCommandError
+
 /*
 ==================
 HandleTargetInteract
@@ -37,14 +43,33 @@ func (rt *Runtime) HandleTargetInteract(
 ) OpResult {
 	unlock := rt.lockDivision(divisionID)
 	defer unlock()
+	// A Battle Arena fighter busy with a flag take or placement
+	// (battleArenaFlagBusy): the reference server's busy dispatcher
+	// answers every action command, a cancel included, with result 3
+	// and error 0x4004 before it reads the command.
+	if rt.battleArenaFlagBusy(divisionID, character) {
+		notice := wire.NoticeActionState(0, flagActionBusyActionError)
+		return OpResult{Frames: []wire.Frame{{Opcode: wire.OpActionState, Payload: notice.Encode()}}}
+	}
 	if queued, accepted := rt.queueObjectAction(divisionID, character, payload); accepted {
+		// A skill command the queue answered (queued or refused) was
+		// handled all the same: it gives up a pending suit change.
+		if wire.ClassifyTargetActionLane(payload) == wire.TargetActionSkill {
+			rt.cancelJobDress(divisionID, character)
+		}
 		return queued
 	}
 	previous := rt.captureActionSession(divisionID, character)
-	result := rt.handleTargetInteractLocked(divisionID, character, payload, rt.handlerDoors())
-	switch wire.ClassifyTargetActionLane(payload) {
+	lane := wire.ClassifyTargetActionLane(payload)
+	result := rt.handleTargetInteractLocked(divisionID, character, payload, rt.Now().UnixMilli(), rt.handlerDoors())
+	switch lane {
 	case wire.TargetActionBasicAttack, wire.TargetActionFollow, wire.TargetActionSkill:
-		return rt.publishActionSession(divisionID, character, result, previous)
+		result = rt.publishActionSession(divisionID, character, result, previous)
+	}
+	if lane == wire.TargetActionSkill {
+		// The native skill command clears a pending suit change once the
+		// command has been handled, refused or not.
+		rt.cancelJobDress(divisionID, character)
 	}
 	return result
 }
@@ -55,16 +80,24 @@ handleTargetInteractLocked
 
 Keep admission, continuation replacement and the private action-state reply
 inside the same division transaction.
+
+nowMs is the command's world instant. A press from the network takes the
+wall clock; a press the action queue replays at the close of the previous
+action takes that tick's time. The reference server times a command from
+the tick count it starts on (#4739). Starting the replayed press on the
+wall clock instead put its start some milliseconds past the tick, so its
+start + casting + duration close always fell just after a tick and every
+queued skill lasted one tick more (plus any tick lag, rounded up).
 ================
 */
-func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *enterworld.Character, payload []byte, doors characterDoors) OpResult {
+func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *enterworld.Character, payload []byte, nowMs int64, doors characterDoors) OpResult {
 	switch wire.ClassifyTargetActionLane(payload) {
 	case wire.TargetActionFollow:
 		request, err := wire.DecodeFollowTarget(payload)
 		if err != nil {
 			return OpResult{DiagnosticRefusal: "follow-malformed"}
 		}
-		return rt.beginFollow(divisionID, character, request, rt.Now().UnixMilli())
+		return rt.beginFollow(divisionID, character, request, nowMs)
 
 	case wire.TargetActionBasicAttack:
 		// Client 692CB0 emits family 1 for an attack; family 3 belongs to Trace.
@@ -81,7 +114,6 @@ func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *ente
 		if mountedOnCOS(snapshot) {
 			return mountedCommandRefusal()
 		}
-		nowMs := rt.Now().UnixMilli()
 		if stand, seated := rt.standForSeatedCommand(divisionID, character, nowMs); seated {
 			return stand
 		}
@@ -104,7 +136,7 @@ func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *ente
 		if mountedOnCOS(snapshot) {
 			return mountedCommandRefusal()
 		}
-		if stand, seated := rt.standForSeatedCommand(divisionID, character, rt.Now().UnixMilli()); seated {
+		if stand, seated := rt.standForSeatedCommand(divisionID, character, nowMs); seated {
 			return stand
 		}
 
@@ -142,7 +174,7 @@ func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *ente
 					divisionID,
 					snapshot,
 					skill,
-					rt.Now().UnixMilli(),
+					nowMs,
 					nil,
 					nil,
 					admitCommand,
@@ -152,7 +184,7 @@ func (rt *Runtime) handleTargetInteractLocked(divisionID string, character *ente
 			}
 		}
 
-		return rt.dispatchRetainingAttack(divisionID, character, snapshot, cast, doors)
+		return rt.dispatchRetainingAttack(divisionID, character, snapshot, cast, nowMs, doors)
 
 	case wire.TargetActionFortressStructure:
 		// 692CB0's CICATStruct [02][01][01][gid] form is retail-valid,
@@ -425,41 +457,40 @@ caster, posture, target): dispatchRetainingAttack restores the replaced
 attack when it does.
 ================
 */
-func (rt *Runtime) dispatchSkillCommand(divisionID string, character, snapshot *enterworld.Character, cast wire.SkillAction, doors characterDoors) OpResult {
+func (rt *Runtime) dispatchSkillCommand(divisionID string, character, snapshot *enterworld.Character, cast wire.SkillAction, now int64, doors characterDoors) OpResult {
 	source := rt.deps.SkillData()
 	if source == nil {
-		return rt.acceptSkillCast(divisionID, character, snapshot, cast)
+		return rt.acceptSkillCast(divisionID, character, snapshot, cast, now)
 	}
 	skill, ok := source.SkillByID(cast.ActionId)
 	if !ok || isPinnedBaseAttack(snapshot, skill.Codename) {
-		return rt.acceptSkillCast(divisionID, character, snapshot, cast)
+		return rt.acceptSkillCast(divisionID, character, snapshot, cast, now)
 	}
-	now := rt.Now().UnixMilli()
 	switch routeSkillCommand(skill) {
 	case skillRouteDuplicate:
 		return rt.acceptDuplicate(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteCapture:
-		return rt.acceptMonsterCapture(divisionID, character, snapshot, cast, skill)
+		return rt.acceptMonsterCapture(divisionID, character, snapshot, cast, skill, now)
 	case skillRoutePosition:
-		return rt.acceptPositionSkill(divisionID, character, snapshot, cast, skill)
+		return rt.acceptPositionSkill(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteMirage:
 		result, _ := rt.acceptMirage(divisionID, character, snapshot, cast, skill, now, nil, doors)
 		return result
 	case skillRouteDiscordWave:
 		return rt.acceptDiscordWave(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteTaunt:
-		return rt.acceptUntargetedTaunt(tauntCast{division: divisionID, character: character, snapshot: snapshot, skill: skill, doors: doors}, cast)
+		return rt.acceptUntargetedTaunt(tauntCast{division: divisionID, character: character, snapshot: snapshot, skill: skill, now: now, doors: doors}, cast)
 	case skillRouteSupport:
-		return rt.acceptSupportSkill(divisionID, character, snapshot, cast, skill)
+		return rt.acceptSupportSkill(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteTimedTarget:
 		return rt.acceptTimedTargetEffect(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteTimedSelf:
 		result, _ := rt.acceptTimedSelfEffect(divisionID, character, snapshot, cast, skill, now, nil, doors)
 		return result
 	case skillRoutePartyBuff:
-		return rt.acceptPartyBuff(divisionID, character, snapshot, cast, skill)
+		return rt.acceptPartyBuff(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteWall:
-		return rt.acceptWall(divisionID, character, snapshot, cast, skill)
+		return rt.acceptWall(divisionID, character, snapshot, cast, skill, now)
 	case skillRouteStatusCast:
 		result, _ := rt.acceptUntargetedStatusCast(divisionID, character, snapshot, cast, skill, now, nil, doors)
 		return result
@@ -469,7 +500,7 @@ func (rt *Runtime) dispatchSkillCommand(divisionID string, character, snapshot *
 		result, _ := rt.acceptCombatTrap(divisionID, character, snapshot, cast, skill, now, nil, doors)
 		return result
 	}
-	return rt.beginOffensiveSkill(divisionID, character, snapshot, cast, doors)
+	return rt.beginOffensiveSkill(divisionID, character, snapshot, cast, now, doors)
 }
 
 /*
@@ -484,12 +515,12 @@ command of its own puts the running attack and its queued continuation back.
 Only movement and an accepted command end auto-attack.
 ================
 */
-func (rt *Runtime) dispatchRetainingAttack(divisionID string, character, snapshot *enterworld.Character, cast wire.SkillAction, doors characterDoors) OpResult {
+func (rt *Runtime) dispatchRetainingAttack(divisionID string, character, snapshot *enterworld.Character, cast wire.SkillAction, nowMs int64, doors characterDoors) OpResult {
 	key := simulation.WorldKey(divisionID, snapshot.Name)
 	prior, attacking := rt.combatIntentFor(divisionID, snapshot.Name)
 	session, published := rt.actionSessions.Load(key)
 	rt.ClearCombatIntent(divisionID, snapshot.Name)
-	result := rt.dispatchSkillCommand(divisionID, character, snapshot, cast, doors)
+	result := rt.dispatchSkillCommand(divisionID, character, snapshot, cast, nowMs, doors)
 	if !attacking || !commandRefused(result) {
 		return result
 	}

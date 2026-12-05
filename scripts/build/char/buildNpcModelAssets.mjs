@@ -35,14 +35,15 @@ Output:
   .generated/client-public/assets/npc/manifest.json (codename -> glb + meta)
   .generated/client-public/assets/npc/animation-catalog.json (BSR-authored lab data)
 
-Textures: .ddj under prim/mtrl are converted by scripts/convert_images.py
-(same pass buildRoster runs); reuse --skip-textures when they're in.
+Textures: each .ddj under prim/mtrl is read from its archive as the GLB
+is written (shared/nativeCharacterTextures.mjs).
 
 ===========================================================================
 */
 
 import { publishCrowEgg } from "./crowEgg.mjs";
 import { loadBoothModelRoster } from "./boothModelRoster.mjs";
+import { loadFortressFlagRoster } from "./fortressFlagRoster.mjs";
 import { bakeNpcSecondaryResources } from "./npcSecondaryResources.mjs";
 import { preserveFreshNpcVatReferences } from "./buildNpcVatAssets.mjs";
 import fs from "node:fs";
@@ -56,19 +57,18 @@ import {
 	loadSpawnableNpcRoster
 } from "./npcModelRoster.mjs";
 import { parseStructureEffects } from "./structureEffects.mjs";
+import { loadTeleportModelRows } from "./teleportModelRoster.mjs";
 import { openStore } from "../graph/store.mjs";
-import { isMainScript } from "../shared/fsUtils.mjs";
-import { convertTextureTrees } from "../shared/convertImagesRunner.mjs";
 import { readJsonOrNullSync, writeJsonIfChangedSync } from "../shared/jsonOut.mjs";
 import { loadOptionalDataAsset } from "../shared/optionalDataAsset.mjs";
-import { refreshPrecompressedSidecars } from "../generatedManifestSidecars.mjs";
 import {
 	claimResourceOutput,
 	readPreviousResourceGlbPaths,
 	removeSupersededResourceOutputs,
 	resourceGlbOutput
 } from "./resourceGlbOutput.mjs";
-import { gameRoot, publicAssetsRoot, publicRoot, retailTextdataRoot } from "../world/paths.mjs";
+import { buildGameTree, TEXTDATA_FOLDER } from "../../lib/gameTree.mjs";
+import { gameRoot, publicAssetsRoot, publicRoot } from "../world/paths.mjs";
 import { NPC_MANIFEST_FORMAT, NPC_MANIFEST_VERSION, splitNpcManifestModels } from "../shared/npcManifest.mjs";
 import {
 	characterInfoResolver,
@@ -78,7 +78,9 @@ import {
 } from "../shared/characterInfo.mjs";
 import { BODY_REQUIRED_STATES, bakeTables, cachedBake, DEATH_REQUIRED_STATES } from "./npcResourceBake.mjs";
 
-const textdataDir = retailTextdataRoot;
+// Game paths of the native text sources, read in place (#5294).
+const SKILL_EFFECT_GAME_PATH = `${TEXTDATA_FOLDER}/skilleffect.txt`;
+const ATSTRUCT_EFFECT_GAME_PATH = `${TEXTDATA_FOLDER}/atstructeffect.txt`;
 const publicAssets = publicAssetsRoot;
 
 export { expandCharacterInfoCodenames };
@@ -197,15 +199,13 @@ async function publishNpcModels( options, store ) {
 	// the shared tree's manifest; the default is the published tree.
 	const publicAssets = options.publicAssetsRoot ?? publicAssetsRoot;
 	const stats = { stored: 0 };
-	const eventRain = parseWeatherEvents( fs.readFileSync( path.join( textdataDir, "skilleffect.txt" ), "utf16le" ) );
-	const skipTextures = options.skipTextures ?? false;
-	if ( !skipTextures ) await convertTextureTrees( "npc", [ "prim/mtrl" ] );
+	const eventRain = parseWeatherEvents( buildGameTree().read( SKILL_EFFECT_GAME_PATH ).toString( "utf16le" ) );
 
 	// Runtime rosters, not codename prefixes, decide what is built. Load the
 	// complete RefObjChar identity table so native NPC-band structure rows and
 	// clone base links remain resolvable without a second classifier.
-	const rows = loadCharacterDataRows( textdataDir, { codenamePattern: /./, qinshiTombOverlay: true } );
-	const characterInfo = loadCharacterInfo( textdataDir );
+	const rows = loadCharacterDataRows( TEXTDATA_FOLDER, { codenamePattern: /./, qinshiTombOverlay: true } );
+	const characterInfo = loadCharacterInfo();
 	const resolveCharacterInfo = characterInfoResolver( characterInfo, rows );
 	const npcRoster = loadSpawnableNpcRoster();
 	const mobRoster = loadModelledMobRoster();
@@ -222,10 +222,22 @@ async function publishNpcModels( options, store ) {
 	const structureRoster = loadFortressStructureRoster();
 	const structureNames = new Set( structureRoster.map( row => row.codename ) );
 	const structureEffects = parseStructureEffects(
-		fs.readFileSync( path.join( textdataDir, "atstructeffect.txt" ), "utf16le" ),
+		buildGameTree().read( ATSTRUCT_EFFECT_GAME_PATH ).toString( "utf16le" ),
 		codename => structureNames.has( codename )
 	);
-	const roster = [ ...npcRoster, ...mobRoster, ...cosRoster, ...structureRoster ];
+	// Teleport buildings that name their own model (8762E0): their rows
+	// resolve like characterdata's, from the same RefObjCommon columns.
+	const teleportRows = loadTeleportModelRows();
+	const modelRows = new Map( rows );
+	for ( const cols of teleportRows ) {
+		if ( modelRows.has( cols[2] ) ) {
+			throw new Error( `[npc] ${cols[2]}: a teleport building shares a characterdata codename` );
+		}
+		modelRows.set( cols[2], cols );
+	}
+	const teleportRoster = teleportRows.map( ( cols ) => ({ codename: cols[2], refObjId: Number( cols[1] ) }) );
+	const teleportNames = new Set( teleportRoster.map( row => row.codename ) );
+	const roster = [ ...npcRoster, ...mobRoster, ...cosRoster, ...structureRoster, ...teleportRoster ];
 	if ( new Set( roster.map( ( ref ) => ref.codename ) ).size !== roster.length ) {
 		throw new Error( "[npc] server NPC and monster rosters contain an overlapping codename" );
 	}
@@ -252,14 +264,14 @@ async function publishNpcModels( options, store ) {
 	const deathResources = new Map();
 	const bake = cachedBake( { store, publicAssetsRoot: publicAssets, tables: bakeTables(), stats } );
 	const monsterBsrs = monsterPolicyBsrs( roster, {
-		resolveModel: codename => resolveNpcModel( codename, rows ),
+		resolveModel: codename => resolveNpcModel( codename, modelRows ),
 		isMonster: codename => mobRosterByCodename.has( codename ) || cosNames.has( codename ),
 		// The media ride path; the loop below refuses one that drifts from the server's.
 		rideModelPath: codename => resolveCharacterInfo( codename )?.rideModelPath ?? null
 	} );
 	for ( const rosterRef of roster ) {
 		const { codename } = rosterRef;
-		const model = resolveNpcModel( codename, rows );
+		const model = resolveNpcModel( codename, modelRows );
 		if ( !model ) {
 			console.warn( `[npc] ${codename}: no characterdata row / bsr path` );
 			models.push( { codename, error: "unresolved" } );
@@ -267,8 +279,12 @@ async function publishNpcModels( options, store ) {
 		}
 		// characterdata enables the small guard towers (STRUCTURE_SMALL_*_TOWER),
 		// whose BSRs the v1.150 Data.pk2 does not hold: the client cannot draw
-		// them, so they are not part of this client's world.
-		if ( structureNames.has( codename ) && (await loadOptionalDataAsset( model.bsrPath )) === null ) {
+		// them, so they are not part of this client's world. A teleport
+		// building whose model the data lacks stays a pick box, as before.
+		if (
+			(structureNames.has( codename ) || teleportNames.has( codename )) &&
+			(await loadOptionalDataAsset( model.bsrPath )) === null
+		) {
 			console.log( `[npc] SKIP ${codename}: v1.150 data ships no ${model.bsrPath}` );
 			continue;
 		}
@@ -280,12 +296,15 @@ async function publishNpcModels( options, store ) {
 		} );
 		claimResourceOutput( outputOwners, model.bsrPath, output.publicPath );
 		const publicPath = output.publicPath;
-		const info = resolveCharacterInfo( codename );
+		// A gate's model is a CCObjAnimation (8762E0), not a CICharactor: it
+		// takes no characterInfo, not even the default record.
+		const isTeleport = teleportNames.has( codename );
+		const info = isTeleport ? undefined : resolveCharacterInfo( codename );
 		const soundProfileName = info?.soundProfileName;
 		if ( !soundProfileName && isMob ) {
 			throw new Error( `[npc] ${codename}: no skilleffect characterInfo ResourceTypeName` );
 		}
-		if ( !soundProfileName ) {
+		if ( !soundProfileName && !isTeleport ) {
 			console.warn(
 				`[npc] ${codename}: no skilleffect characterInfo row; ` +
 					"publishing the visual without an invented sound/action profile"
@@ -321,7 +340,15 @@ async function publishNpcModels( options, store ) {
 			priorDeath.requiredBy.push( codename );
 			deathResources.set( deathModelPath, priorDeath );
 		}
-		const kind = isCos ? "cos" : isMob ? "monster" : structureNames.has( codename ) ? "structure" : "npc";
+		const kind = isCos ?
+			"cos" :
+			isMob ?
+			"monster" :
+			structureNames.has( codename ) ?
+			"structure" :
+			isTeleport ?
+			"teleport" :
+			"npc";
 		const entry = {
 			codename,
 			refObjId: model.refObjId,
@@ -395,7 +422,7 @@ async function publishNpcModels( options, store ) {
 	// avoids inventing a second RefObj/codename identity for packetless rides.
 	// CICharactor_Action_KnockdownDie (8E64F0) reloads a dying body from its
 	// characterInfo death BSR the same way; death models bake with the monster
-	// clip policy but require death 4 and deathLoop 36 instead of stand.
+	// clip policy but require death 4 instead of stand; deathLoop 36 is optional.
 	const secondaryResources = [
 		...[ ...rideResources.values() ].map( ride => ({
 			bsrPath: ride.bsrPath,
@@ -414,7 +441,8 @@ async function publishNpcModels( options, store ) {
 			requiredStates: DEATH_REQUIRED_STATES,
 			fields: { requiredBy: death.requiredBy }
 		}) ),
-		...loadBoothModelRoster( textdataDir )
+		...loadBoothModelRoster(),
+		...loadFortressFlagRoster()
 	];
 	const secondary = await bakeNpcSecondaryResources( {
 		publicAssetsRoot: publicAssets,
@@ -515,7 +543,6 @@ async function publishNpcModels( options, store ) {
 	};
 	const animationCatalogPath = path.join( publicAssets, "npc", "animation-catalog.json" );
 	writeJsonIfChangedSync( animationCatalogPath, animationCatalog );
-	await refreshPrecompressedSidecars( [ manifestPath, animationCatalogPath ], { onlyWhenStale: true } );
 	console.log( `[npc] retail animation catalog -> ${path.relative( gameRoot, animationCatalogPath )}` );
 	const removed = removeSupersededResourceOutputs( {
 		previousPublicPaths: previousGlbPaths,
@@ -541,12 +568,4 @@ async function publishNpcModels( options, store ) {
 		manifestPath,
 		animationCatalogPath
 	};
-}
-
-if ( isMainScript( import.meta.url ) ) {
-	const rootFlag = process.argv.find( arg => arg.startsWith( "--public-assets-root=" ) );
-	await buildNpcModelAssets( {
-		skipTextures: process.argv.includes( "--skip-textures" ),
-		...(rootFlag ? { publicAssetsRoot: path.resolve( rootFlag.slice( "--public-assets-root=".length ) ) } : {})
-	} );
 }

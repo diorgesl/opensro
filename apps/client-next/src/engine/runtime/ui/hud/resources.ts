@@ -16,9 +16,17 @@ import { decodePortalCatalog, type PortalCatalog } from "@/engine/foundation/gam
 import { decodeTooltipMasteries } from "@/engine/foundation/ui/mastery-tooltip";
 import { masteryCosts } from "@/engine/foundation/gameplay/skill-catalog";
 import { withdrawalGoldPrices } from "@/engine/foundation/gameplay/withdrawal";
+import {
+	imageFace,
+	isNativeImageUrl,
+	nativeImage,
+	nativeImageState
+} from "@/engine/foundation/assets/native-image-path";
 import { tradeGoldBases } from "@/engine/foundation/gameplay/specialty-deal";
 import { decodeMallNotify, type MallNotify } from "@/engine/foundation/ui/mall-notify";
 import { decodeEventInterface } from "@/engine/foundation/ui/event-interface";
+import { optionalRenewalMall, RENEWAL_MALL_CATALOG, type RenewalMallData } from "@/engine/foundation/ui/renewal-mall";
+import { COLLECTION_BOOK_CATALOG, optionalCollectionBookCatalog } from "@/engine/foundation/ui/collection-book";
 import { type JobExpThresholds, jobExpThresholds } from "@/engine/foundation/gameplay/player-info-job";
 import { nativeWindowSections } from "@/engine/foundation/ui/native-window-sections";
 import { partyCharacterCountries } from "@/engine/foundation/gameplay/party-matching";
@@ -26,6 +34,7 @@ import { createTooltipSkillDecoder } from "@/engine/foundation/ui/skill-tooltip-
 import type { TooltipSkillCatalog } from "@/engine/foundation/ui/skill-tooltip-data";
 import { decodeActionSlots, type ActionSlot } from "@/engine/foundation/ui/action-layout";
 import { decodeMapLabels, decodeMapIcons, decodeWorldMapLayout, nativeLayout } from "@/engine/foundation/ui/world-map";
+import { type LaterPageSet, decodeArenaMap, decodeForgottenWorldMap } from "@/engine/foundation/ui/world-map-arena";
 import {
 	creationNameRules,
 	NAME_FILTER_CHAT,
@@ -265,7 +274,20 @@ export function createHudResources(
 			"/assets/data/fortressMap.json",
 			"/assets/config/cameradata.json",
 			"/assets/data/event-interface.json",
-			"/assets/data/event-interface-later.json"
+			"/assets/data/event-interface-later.json",
+			// Port-only: the renewal mall (import_vsro_renewal_mall.py),
+			// absent unless the later client was imported.
+			RENEWAL_MALL_CATALOG,
+			// Port-only: the Battle Arena's M pages (import_vsro_arena_maps.py),
+			// absent unless the later client was imported.
+			"/assets/data/later-arena-map.json",
+			// The v1.188 Collection Book's catalogue (#4898,
+			// temple_talisman_import.py), absent unless SRO_CAP110_TEMPLE
+			// staged the book at the asset build.
+			COLLECTION_BOOK_CATALOG,
+			// The Forgotten World's M pages (import_vsro_arena_maps.py),
+			// absent unless the later client was imported.
+			"/assets/data/later-forgotten-world-map.json"
 		],
 		states: Load[] = paths.map( () => ({ kind: "idle" }) );
 	let data: HudData | null = null;
@@ -322,7 +344,9 @@ export function createHudResources(
 						try {
 							if (
 								(i === layouts.length + 17 || i === layouts.length + 18 ||
-									i === layouts.length + 21) &&
+									i === layouts.length + 21 || i === layouts.length + 22 ||
+									i === layouts.length + 23 || i === layouts.length + 24 ||
+									i === layouts.length + 25) &&
 								r.kind === "error" &&
 								r.absent
 							) {
@@ -360,13 +384,16 @@ export function createHudResources(
 									) {
 										if (
 											typeof entry?.publicPath !== "string" ||
-											!entry.publicPath.startsWith( "/assets/images/" ) ||
-											!entry.publicPath.endsWith( ".png" )
+											!isNativeImageUrl( entry.publicPath )
 										) throw Error( "Invalid HUD image catalogue" );
 										warm.add( entry.publicPath );
 									}
 								}
 							} else if ( i === layouts.length + 20 || i === layouts.length + 21 ) value = raw;
+							else if ( i === layouts.length + 22 ) value = optionalRenewalMall( raw );
+							else if ( i === layouts.length + 23 ) value = decodeArenaMap( raw );
+							else if ( i === layouts.length + 24 ) value = optionalCollectionBookCatalog( raw );
+							else if ( i === layouts.length + 25 ) value = decodeForgottenWorldMap( raw );
 							else if ( i === layouts.length + 19 ) value = decodeCameraDataRows( raw );
 							else if ( i === layouts.length + 18 ) value = decodeFortressMap( raw );
 							else if ( i === layouts.length + 17 ) value = raw;
@@ -478,9 +505,9 @@ export function createHudResources(
 					chatRules: (values[layouts.length + 4] as readonly NameRules[])[2]!,
 					skillUi: values[layouts.length + 3] as SkillUi,
 					popupArt: {
-						tab: "/assets/images/Media_extracted/interface/ifcommon/com_tab_on.png",
-						blocked: "/assets/images/Media_extracted/interface/pet/pt_block.png",
-						portrait: "/assets/images/Media_extracted/interface/party/pt_face.png",
+						tab: nativeImage( "Media/interface/ifcommon/com_tab_on.ddj" ),
+						blocked: nativeImage( "Media/interface/pet/pt_block.ddj" ),
+						portrait: nativeImage( "Media/interface/party/pt_face.ddj" ),
 						sockets: {}
 					},
 					warmPaths: [],
@@ -493,6 +520,10 @@ export function createHudResources(
 						values[layouts.length + 20],
 						values[layouts.length + 21]
 					),
+					renewalMall: values[layouts.length + 22] as RenewalMallData | null,
+					arenaMap: values[layouts.length + 23] as LaterPageSet | null,
+					forgottenWorldMap: values[layouts.length + 25] as LaterPageSet | null,
+					collectionBook: values[layouts.length + 24] as HudData["collectionBook"],
 					commandTable: values[layouts.length + 16] as ReadonlyMap<string, number>,
 					cameraDataRows: values[layouts.length + 19] as HudData["cameraDataRows"],
 					targets: Object.fromEntries(
@@ -515,8 +546,10 @@ export function createHudResources(
 					Object.values( data.windows.ifequipment! ).filter( node => node.id >= 100 && node.id <= 112 ).map(
 						node => [
 							node.id - 100,
-							"/assets/images/Media_extracted/interface/equipment/equip_slot_" +
-							equipmentSocket( node.id - 100 ) + ".png"
+							nativeImage(
+								"Media/interface/equipment/equip_slot_" +
+									equipmentSocket( node.id - 100 ) + ".ddj"
+							)
 						]
 					)
 				);
@@ -526,29 +559,33 @@ export function createHudResources(
 					popupArt,
 					warmPaths: [
 						...warm,
-						"/assets/images/Media_extracted/icon/icon_disable.png",
-						"/assets/images/Media_extracted/icon/icon_item_broken.png",
-						"/assets/images/Media_extracted/icon/icon_item_warning.png",
+						nativeImage( "Media/icon/icon_disable.ddj" ),
+						nativeImage( "Media/icon/icon_item_broken.ddj" ),
+						nativeImage( "Media/icon/icon_item_warning.ddj" ),
 						...[ "", "_focus", "_press" ].map( state =>
-							"/assets/images/Media_extracted/interface/skill/skl_button_up" + state + ".png"
+							nativeImageState( "Media/interface/skill/skl_button_up.ddj", state )
 						),
 						// The reverse return box's buttons (52F460 types 0x21 and
 						// 0x24); no layout names them, so their states are listed.
 						...[ "", "_focus", "_press" ].map( state =>
-							"/assets/images/Media_extracted/interface/ifcommon/com_return_button" + state + ".png"
+							nativeImageState( "Media/interface/ifcommon/com_return_button.ddj", state )
 						),
 						...[ "h", "v" ].flatMap( axis =>
 							[ "", "_focus", "_press" ].map( state =>
-								"/assets/images/Media_extracted/interface/quick_slot/qsl_" + axis + "close_button" +
-								state + ".png"
+								nativeImageState( "Media/interface/quick_slot/qsl_" + axis + "close_button.ddj", state )
 							)
 						),
-						"/assets/images/Media_extracted/interface/party/pt_hp_disable.png",
-						"/assets/images/Media_extracted/interface/party/pt_mp_disable.png",
+						nativeImage( "Media/interface/party/pt_hp_disable.ddj" ),
+						nativeImage( "Media/interface/party/pt_mp_disable.ddj" ),
 						popupArt.tab,
 						popupArt.blocked,
 						popupArt.portrait,
-						...Object.values( sockets )
+						...Object.values( sockets ),
+						// The renewal Item Mall is the desktop mall and no authored
+						// layout above names its art, so its catalogue's own image
+						// list is warm too: F10 opened it only after every one of
+						// those images had decoded on demand.
+						...(data.renewalMall?.images ?? [])
 					]
 				};
 				changed = true;
@@ -589,7 +626,7 @@ export function createHudResources(
 			if ( !family ) {
 				const published = families.published;
 				family = BUTTON_STATE_SUFFIXES.map( suffix => {
-					const path = texture.replace( ".png", suffix + ".png" );
+					const path = imageFace( texture, suffix );
 					return suffix && published && !published.has( path ) ? texture : path;
 				} );
 				families.byTexture.set( texture, family );

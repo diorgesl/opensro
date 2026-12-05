@@ -55,11 +55,36 @@ export interface ParamJobReference {
 	readonly icon?: string;
 	readonly name?: string;
 	readonly description?: string;
+	readonly arenaLifetime?: boolean;
 }
 
 // Port-only virtual rows emitted exclusively by the flagged survival arena.
 // They reuse the native timed board protocol without creating inventory items.
 const SURVIVAL_POWERS: Readonly<Record<number, ParamJobReference>> = {
+	0x7f530011: {
+		durationSec: 0xffffffff,
+		arenaLifetime: true,
+		icon: "port/survival/arena-ward.ddj",
+		name: "Solo Survival Handicap",
+		description:
+			"European characters take 20% less damage in Solo Survival. Includes damage over time. Ends when you leave the arena."
+	},
+	0x7f530012: {
+		durationSec: 0xffffffff,
+		arenaLifetime: true,
+		icon: "port/survival/arena-ward.ddj",
+		name: "Solo Survival Handicap",
+		description:
+			"Your base INT exceeds your base STR. You take 20% less damage in Solo Survival. Includes damage over time. Ends when you leave the arena."
+	},
+	0x7f530013: {
+		durationSec: 0xffffffff,
+		arenaLifetime: true,
+		icon: "port/survival/arena-ward.ddj",
+		name: "Solo Survival Handicap",
+		description:
+			"European race and base INT above base STR each reduce incoming damage by 20%. Together you take 36% less damage. Includes damage over time. Ends when you leave the arena."
+	},
 	0x7f530001: {
 		durationSec: 30,
 		icon: "port/survival/damage-surge.ddj",
@@ -156,6 +181,19 @@ export function paramJobPacket( frame: WireFrame, nowMs: number ): ParamJobUpdat
 	const itemRefObjId = v.getUint32( 8, true );
 	if ( !itemRefObjId ) throw Error( "Invalid param job reference" );
 	return { kind: "set", row: { itemRefObjId, remainingSec: v.getUint32( 4, true ), receivedAtMs: nowMs } };
+}
+
+/*
+================
+isSurvivalParamJob
+
+One of the survival arena's virtual rows: they ride the timed board but
+are no bought item, so the board capacity and the macro's VIP clock skip
+them.
+================
+*/
+export function isSurvivalParamJob( itemRefObjId: number ): boolean {
+	return SURVIVAL_POWERS[itemRefObjId] !== undefined;
 }
 
 const MS_PER_SECOND = 1000;
@@ -260,8 +298,8 @@ True when the frame was a param job row.
 				return true;
 			}
 			if (
-				!SURVIVAL_POWERS[id] &&
-				kept.filter( row => !SURVIVAL_POWERS[row.itemRefObjId] ).length >= PARAM_JOB_CAPACITY
+				!isSurvivalParamJob( id ) &&
+				kept.filter( row => !isSurvivalParamJob( row.itemRefObjId ) ).length >= PARAM_JOB_CAPACITY
 			) throw Error( "Param job capacity" );
 			rows = [ ...kept, update.row ];
 			return true;

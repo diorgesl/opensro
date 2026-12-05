@@ -52,14 +52,12 @@ export async function captureSunShadowPlacement() {
 		perPixelLighting: false,
 		ambientOcclusion: false,
 		skyDetail: false,
+		hideWeather: false,
 		msaa: false,
 		sceneFxaa: false,
 		smoothCamera: false,
 		enchantSparks: false,
-		sharedActorRoom: false,
-		vHidesCompanions: false,
-		dungeonCharacterPvs: false,
-		silentWingFlight: false
+		vHidesCompanions: false
 	};
 	const lit = shade => ({
 		color: shade,

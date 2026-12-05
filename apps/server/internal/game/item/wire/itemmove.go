@@ -55,6 +55,13 @@ type ItemBody struct {
 	// The count byte is derived from the length.
 	MagicOptions []uint64
 	Data         uint32 // item record data word (+0x38): capsule monster, Spirit clock
+	// RentExpiresUnixMs is a rented item's deletion deadline in unix
+	// milliseconds (native _RentItemInfo PeriodEndTime; the later
+	// client's tooltip reads the same value as its rent remainder,
+	// #4240). It rides the equipment body after the magic options on
+	// every row of a rental reference (rentrefs.go), as 0 on a permanent
+	// one; a row of any other reference carries no leg, deadline or not.
+	RentExpiresUnixMs int64
 }
 
 // EncodedSize is the body's variable wire length.
@@ -68,7 +75,7 @@ func (b ItemBody) EncodedSize() int {
 	if options > MaxMagicOptionsPerItem {
 		options = MaxMagicOptionsPerItem
 	}
-	if IsMonsterCapsule(b.TypeFlags) {
+	if IsMonsterCapsule(b.TypeFlags) || IsMagicCube(b.TypeFlags) {
 		return 4 + 4
 	}
 	if IsCosSummoner(b.TypeFlags) {
@@ -92,7 +99,11 @@ func (b ItemBody) EncodedSize() int {
 		}
 		return size
 	}
-	return ItemBodySize + 8*options
+	size := ItemBodySize + 8*options
+	if b.carriesRentLeg() {
+		size += 8
+	}
+	return size
 }
 
 // Encode returns the CSOItem body bytes (EncodedSize long).
@@ -107,7 +118,9 @@ func (b ItemBody) Encode() []byte {
 		options = options[:MaxMagicOptionsPerItem]
 	}
 	w := NewWriter(b.EncodedSize()).U32(b.RefObjID)
-	if IsMonsterCapsule(b.TypeFlags) {
+	if IsMonsterCapsule(b.TypeFlags) || IsMagicCube(b.TypeFlags) {
+		// Capsule: Data is the captured monster. Magic Cube: Data is
+		// StoredItemCount (issue #3906).
 		return w.U32(b.Data).Payload()
 	}
 	if IsCosSummoner(b.TypeFlags) {
@@ -147,12 +160,51 @@ func (b ItemBody) Encode() []byte {
 	}
 	w.U8(b.Plus).
 		U64(b.VarianceBits).
-		U32(b.Durability).
+		U32(b.durabilityWord()).
 		U8(uint8(len(options)))
 	for _, encoded := range options {
 		w.U64(encoded)
 	}
+	if b.carriesRentLeg() {
+		// A permanent row of a rental kind writes 0 (rentrefs.go).
+		w.U64(uint64(max(b.RentExpiresUnixMs, 0)))
+	}
 	return w.Payload()
+}
+
+/*
+================
+carriesRentLeg
+
+Every row of a rental reference, and only those: the reader measures the
+body by the reference, never by the value (rentrefs.go). A deadline on
+another reference stays server-side (the expiry sweep reads the row);
+writing it desynced every packet after it on r204l, whose rent table
+named the later client's item ids, so the Item Mall's rental deliveries
+and the avatars' blessings failed to apply.
+================
+*/
+func (b ItemBody) carriesRentLeg() bool {
+	return IsRentRef(b.RefObjID)
+}
+
+/*
+================
+durabilityWord
+
+The equipment body's durability field. A Devil's Spirit (3/1/14,
+port-only behind SRO_NASRUN) has no durability: the record's data word
+in that field is its awakening clock (nasrun/clock.go), which the client
+reads there to tell a dormant Spirit from an awake one
+(avatar-socket.ts isDormantSpirit, #4381). Every other body writes its
+durability.
+================
+*/
+func (b ItemBody) durabilityWord() uint32 {
+	if IsDevilSpirit(b.TypeFlags) {
+		return b.Data
+	}
+	return b.Durability
 }
 
 /*
@@ -160,7 +212,12 @@ func (b ItemBody) Encode() []byte {
 readItemBody
 ================
 */
-func readItemBody(r *Reader, typeFlags uint16) (ItemBody, error) {
+// readItemBody reads one body the encoder wrote. rented answers
+// whether the row's reference rents by period (enterworld.ItemRef.Rent):
+// only such a row's equipment body carries the rent deadline leg. It may
+// be nil where no rental can arrive (ground pickups: a rental is
+// record-bound and never drops).
+func readItemBody(r *Reader, typeFlags uint16, rented func(refObjID uint32) bool) (ItemBody, error) {
 	var out ItemBody
 	out.TypeFlags = typeFlags
 
@@ -173,6 +230,20 @@ func readItemBody(r *Reader, typeFlags uint16) (ItemBody, error) {
 		out.Quantity = 1
 		out.Data, err = r.U32()
 		return out, err
+	}
+	if IsMagicCube(typeFlags) {
+		out.Data, err = r.U32()
+		if err != nil {
+			return out, err
+		}
+		// StoredItemCount fits the cube's authored capacity (10..50); keep
+		// Quantity in step for callers that read the stack field. Zero is a
+		// real empty cube, not a missing stack.
+		if out.Data > 0xffff {
+			return out, fmt.Errorf("wire: magic-cube stored count %d exceeds the stack bound", out.Data)
+		}
+		out.Quantity = uint16(out.Data)
+		return out, nil
 	}
 	if IsCosSummoner(typeFlags) {
 		out.Quantity = 1
@@ -258,7 +329,18 @@ func readItemBody(r *Reader, typeFlags uint16) (ItemBody, error) {
 	out.Plus = plus
 	out.VarianceBits = varianceBits
 	out.Durability = durability
+	if IsDevilSpirit(typeFlags) {
+		// The field carries the Spirit's clock (durabilityWord).
+		out.Data = durability
+	}
 	out.MagicOptions = magicOptions
+	if rented != nil && rented(refObjID) {
+		deadline, err := r.U64()
+		if err != nil {
+			return out, err
+		}
+		out.RentExpiresUnixMs = int64(deadline)
+	}
 	return out, nil
 }
 
@@ -339,23 +421,39 @@ func readSubMove(r *Reader) (SubMove, error) {
 const MoveTypeAvatarToPlayer uint8 = 0x23
 const MoveTypePlayerToAvatar uint8 = 0x24
 
+// Magic Cube inventory ops (issue #3906): 0x706D movement bytes 0x27/0x28/0x29
+// (decimal 39/40/41 in the later shard procedure). v1.696 client jump table
+// at client 0x7f6e4c: 0x27 → client 0x7f7be0 [src][dst][u16 qty];
+// 0x28 → client 0x7f7b90 [u32 RefObjID] then the same three fields
+// (struct+0x38; client result apply feeds it to the withdrawn elixir's
+// RefObjID); 0x29 → client 0x7f7480 [u8 cubeSlot][u32 RefObjID][u16 qty]
+// (server-to-client consume from cube during Alchemy Reinforce).
+const MoveTypePushIntoMagicCube uint8 = 0x27
+const MoveTypePopFromMagicCube uint8 = 0x28
+const MoveTypeConsumeMagicCube uint8 = 0x29
+
 /*
 ================
 ItemMoveRequest
 ================
 */
 type ItemMoveRequest struct {
-	NpcGID       uint32
-	CosGID       uint32
-	GroundGID    uint32
+	NpcGID    uint32
+	CosGID    uint32
+	GroundGID uint32
+	// RefObjID is the elixir reference on MoveTypePopFromMagicCube (the
+	// u32 at client struct+0x38). Other movement types leave it zero.
+	RefObjID     uint32
 	ShopTab      uint8
 	ShopSlot     uint8
 	MovementType uint8
 	SourceSlot   uint8
 	DestSlot     uint8
 	Quantity     uint16
-	GoldAmount   uint32
-	SubMoves     []SubMove
+	// GoldAmount is the gold a gold move names: a u32 on the native wire,
+	// or a u64 on a warehouse deposit above the u32 range (WideGoldMove).
+	GoldAmount uint64
+	SubMoves   []SubMove
 }
 
 // ErrUnsupportedMovementType is returned for a movement type this wave has not
@@ -429,13 +527,25 @@ func (q ItemMoveRequest) Encode() ([]byte, error) {
 		MoveTypeGuildStorageGoldDeposit, MoveTypeGuildStorageGoldWithdraw:
 		// client ItemMoveRequest_Serialize @0x006984cb, amount
 		// pre-clamped at client 0x00697eb5
-		w.U32(ClampGold(uint64(q.GoldAmount)))
+		writeGoldAmount(w, q.MovementType, ClampGold(q.GoldAmount), q.GoldAmount)
+	case MoveTypeExchangeGold:
+		// Case 0xD: the native client sends the table's gold unclamped.
+		writeGoldAmount(w, q.MovementType, uint32(q.GoldAmount), q.GoldAmount)
 	case MoveTypeStorage, MoveTypeGuildStorage:
 		// ItemMoveRequest_Serialize case 1: [src][dst][u16 count][u32 npc].
 		w.U8(q.SourceSlot).U8(q.DestSlot).U16(q.Quantity).U32(q.NpcGID)
 	case MoveTypeStorageDeposit, MoveTypeStorageWithdraw, MoveTypeGuildStorageDeposit, MoveTypeGuildStorageWithdraw:
 		// Cases 2 and 3 (and 0x1E / 0x1F): [src][dst][u32 npc], no count.
 		w.U8(q.SourceSlot).U8(q.DestSlot).U32(q.NpcGID)
+	case MoveTypePushIntoMagicCube:
+		// v1.696 client 0x7f7be0: bag elixir slot, cube bag slot, quantity.
+		w.U8(q.SourceSlot).U8(q.DestSlot).U16(q.Quantity)
+	case MoveTypePopFromMagicCube:
+		// v1.696 client 0x7f7b90: elixir RefObjID, cube bag slot, receive slot, qty.
+		if q.RefObjID == 0 {
+			return nil, fmt.Errorf("missing Magic Cube elixir identity")
+		}
+		w.U32(q.RefObjID).U8(q.SourceSlot).U8(q.DestSlot).U16(q.Quantity)
 	default:
 		return nil, ErrUnsupportedMovementType(q.MovementType)
 	}
@@ -512,8 +622,10 @@ func DecodeItemMoveRequest(payload []byte) (ItemMoveRequest, error) {
 			return out, err
 		}
 	case MoveTypeExchangeGold:
-		// Client ItemMoveRequest_Serialize case 0xD: the gold on the table.
-		if out.GoldAmount, err = r.U32(); err != nil {
+		// Client ItemMoveRequest_Serialize case 0xD: the gold on the table,
+		// or the port's wide u64 (WideGoldMove; the action refuses it while
+		// SRO_WIDE_TRADE_GOLD is off).
+		if out.GoldAmount, err = readGoldAmount(r, movementType); err != nil {
 			return out, err
 		}
 	case MoveTypeCosInventory:
@@ -561,7 +673,7 @@ func DecodeItemMoveRequest(payload []byte) (ItemMoveRequest, error) {
 		}
 	case MoveTypeGoldDrop, MoveTypeStorageGoldWithdraw, MoveTypeStorageGoldDeposit,
 		MoveTypeGuildStorageGoldDeposit, MoveTypeGuildStorageGoldWithdraw:
-		if out.GoldAmount, err = r.U32(); err != nil {
+		if out.GoldAmount, err = readGoldAmount(r, movementType); err != nil {
 			return out, err
 		}
 	case MoveTypeStorage, MoveTypeGuildStorage:
@@ -585,6 +697,32 @@ func DecodeItemMoveRequest(payload []byte) (ItemMoveRequest, error) {
 			return out, err
 		}
 		if out.NpcGID, err = r.U32(); err != nil {
+			return out, err
+		}
+	case MoveTypePushIntoMagicCube:
+		if out.SourceSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.DestSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.Quantity, err = r.U16(); err != nil {
+			return out, err
+		}
+	case MoveTypePopFromMagicCube:
+		if out.RefObjID, err = r.U32(); err != nil {
+			return out, err
+		}
+		if out.RefObjID == 0 {
+			return out, fmt.Errorf("missing Magic Cube elixir identity")
+		}
+		if out.SourceSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.DestSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.Quantity, err = r.U16(); err != nil {
 			return out, err
 		}
 	default:
@@ -623,7 +761,9 @@ type ItemMoveResult struct {
 	SubMoves     []SubMove
 	PickupSlot   uint8
 	GoldAmount   uint32
-	Item         ItemBody
+	// RefObjID is set on MoveTypePopFromMagicCube success (elixir identity).
+	RefObjID uint32
+	Item     ItemBody
 }
 
 // IsGoldPickup reports whether a successful pickup granted gold rather than an
@@ -794,7 +934,9 @@ func DecodeItemMoveResult(payload []byte, pickupTypeFlags uint16) (ItemMoveResul
 				return out, err
 			}
 		} else {
-			if out.Item, err = readItemBody(r, pickupTypeFlags); err != nil {
+			// A rental is record-bound and never drops, so a pickup
+			// body carries no rent deadline leg.
+			if out.Item, err = readItemBody(r, pickupTypeFlags, nil); err != nil {
 				return out, err
 			}
 		}
@@ -804,6 +946,29 @@ func DecodeItemMoveResult(payload []byte, pickupTypeFlags uint16) (ItemMoveResul
 		}
 	case MoveTypeGoldDrop:
 		if out.GoldAmount, err = r.U32(); err != nil {
+			return out, err
+		}
+	case MoveTypePushIntoMagicCube:
+		if out.SourceSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.DestSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.Quantity, err = r.U16(); err != nil {
+			return out, err
+		}
+	case MoveTypePopFromMagicCube:
+		if out.RefObjID, err = r.U32(); err != nil {
+			return out, err
+		}
+		if out.SourceSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.DestSlot, err = r.U8(); err != nil {
+			return out, err
+		}
+		if out.Quantity, err = r.U16(); err != nil {
 			return out, err
 		}
 	default:

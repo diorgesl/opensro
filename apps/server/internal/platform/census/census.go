@@ -16,7 +16,9 @@ only on two independent signals, so an address alone - a NAT, a
 household, a VPN exit - never merges strangers. No raw address and
 no hash value ever leaves this package: answers carry account and
 character names, times and counts, and link evidence reduced to
-kinds and sharing counts.
+kinds and sharing counts. A session is named by a per-answer label
+("Session 1", ...), never by the journal's session name, whose half
+is a per-boot random hex id (sessionLabels).
 
 Port-only, not native: the whole census runs behind
 SRO_CONNECTION_JOURNAL (connjournal), default off. With the flag off
@@ -28,6 +30,7 @@ installed (wiring_census.go).
 package census
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +40,35 @@ import (
 )
 
 // SchemaVersion is the answer shape's version; the console checks it.
+// Fields added to an answer (the no-user-agent signal and count, the
+// person view's ticket hours, #3307) keep it: a reader of version 1
+// ignores a field it does not know.
 const SchemaVersion = 1
+
+/*
+================
+sessionLabels
+
+Names each session of one answer by its first-seen order: "Session 1",
+"Session 2", ... Rows of one session share a label, and the journal's
+session name (connjournal: a per-boot random hex id joined to a
+transport counter) never leaves the package. The console's guard
+refused a whole person answer for that hex at history[199] (console#35):
+the id is an identifier, not evidence, so the answer carries only its
+grouping. A label means nothing across answers; a reader that needs one
+session asks by character and time.
+================
+*/
+type sessionLabels map[string]string
+
+func (labels sessionLabels) of(session string) string {
+	if label, ok := labels[session]; ok {
+		return label
+	}
+	label := "Session " + strconv.Itoa(len(labels)+1)
+	labels[session] = label
+	return label
+}
 
 // Path is the handler's route prefix on the operator listener.
 const Path = "/internal/operations/census"
@@ -48,6 +79,13 @@ const (
 	// snapshotTTL bounds how stale one computed snapshot may be:
 	// staff polling shares one load, like the observatory's capture.
 	snapshotTTL = 10 * time.Second
+	// publicCountsTTL bounds how stale the public pair may be. The
+	// public status route is polled by every site visitor, and each
+	// snapshot reloads the whole 30-day journal: on 2026-11-27 that
+	// reload cost 6% of a core and 0.74 GB of allocation every 30 s
+	// on the live GameWorld (#4587). Two counts on a website can lag
+	// two minutes; staff readings keep snapshotTTL.
+	publicCountsTTL = 2 * time.Minute
 )
 
 /*
@@ -58,20 +96,26 @@ One entered session as the census reasons about it. Times are UTC
 milliseconds; Ended 0 means still entered (its end is now). Client
 is the client fingerprint the session presented (user agent, build,
 screen), empty when it presented none - an absent fingerprint is no
-signal, never a shared one.
+signal, never a shared one. NoUserAgent is the one fact the absence
+does carry: every browser sends a User-Agent on both transports, so
+a session without one was not a browser (signals.go).
 ================
 */
 type Span struct {
-	Session   string
-	Account   string
-	Character string
-	Transport string
-	Started   int64
-	Ended     int64
-	Estimated bool
-	IPKey     string
-	NetKey    string
-	Client    string
+	Session     string
+	Account     string
+	Character   string
+	Transport   string
+	Started     int64
+	Ended       int64
+	Estimated   bool
+	IPKey       string
+	NetKey      string
+	Client      string
+	NoUserAgent bool
+	// Activity is the span's traffic (connjournal/activity.go), nil while
+	// it is open or when it closed without one.
+	Activity *connjournal.Activity
 }
 
 // end returns the span's effective end: its close, or now while open.
@@ -116,7 +160,8 @@ func JournalRows(journal *connjournal.Journal) RowSource {
 		for _, row := range rows {
 			spans = append(spans, Span{Session: row.Session, Account: row.Account, Character: row.Character,
 				Transport: row.Transport, Started: row.Started, Ended: row.Ended, Estimated: row.Estimated,
-				IPKey: row.IPKey, NetKey: row.NetKey, Client: clientFingerprint(row)})
+				IPKey: row.IPKey, NetKey: row.NetKey, Client: clientFingerprint(row), NoUserAgent: row.UserAgent == "",
+				Activity: row.Activity})
 		}
 		return spans, nil
 	}
@@ -132,6 +177,28 @@ func clientFingerprint(row connjournal.Row) string {
 		return ""
 	}
 	return row.UserAgent + "\x00" + row.Build + "\x00" + row.Screen
+}
+
+/*
+================
+TicketHours
+
+One account's world tickets per hour from sinceMs on (minted, and
+refused by the pacer, of each kind): the journal's ticket buckets in
+production (JournalTickets), a fixture in tests.
+================
+*/
+type TicketHours func(account string, sinceMs int64) ([]connjournal.TicketHour, error)
+
+/*
+================
+JournalTickets
+
+The connection journal's ticket buckets as TicketHours.
+================
+*/
+func JournalTickets(journal *connjournal.Journal) TicketHours {
+	return journal.TicketHours
 }
 
 /*
@@ -185,24 +252,33 @@ disagree about the same instant.
 ================
 */
 type Service struct {
-	source RowSource
-	chat   ChatCounts
-	now    func() time.Time
+	source  RowSource
+	chat    ChatCounts
+	tickets TicketHours
+	now     func() time.Time
 
 	mu    sync.Mutex
 	at    time.Time
 	spans []Span
 	index *index
 	err   error
+
+	// The public pair's own answer, kept for publicCountsTTL so the
+	// public route never drives a snapshot reload by itself.
+	publicMu     sync.Mutex
+	publicAt     time.Time
+	publicPeople int
+	publicUnique int
 }
 
 // NewService builds the census over a row source; chat may be nil,
-// which only silences the chat signal.
-func NewService(source RowSource, chat ChatCounts, now func() time.Time) *Service {
+// which only silences the chat signal, and tickets may be nil, which
+// leaves the person view's ticket hours empty.
+func NewService(source RowSource, chat ChatCounts, tickets TicketHours, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{source: source, chat: chat, now: now}
+	return &Service{source: source, chat: chat, tickets: tickets, now: now}
 }
 
 // nowMs is the service's one time form: UTC milliseconds.
@@ -345,10 +421,16 @@ readings use. Counts only: nothing about any person - no names, no
 hashes - leaves through here, so the public status answer can carry
 them beside the staff readings they match. One snapshot serves both
 counts; the full readings (the online series, all three unique
-windows) stay staff-side.
+windows) stay staff-side. An answer is reused for publicCountsTTL; a
+failed read is never kept, so the next call retries.
 ================
 */
 func (s *Service) PublicCounts() (peopleNow int, uniquePeople7d int, err error) {
+	s.publicMu.Lock()
+	defer s.publicMu.Unlock()
+	if !s.publicAt.IsZero() && s.now().Sub(s.publicAt) < publicCountsTTL {
+		return s.publicPeople, s.publicUnique, nil
+	}
 	idx, err := s.snapshot()
 	if err != nil {
 		return 0, 0, err
@@ -356,6 +438,7 @@ func (s *Service) PublicCounts() (peopleNow int, uniquePeople7d int, err error) 
 	now := s.nowMs()
 	peopleNow = idx.peopleCount(distinctAccounts(idx.openSpans(now)))
 	uniquePeople7d = idx.peopleCount(distinctAccounts(idx.spansOverlapping(now-7*windowDayMs, now, now)))
+	s.publicAt, s.publicPeople, s.publicUnique = s.now(), peopleNow, uniquePeople7d
 	return peopleNow, uniquePeople7d, nil
 }
 

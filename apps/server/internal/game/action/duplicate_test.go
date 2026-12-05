@@ -16,6 +16,7 @@ import (
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/staff"
 	"opensro.online/server/internal/game/world/simulation"
 )
 
@@ -53,12 +54,12 @@ func TestDuplicateCopiesTheAllysLook(t *testing.T) {
 		t.Fatalf("duplicate refused: %+v", result)
 	}
 	model := rt.deps.(*enterworld.Deps).CharacterModelRef(ally)
-	if c.TransformRefObjID != model || c.TransformShape != 3 || c.TransformEquipment[6] != ally.MissionInventory[0].RefObjID {
+	if c.TransformRefObjID != model || c.TransformShape != 3 || c.TransformEquipment == nil || c.TransformEquipment[6] != ally.MissionInventory[0].RefObjID {
 		t.Fatalf("block ref %d shape %d equipment %v", c.TransformRefObjID, c.TransformShape, c.TransformEquipment)
 	}
 	skin, ok := findFrame(result.Broadcast, wire.OpSkinChange)
 	want := wire.SkinChange{GID: enterworld.ObjectIDForCharacter(c), Skin: wire.TransformSkin{
-		RefObjID: model, Player: true, Shape: 3, Equipment: c.TransformEquipment}}.Encode()
+		RefObjID: model, Player: true, Shape: 3, Equipment: *c.TransformEquipment}}.Encode()
 	if !ok || !bytes.Equal(skin.Payload, want) {
 		t.Fatalf("skin frame %x, want %x", skin.Payload, want)
 	}
@@ -120,7 +121,7 @@ cheaper than the full one on the same stuffed holder.
 */
 func TestDuplicateLookIgnoresTheTargetsBagAndAvatar(t *testing.T) {
 	rt, _, c, ally := duplicateFixture(t)
-	wantEquipment := c.TransformEquipment
+	wantEquipment := [9]uint32{}
 	for _, row := range ally.MissionInventory {
 		if row.Slot < int64(len(wantEquipment)) {
 			wantEquipment[row.Slot] = row.RefObjID
@@ -150,7 +151,7 @@ func TestDuplicateLookIgnoresTheTargetsBagAndAvatar(t *testing.T) {
 	if result.DiagnosticRefusal != "" || c.TransformMode != 2 {
 		t.Fatalf("duplicate refused on a stuffed target: %+v", result)
 	}
-	if c.TransformEquipment != wantEquipment {
+	if c.TransformEquipment == nil || *c.TransformEquipment != wantEquipment {
 		t.Fatalf("look %v, want the worn slots of the full record %v", c.TransformEquipment, wantEquipment)
 	}
 }
@@ -169,7 +170,7 @@ func TestDuplicateRefusesSomePlayers(t *testing.T) {
 		code  uint16
 	}{
 		{"above level 60", func(a *enterworld.Character) { level := int64(61); a.Level = &level }, 0x3035},
-		{"a GM", func(a *enterworld.Character) { a.GMPrivilege = true }, 0x3039},
+		{"a GM", func(a *enterworld.Character) { a.GMPrivilege, a.GMCapabilities = true, uint32(staff.All) }, 0x3039},
 		{"a murderer", func(a *enterworld.Character) { a.PK = &domain.PKRecord{Penalty: 1} }, 0x3039},
 		{"a rider", func(a *enterworld.Character) { a.ActiveCOS = &enterworld.CharacterCOS{Summoned: true, Mounted: true} }, 0x3039},
 	} {

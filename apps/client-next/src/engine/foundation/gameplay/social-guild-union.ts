@@ -90,6 +90,12 @@ export function socialGuildUnionPacket( lane: SocialGuildLane ): SocialState | n
 			0xb140,
 			0xb3f7,
 			0xb77a,
+			// The About text and GP history lane (#3917): the
+			// port-only edit answer and update, and the history read's
+			// answer (its 0x7501 request stands at the guild manager).
+			0x3fd8,
+			0x3fd9,
+			0xb501,
 			0xb56e,
 			0xb66e,
 			0xb40f,
@@ -112,13 +118,11 @@ export function socialGuildUnionPacket( lane: SocialGuildLane ): SocialState | n
 	let next = lane.next;
 	if ( op === 0x37d4 ) {
 		u32();
-		const name = str(),
-			role = u8(),
-			roleUpdates = [ ...(state.roleUpdates ?? []).filter( r => r.name !== name ), { name, role } ];
-		if ( roleUpdates.length > 4096 ) throw Error( "Role update capacity" );
+		// Only the own guild list row here (client 768FA2 [member+0x5C]); the
+		// in-view player's title is the entity lane's (peer-guild-face.ts).
+		const name = str(), role = u8();
 		next = {
 			...next,
-			roleUpdates,
 			guild: next.guild ?
 				{ ...next.guild, members: next.guild.members.map( m => m.name === name ? { ...m, role } : m ) } :
 				null
@@ -611,6 +615,12 @@ export function socialGuildUnionPacket( lane: SocialGuildLane ): SocialState | n
 				next = { ...next, guild };
 			}
 		}
+	} else if ( op === 0x3fd9 ) {
+		// Port-only (#3917): the standing About text, seeded at entry
+		// and fanned on every edit, editor included. No guild block
+		// yet reads as no text; the seed follows the block.
+		const introduce = str();
+		if ( next.guild ) next = { ...next, guild: { ...next.guild, introduce } };
 	} else if ( op === 0xb332 && lead === 1 ) {
 		// 75CBD0 -> 82CEE0: the candidates the vote row asked for (0x7332),
 		// each with its ballots, as v1.188 writes them (5E79C0).
@@ -643,6 +653,18 @@ export function socialGuildUnionPacket( lane: SocialGuildLane ): SocialState | n
 						nativeType: 0,
 						arguments: [ String( Math.floor( hours / 24 ) ), String( hours % 24 ), String( minutes % 60 ) ]
 					}
+				};
+			} else if ( op === 0xb40f && code === 0x32 ) {
+				// The donation's SP shortage (v1.188 5C7880 -> 0x4C32). The
+				// native category row 0x32 reads "Cannot promote the guild due
+				// to insufficient GP", the level-up text; this answer names the
+				// SP the player typed instead, with the client's own line for it.
+				// Native text mismatch, fixed (#4413).
+				next = {
+					...next,
+					error: null,
+					unresolvedNotice: undefined,
+					notice: { key: "UIIT_MSG_GUILD_ERROR_GP_SUBSCRIPION_SP", value: 0, nativeType: 0 }
 				};
 			} else if ( op === 0xb515 && code === 0x48 ) {
 				// 7682F0: the warehouse is in a member's hands; it names them.
@@ -741,6 +763,30 @@ export function socialGuildUnionPacket( lane: SocialGuildLane ): SocialState | n
 					bannerOnly: true
 				}
 			};
+		} else if ( op === 0x3fd8 ) {
+			// Port-only (#3917): the About edit answer. Success raises
+			// the centre banner like the notice-edit ack (0xB77A); its
+			// refusals already routed through the shared result-2 sink
+			// above.
+			next = {
+				...next,
+				notice: {
+					key: "UIIT_MSG_GUILD_INTRODUCE_CHANGE",
+					value: 0,
+					notificationBanner: true,
+					bannerOnly: true
+				}
+			};
+		} else if ( op === 0xb501 ) {
+			// The GP usage history answer (#3917): the recorded spends,
+			// newest first. Its refusals already routed through the
+			// shared result-2 sink above.
+			const count = u8();
+			const rows = Array.from(
+				{ length: count },
+				() => ({ at: u32(), name: str(), amount: u32(), category: u8() })
+			);
+			next = { ...next, gpHistory: rows, gpHistorySeq: (next.gpHistorySeq ?? 0) + 1 };
 		} else if ( op === 0xb56e || op === 0xb66e ) {
 			next = {
 				...next,
@@ -895,7 +941,10 @@ function guildBlock( lane: SocialGuildLane ): Guild {
 	assertUniqueRosterRows( members, 250 );
 	const votes = Array.from( { length: u8() }, () => ({ id: u32(), kind: u8(), remainingMs: u32() }) );
 	assertUniqueRosterRows( votes, 255 );
-	return { id, name, level, gp, subject, contents, members, crest, ...(votes.length ? { votes } : {}) };
+	// A restated block for the same guild keeps the About text the
+	// 0x3FD9 lane already brought; a new guild starts without one.
+	const introduce = lane.state.guild?.id === id ? lane.state.guild.introduce : "";
+	return { id, name, level, gp, subject, contents, introduce, members, crest, ...(votes.length ? { votes } : {}) };
 }
 
 /*

@@ -11,7 +11,7 @@ the owner's numbers are in the market design doc (2026-11-16).
 | Rule                       | Value                  | Constant          |
 | -------------------------- | ---------------------- | ----------------- |
 | Sale fee, from the seller  | 1%, rounded down       | `FeePercent`      |
-| Listing duration           | 24 hours               | `ListingDuration` |
+| Listing duration           | 7 days                 | `ListingDuration` |
 | Open listings per account  | 20                     | `OpenListingCap`  |
 | Expiry pass                | every minute, 200 max  | `ExpiryInterval`  |
 
@@ -46,7 +46,7 @@ No make-an-offer and no minimum price in the first version.
 | Route                                              | Does                                                                   |
 | -------------------------------------------------- | ---------------------------------------------------------------------- |
 | `GET /v1/market/categories`                        | the category picker (`slug`, `name`)                                   |
-| `GET /v1/market/listings`                          | search: `q`, `category`, `degree` 1-11, `currency`, `sort`, `page` (15 a page, 1-100) |
+| `GET /v1/market/listings`                          | search: `q`, `category`, `degree` 1-12, `currency`, `sort`, `page` (15 a page, 1-100) |
 | `GET /v1/accounts/{id}/market`                     | own listings, purchases, warehouse, characters, Silk, rules            |
 | `POST /v1/accounts/{id}/market/list`               | `{slot, currency, price}` from the warehouse -> 201                    |
 | `POST /v1/accounts/{id}/market/buy`                | `{listing, version, character}` -> 201                                 |

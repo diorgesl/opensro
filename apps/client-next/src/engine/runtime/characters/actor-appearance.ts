@@ -10,10 +10,14 @@ the per-actor loop: a loop `continue` is `return null` here.
 
 ===========================================================================
 */
+import { carryClock } from "@/engine/foundation/animation/actor-clock";
+import { dressedAvatars } from "@/engine/foundation/gameplay/avatar-socket";
+import { costumeHidesWeapon, visualChangeAvatars } from "@/engine/foundation/animation/visual-changes";
+import { castAnimating } from "@/engine/foundation/animation/auxiliary-motion";
 import { fortressAppearance } from "@/engine/foundation/animation/fortress-appearance";
 import { isGoldHeapType, isSurvivalPowerEgg } from "@/engine/foundation/gameplay/ground-item";
 import { defaultWearFrozen } from "@/engine/foundation/animation/default-wear-policy";
-import { assembleEquipmentAppearance } from "@/engine/foundation/animation/equipment-appearance";
+import { assembleEquipmentAppearance, bodyPrefix } from "@/engine/foundation/animation/equipment-appearance";
 import { readyThenWarm, suitBagKey, suitSocketParts } from "@/engine/foundation/animation/suit-socket";
 import { stallAttachments } from "@/engine/foundation/animation/emote";
 import { STALL_TITLE_MODE } from "@/engine/foundation/gameplay/interaction-approach";
@@ -37,9 +41,12 @@ import type {
 // parts before it shows its bare body after all. The original loads a
 // character's parts with the character (synchronously), so it never shows
 // one undressed; this port loads them one at a time, and a crowd seen for
-// the first time stood naked for seconds. A part that keeps failing, or a
-// residency budget that never admits it, must not hide the wearer for good.
-const OUTFIT_WAIT_SECONDS = 5;
+// the first time stood naked for seconds. Several clients logging in at
+// once stretch every cold outfit's fetch the same way (#4472), so the
+// wait lasts while each part can still arrive; a part gone for the page
+// never arrives and ends it at once (outfitWait). A residency budget that
+// never admits a part must not hide the wearer for good.
+const OUTFIT_WAIT_SECONDS = 20;
 // Waits of characters that left before they were drawn are dropped once the
 // book holds this many, oldest first.
 const MAX_OUTFIT_WAITS = 512;
@@ -61,18 +68,21 @@ export function createActorAppearance( owner: ActorOwner ) {
 	outfitWait
 
 	True while a character that has never been drawn should stay unseen
-	until its worn parts are in: none of them has failed, and it has waited
-	less than OUTFIT_WAIT_SECONDS.
+	until its worn parts are in: every part can still arrive (hopeless is
+	false), and it has waited less than OUTFIT_WAIT_SECONDS. A failure
+	that retries (resources.ts CHARACTER_RETRY_SECONDS) never ends the
+	wait: at a multi-client login a part's first answer is routinely one
+	transient error, and showing the bare body for it was #4472.
 	================
 	*/
-	function outfitWait( gid: number, failing: boolean, seconds: number ) {
+	function outfitWait( gid: number, hopeless: boolean, seconds: number ) {
 		let since = outfitWaits.get( gid );
 		if ( since === undefined ) {
 			if ( outfitWaits.size >= MAX_OUTFIT_WAITS ) outfitWaits.delete( outfitWaits.keys().next().value! );
 			since = seconds;
 			outfitWaits.set( gid, since );
 		}
-		if ( seconds - since < OUTFIT_WAIT_SECONDS && !failing ) return true;
+		if ( seconds - since < OUTFIT_WAIT_SECONDS && !hopeless ) return true;
 		outfitWaits.delete( gid );
 		return false;
 	}
@@ -111,6 +121,28 @@ export function createActorAppearance( owner: ActorOwner ) {
 		}
 		return text;
 	}
+	/*
+	================
+	costumeWeaponHidden
+
+	Whether the Devil's Spirit costume puts the entity's weapon away this
+	frame: while no skill animates (#4407, visual-changes.ts
+	costumeHidesWeapon). The stamp and the resolve both add it to the
+	effects' hidden weapon, so a cast starting or ending redresses.
+	================
+	*/
+	function costumeWeaponHidden( entity: EntityState, frame: ActorFrame ): boolean {
+		const costumed = visualChangeAvatars(
+			entity.gid,
+			frame.gameplay?.attachedEffects,
+			owner.published.dress.visualChanges
+		) !== undefined;
+		const casting = castAnimating(
+			frame.castByActor.get( entity.gid ),
+			frame.actionLayersByActor.get( entity.gid )?.length ?? 0
+		);
+		return costumeHidesWeapon( costumed, casting );
+	}
 	// The stamp resolve fills each frame; a due entity's is copied before
 	// resolve, and only a steady resolve retains the copy.
 	const scratch = {} as StampScratch<AppearanceStamp>;
@@ -143,7 +175,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 		stamp.disguise = referenceAppearances.get( entity.gid );
 		stamp.skin = activeSkin( entity );
 		stamp.local = entity.gid === gameplay?.localGid;
-		stamp.weaponHidden = effects.appearance( entity.gid ).weaponHidden;
+		stamp.weaponHidden = effects.appearance( entity.gid ).weaponHidden || costumeWeaponHidden( entity, frame );
 		stamp.emoteHidden = !!presentationState.idleStates.get( entity.gid )?.attachmentsHidden;
 		stamp.dead = !!state?.dead;
 		stamp.fortressIndex = state?.fortressIndex;
@@ -214,7 +246,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 				wornEquipment,
 				presentationState
 			} = owner;
-			const { gameplay, nativeServerName, next, normalFortressClothes, seconds } = frame;
+			const { gameplay, nativeServerName, next, clocks, normalFortressClothes, seconds } = frame;
 			const { localEntity, particleHolders } = pass;
 			if ( frame !== presentedFrame ) {
 				presentedFrame = frame;
@@ -325,6 +357,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 					paths = displayedDependencies.get( entity.gid );
 				if ( previous && paths && resources.plan( paths ) ) {
 					next.set( entity.gid, previous );
+					carryClock( previous, output.displayedClocks, clocks );
 					displayedDependencies.set( entity.gid, paths );
 				}
 				return null;
@@ -364,7 +397,19 @@ export function createActorAppearance( owner: ActorOwner ) {
 			};
 			try {
 				const disguise = referenceAppearances.get( entity.gid );
-				const skin = activeSkin( entity ), avatars = skin ? [] : entity.avatars ?? [];
+				// Port-only (SRO_NASRUN, #4384): a worn Devil's Spirit has no worn
+				// model to dress; it shows through its lent skills' effects. While
+				// one of them is attached, its costume replaces the worn avatars
+				// (#4407, visual-changes.ts).
+				const costume = visualChangeAvatars(
+					entity.gid,
+					gameplay?.attachedEffects,
+					published.dress.visualChanges
+				);
+				const skin = activeSkin( entity ),
+					avatars = skin ?
+						[] :
+						costume ?? dressedAvatars( entity.avatars ?? [] );
 				if ( skin && !skin.player ) {
 					// 85C060: a monster skin is its own body; the wearer's items are set aside.
 				} else if ( disguise ) {
@@ -402,7 +447,8 @@ export function createActorAppearance( owner: ActorOwner ) {
 					published.manifest >= 3
 				) {
 					const equipment = wornEquipment( entity, gameplay );
-					const weaponHidden = effects.appearance( entity.gid ).weaponHidden;
+					const hidden = effects.appearance( entity.gid ).weaponHidden ||
+						costumeWeaponHidden( entity, frame );
 					const hwanHair = entity.appearanceState?.[2] === 1 &&
 						resource.codename.startsWith( "CHAR_CH_" );
 					const freezeWear = defaultWearFrozen(
@@ -443,7 +489,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 					const signature = fortressIndex + ":" + Number( freezeWear ) + ":" + Number( enchantSparks ) + ":" +
 						Number( jobSuitHidesArmor ) + ":" + Number( moonlitThiefSuit ) + ":" +
 						Number( entity.mountedOn !== undefined ) + ":" + Number( hwanHair ) + ":" +
-						Number( weaponHidden ) + ":" +
+						Number( hidden ) + ":" +
 						Number( attachmentsHidden ) + ":" +
 						wornSignature( equipment ) + "|" + avatarSignature( avatars ) +
 						(entity.gid === gameplay?.localGid ? "|" + suitBagKey( equipment ) : "");
@@ -462,7 +508,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 							avatars,
 							hwanHair,
 							mounted: entity.mountedOn !== undefined,
-							weaponHidden,
+							weaponHidden: hidden,
 							attachmentsHidden,
 							fortressIndex,
 							player,
@@ -477,7 +523,12 @@ export function createActorAppearance( owner: ActorOwner ) {
 						// wear in the suit socket are warmed now, so a dress swaps the
 						// outfit the moment it lands instead of a load later.
 						if ( entity.gid === gameplay?.localGid ) {
-							socketWarm = suitSocketParts( equipment, candidate =>
+							// Only suits published for this body: the other race's or
+							// sex's suit in the bag can never be worn (suit-socket.ts).
+							const body = bodyPrefix( resource.codename );
+							const fits = ( row: { readonly refObjId: number; } ) =>
+								published.dress.equipment?.[String( row.refObjId )]?.bodies[body] !== undefined;
+							socketWarm = suitSocketParts( equipment, fits, candidate =>
 								assembleEquipmentAppearance( {
 									resource,
 									dress: published.dress,
@@ -485,7 +536,7 @@ export function createActorAppearance( owner: ActorOwner ) {
 									avatars,
 									hwanHair,
 									mounted: entity.mountedOn !== undefined,
-									weaponHidden,
+									weaponHidden: hidden,
 									attachmentsHidden,
 									fortressIndex,
 									player,
@@ -532,10 +583,14 @@ export function createActorAppearance( owner: ActorOwner ) {
 					);
 					// A character never drawn before waits unseen for its parts
 					// instead of showing its bare body (outfitWait); one already
-					// drawn keeps its previous look (fallback).
-					let failing = false;
-					for ( const part of worn ) if ( !failing && resources.failed( part.model ) ) failing = true;
-					if ( !ready && !output.displayed.has( entity.gid ) && outfitWait( entity.gid, failing, seconds ) ) {
+					// drawn keeps its previous look (fallback). The wait ends
+					// early only when a part can never arrive this page (gone);
+					// a retry wait holds it, as outfitWait's banner says.
+					let hopeless = false;
+					for ( const part of worn ) if ( !hopeless && resources.gone( part.model ) ) hopeless = true;
+					if (
+						!ready && !output.displayed.has( entity.gid ) && outfitWait( entity.gid, hopeless, seconds )
+					) {
 						return null;
 					}
 					if ( ready ) outfitWaits.delete( entity.gid );

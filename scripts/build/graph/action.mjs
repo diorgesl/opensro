@@ -44,12 +44,30 @@ cannot name in another worktree could not be checked there.
 */
 import path from "node:path";
 import { sha256Hex } from "../shared/hash.mjs";
+import { GAME_READ, SETTING_READ, VARIANT_READ, TOOLCHAIN_READ } from "./reads.mjs";
 
 const ACTION_KEY_FORMAT = "sro-action-key";
-// v1: inputs by relative name, code closures, env values, params.
-const ACTION_KEY_VERSION = 1;
+// v2: inputs by relative name, code closures, params. v1 also keyed the
+// raw values of declared variables; a setting is heard from the action's
+// reads instead (SETTING_ROOT), and no action declared one (#5412).
+const ACTION_KEY_VERSION = 2;
 // A missing input is keyed as this digest, so its later appearance misses.
 export const MISSING_DIGEST = "missing";
+// The root a discovered game read is recorded under (discoveredName).
+export const GAME_ROOT = "game";
+// The root a discovered setting read is recorded under (discoveredName).
+export const SETTING_ROOT = "setting";
+// The root a discovered toolchain read is recorded under (discoveredName).
+export const TOOLCHAIN_ROOT = "toolchain";
+// The root a discovered variant record read is recorded under (discoveredName).
+export const VARIANT_ROOT = "variant";
+// Each named read kind (reads.mjs) and the root an action records it under.
+const NAMED_ROOTS = Object.freeze( [
+	[ GAME_READ, GAME_ROOT ],
+	[ SETTING_READ, SETTING_ROOT ],
+	[ TOOLCHAIN_READ, TOOLCHAIN_ROOT ],
+	[ VARIANT_READ, VARIANT_ROOT ]
+] );
 
 /*
 ================
@@ -69,6 +87,9 @@ export function defineAction( spec ) {
 	if ( outputs.length === 0 ) throw new Error( `action ${spec.name}: declares no outputs` );
 	const inputs = relativeNames( spec.name, "input", spec.inputs ?? [] );
 	if ( inputs.length > 0 && !spec.inputRoot ) throw new Error( `action ${spec.name}: inputs need an inputRoot` );
+	if ( spec.env !== undefined ) {
+		throw new Error( `action ${spec.name}: declares env; a setting it reads is heard and keyed, read it instead` );
+	}
 	return {
 		name: spec.name,
 		inputRoot: spec.inputRoot ? path.resolve( spec.inputRoot ) : undefined,
@@ -76,7 +97,6 @@ export function defineAction( spec ) {
 		outputRoot: path.resolve( spec.outputRoot ),
 		outputs,
 		code: [ ...new Set( (spec.code ?? []).map( entry => path.resolve( entry ) ) ) ].sort(),
-		env: [ ...new Set( spec.env ?? [] ) ].sort(),
 		params: spec.params ?? null,
 		deps: [ ...new Set( spec.deps ?? [] ) ],
 		link: spec.link === true,
@@ -107,13 +127,50 @@ function discoverRoots( name, roots ) {
 
 /*
 ================
+namedRead
+
+The named read a discovered [root, name] records (NAMED_ROOTS), or
+undefined for a root of files.
+================
+*/
+export function namedRead( root, name ) {
+	const named = NAMED_ROOTS.find( ( [, kind] ) => kind === root );
+	return named ? named[0] + name : undefined;
+}
+
+/*
+================
+discoveredRead
+
+The read a recorded [root, name] stands for, as its run noted it: a
+named read (game, setting, toolchain, variant) or the file under the
+action's root; undefined for a root the action no longer names.
+================
+*/
+export function discoveredRead( action, root, name ) {
+	const named = namedRead( root, name );
+	if ( named ) return named;
+	const folder = action.discoverRoots?.[root];
+	return folder ? path.join( folder, ...name.split( "/" ) ) : undefined;
+}
+
+/*
+================
 discoveredName
 
 A discovered read as [root, relative name], or null when it lies outside
-every root of the action.
+every root of the action. A game read (reads.mjs GAME_READ) is
+[GAME_ROOT, its canonical game path] in every action: the game tree is
+every step's to read, by entry. A setting read is [SETTING_ROOT, the
+read] the same way: every step may read the build's settings. A toolchain
+read is [TOOLCHAIN_ROOT, its modules], a variant record answer
+[VARIANT_ROOT, "<variant>|<question>"] (NAMED_ROOTS).
 ================
 */
 export function discoveredName( action, file ) {
+	for ( const [prefix, root] of NAMED_ROOTS ) {
+		if ( file.startsWith( prefix ) ) return [ root, file.slice( prefix.length ) ];
+	}
 	const absolute = path.resolve( file );
 	for ( const [root, folder] of Object.entries( action.discoverRoots ?? {} ) ) {
 		const relative = path.relative( folder, absolute );
@@ -161,23 +218,21 @@ actionKey
 The action's key. hashInput( absolutePath ) returns a file's sha256 or
 undefined when it is missing (store.mjs passes the file hash cache);
 codeHashOf( entry ) the entry's closure hash (codeStamp.mjs codeHash).
-env is the environment the values are read from.
+No environment keys it: the settings an action reads are its reads.
 ================
 */
-export async function actionKey( action, { hashInput, codeHashOf, env = process.env } ) {
+export async function actionKey( action, { hashInput, codeHashOf } ) {
 	const inputs = [];
 	for ( const name of action.inputs ) {
 		inputs.push( [ name, (await hashInput( inputPath( action, name ) )) ?? MISSING_DIGEST ] );
 	}
 	const code = [];
 	for ( const entry of action.code ) code.push( await codeHashOf( entry ) );
-	const environment = action.env.map( variable => [ variable, env[variable] ?? null ] );
 	return sha256Hex( JSON.stringify( {
 		format: ACTION_KEY_FORMAT,
 		version: ACTION_KEY_VERSION,
 		inputs,
 		code,
-		environment,
 		params: action.params,
 		outputs: action.outputs
 	} ) );

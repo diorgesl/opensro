@@ -215,6 +215,178 @@ func TestJobSuitDressCancelsOnMove(t *testing.T) {
 
 /*
 ================
+assertJobDressCancelled
+
+Starts a wear on the fixture and hands back the frame captures: the
+bar clear goes to the wearer and every observer, the wearer's held
+item move closes with the silent refusal, and the suit stays put.
+================
+*/
+func assertJobDressCancelled(t *testing.T, rt *Runtime, c *enterworld.Character, act func()) {
+	t.Helper()
+	wear := encodeMove(t, wire.ItemMoveRequest{MovementType: wire.MoveTypeInventory, SourceSlot: jobTestSuitSlot, DestSlot: jobSuitSlot, Quantity: 1})
+	if out := rt.HandleItemMove(testDivision, c, wear); len(out.Frames) != 1 || out.Frames[0].Opcode != opJobDressBar {
+		t.Fatalf("dress began with %+v", out.Frames)
+	}
+	var own, peers []wire.Frame
+	rt.PushCharacterFrames = func(_, _ string, frames []wire.Frame) { own = append(own, frames...) }
+	rt.PushDivisionPeerFrames = func(_, _ string, frames []wire.Frame) { peers = append(peers, frames...) }
+	act()
+	gid := wire.NewWriter(4).U32(enterworld.ObjectIDForCharacter(c)).Payload()
+	if len(own) != 2 || own[0].Opcode != opJobDressCancel || !bytes.Equal(own[0].Payload, gid) ||
+		own[1].Opcode != wire.OpItemMoveResponse || !bytes.Equal(own[1].Payload, wire.EncodeItemMoveError(jobDressErrCancelled)) {
+		t.Fatalf("wearer got %+v", own)
+	}
+	if len(peers) != 1 || peers[0].Opcode != opJobDressCancel || !bytes.Equal(peers[0].Payload, gid) {
+		t.Fatalf("observers got %+v", peers)
+	}
+	if _, ok := inventoryRowAt(c, jobTestSuitSlot); !ok {
+		t.Fatal("the suit left its bag slot")
+	}
+}
+
+/*
+================
+TestJobSuitDressCancelsOnBattleEntry
+
+Entering battle - striking or being struck - gives up a suit move
+still on its dress bar, and the timer never fires.
+================
+*/
+func TestJobSuitDressCancelsOnBattleEntry(t *testing.T) {
+	rt, clock, c := jobFixture(t)
+	c.Job = domain.CharacterJob{Type: domain.JobTrader, Grade: 1, Alias: "Merchant"}
+	assertJobDressCancelled(t, rt, c, func() {
+		rt.enterBattleState(testDivision, c, clock.NowMs())
+	})
+	clock.now = clock.now.Add(jobDressSeconds * time.Second)
+	rt.advanceJobDresses(clock.NowMs())
+	if enterworld.DressedJob(c) != 0 {
+		t.Fatal("the timer fired after the battle entry")
+	}
+}
+
+/*
+================
+TestJobSuitDressCancelsOnSkillCommand
+
+A skill command handled during the dress bar gives the suit move up,
+whatever becomes of the cast.
+================
+*/
+func TestJobSuitDressCancelsOnSkillCommand(t *testing.T) {
+	rt, clock, c := jobFixture(t)
+	c.Job = domain.CharacterJob{Type: domain.JobTrader, Grade: 1, Alias: "Merchant"}
+	assertJobDressCancelled(t, rt, c, func() {
+		rt.HandleTargetInteract(testDivision, c, wire.SkillAction{ActionId: 2}.Encode())
+	})
+	clock.now = clock.now.Add(jobDressSeconds * time.Second)
+	rt.advanceJobDresses(clock.NowMs())
+	if enterworld.DressedJob(c) != 0 {
+		t.Fatal("the timer fired after the skill command")
+	}
+}
+
+/*
+================
+TestJobSuitDressCancelsOnFriendlyHeal
+
+A friend's heal landing on the wearer is a skill result on her: the
+reference server's result application clears the suit change on every
+player a result lands on, so the bar dies and the suit stays in the
+bag even though nothing hostile happened. The heal row is built by
+hand so the pin runs without shipped skill data.
+================
+*/
+func TestJobSuitDressCancelsOnFriendlyHeal(t *testing.T) {
+	rt, clock, c, _ := newCombatTestRuntime(t, 100000)
+	skill := enterworld.SkillRow{
+		ID:                  9100,
+		Codename:            "TEST_FRIEND_HEAL",
+		TargetRequired:      true,
+		ActionRange:         150,
+		RequiredWeaponKinds: [2]uint8{0xff, 0xff},
+		Group:               9100,
+		Consumption:         enterworld.SkillConsumption{Pinned: true},
+		Heal:                enterworld.SkillHeal{Present: true, HP: 50},
+		Targets:             enterworld.SkillTargets{Self: true, Ally: true, Party: true},
+	}
+	rt.deps.SkillData().(staticSkillSource)[skill.ID] = skill
+	c.Skills = append(c.Skills, skill.ID)
+	c.CurrentHP, c.CurrentMP = testInt64(40), testInt64(50000)
+
+	suit := &enterworld.ItemRef{RefObjID: 9101, Codename: "ITEM_CH_M_TRADE_TRADER_04", Country: 3,
+		TypeIDs: [4]int64{3, 1, 7, 1}, ReqQuadTypes: [4]int64{-1, -1, -1, -1}, RequiredSex: 2,
+		Combat: &enterworld.ItemCombatRef{}}
+	rt.deps.ItemReferences().(staticItemSource)[suit.Codename] = suit
+
+	m := *c
+	m.ID, m.Name = 4, "mate"
+	m.CurrentHP, m.CurrentMP = testInt64(1), testInt64(50000)
+	m.Job = domain.CharacterJob{Type: domain.JobTrader, Grade: 1, Alias: "Merchant"}
+	m.Skills = nil
+	m.MissionInventory = append(m.MissionInventory, enterworld.InventoryRow{Slot: int64(jobTestSuitSlot),
+		RefObjID: suit.RefObjID, Codename: suit.Codename, TypeFlags: suit.TypeFlags(), StackCount: 1})
+	world := *c.World
+	spawn := *world.Spawn
+	world.Spawn = &spawn
+	m.World = &world
+	deps := rt.deps.(*enterworld.Deps)
+	fixtureCharacters(deps.Characters)[testDivision] = append(
+		fixtureCharacters(deps.Characters)[testDivision], &m)
+	origin := rt.liveSpawn(simulation.WorldKey(testDivision, c.Name), c, clock.NowMs())
+	rt.Worlds.Update(
+		simulation.WorldKey(testDivision, m.Name),
+		func() simulation.WorldState { return simulation.SeedWorldState(&m) },
+		func(w *simulation.WorldState) { w.Spawn = origin; w.SpawnSet = true },
+	)
+
+	wear := encodeMove(t, wire.ItemMoveRequest{MovementType: wire.MoveTypeInventory, SourceSlot: jobTestSuitSlot, DestSlot: jobSuitSlot, Quantity: 1})
+	if out := rt.HandleItemMove(testDivision, &m, wear); len(out.Frames) != 1 || out.Frames[0].Opcode != opJobDressBar {
+		t.Fatalf("dress began with %+v", out.Frames)
+	}
+	var own, peers []wire.Frame
+	rt.PushCharacterFrames = func(_, name string, frames []wire.Frame) {
+		if name == m.Name {
+			own = append(own, frames...)
+		}
+	}
+	rt.PushDivisionPeerFrames = func(_, name string, frames []wire.Frame) {
+		if name == m.Name {
+			peers = append(peers, frames...)
+		}
+	}
+
+	r := rt.HandleTargetInteract(testDivision, c, wire.SkillAction{
+		ActionId: skill.ID, HasTarget: true, TargetGid: enterworld.ObjectIDForCharacter(&m),
+	}.Encode())
+	if r.DiagnosticRefusal != "" || len(r.Frames) == 0 || r.Frames[0].Payload[0] == 2 {
+		t.Fatalf("friendly heal refused %q frames %+v", r.DiagnosticRefusal, r.Frames)
+	}
+	if *m.CurrentHP <= 1 {
+		t.Fatalf("the heal never landed: hp %d", *m.CurrentHP)
+	}
+	gid := wire.NewWriter(4).U32(enterworld.ObjectIDForCharacter(&m)).Payload()
+	if len(own) != 2 || own[0].Opcode != opJobDressCancel || !bytes.Equal(own[0].Payload, gid) ||
+		own[1].Opcode != wire.OpItemMoveResponse || !bytes.Equal(own[1].Payload, wire.EncodeItemMoveError(jobDressErrCancelled)) {
+		t.Fatalf("wearer got %+v", own)
+	}
+	if len(peers) != 1 || peers[0].Opcode != opJobDressCancel || !bytes.Equal(peers[0].Payload, gid) {
+		t.Fatalf("observers got %+v", peers)
+	}
+	own, peers = nil, nil
+	clock.now = clock.now.Add(jobDressSeconds * time.Second)
+	rt.advanceJobDresses(clock.NowMs())
+	if enterworld.DressedJob(&m) != 0 || len(own) != 0 || len(peers) != 0 {
+		t.Fatalf("after the cancel: job %d frames %+v / %+v", enterworld.DressedJob(&m), own, peers)
+	}
+	if _, ok := inventoryRowAt(&m, jobTestSuitSlot); !ok {
+		t.Fatal("the suit left its bag slot")
+	}
+}
+
+/*
+================
 TestThiefDenScrollRefusesAnyoneButADressedThief
 
 Natively THIEFDEN answers 0x186A to anyone not dressed as a thief.
@@ -344,5 +516,129 @@ func TestJobAliasRefusesACharacterName(t *testing.T) {
 	}
 	if out := alias("Merchant"); out.Frames[0].Payload[0] != 1 || c.Job.Alias != "Merchant" {
 		t.Fatalf("a free alias refused: %x alias %q", out.Frames[0].Payload, c.Job.Alias)
+	}
+}
+
+/*
+================
+withdrawnAt
+
+The record of a thief or hunter who withdrew at ms (the native
+seven-day wait, as HandleJobWithdraw writes it).
+================
+*/
+func withdrawnAt(ms int64) domain.CharacterJob {
+	return domain.CharacterJob{RejoinAtMs: ms + jobRejoinWaitMs}
+}
+
+/*
+================
+TestJobWarRejoinWaitIsThirtyMinutes
+
+Natively a thief or hunter who withdrew waits seven days (0x24). With
+the Job War on (port-only, owner 2026-11-30) the wait is 30 minutes
+from the withdrawal, so players change sides between caravans; a wait
+already on the record is read the same way. SRO_JOB_CHANGE_COOLDOWN
+off lifts it for tests.
+================
+*/
+func TestJobWarRejoinWaitIsThirtyMinutes(t *testing.T) {
+	join := wire.NewWriter(5).U32(jobTestNpc).U8(domain.JobTrader).Payload()
+	setup := func(sinceWithdraw time.Duration) (*Runtime, *enterworld.Character) {
+		rt, clock, c := jobFixture(t)
+		level := int64(20)
+		c.Level = &level
+		c.Job = withdrawnAt(clock.Now().Add(-sinceWithdraw).UnixMilli())
+		return rt, c
+	}
+	rt, c := setup(30 * time.Minute)
+	if out := rt.HandleJobJoin(testDivision, c, join); !bytes.Equal(out.Frames[0].Payload, []byte{2, jobErrRejoinWait}) {
+		t.Fatalf("native: joined 30 min after withdrawing: %x", out.Frames[0].Payload)
+	}
+	rt, c = setup(29 * time.Minute)
+	rt.JobWar = newFakeJobWarHooks()
+	if out := rt.HandleJobJoin(testDivision, c, join); !bytes.Equal(out.Frames[0].Payload, []byte{2, jobErrRejoinWait}) {
+		t.Fatalf("job war: joined 29 min after withdrawing: %x", out.Frames[0].Payload)
+	}
+	rt, c = setup(30 * time.Minute)
+	rt.JobWar = newFakeJobWarHooks()
+	if out := rt.HandleJobJoin(testDivision, c, join); out.Frames[0].Payload[0] != 1 || c.Job.Type != domain.JobTrader {
+		t.Fatalf("job war: refused 30 min after withdrawing: %x", out.Frames[0].Payload)
+	}
+	rt, c = setup(time.Minute)
+	rt.JobWar = newFakeJobWarHooks()
+	rt.JobChangeCooldownOff = true
+	if out := rt.HandleJobJoin(testDivision, c, join); out.Frames[0].Payload[0] != 1 || c.Job.Type != domain.JobTrader {
+		t.Fatalf("cooldown off: refused a minute after withdrawing: %x", out.Frames[0].Payload)
+	}
+}
+
+/*
+================
+TestJobWarKeepsExpAndAliasAcrossAChange
+
+With the Job War on, withdrawing keeps the job's grade, experience and
+alias; joining the same league again gives them back (the join answer
+carries the grade and experience, and an alias answer the alias).
+Natively a withdrawal forgets them.
+================
+*/
+func TestJobWarKeepsExpAndAliasAcrossAChange(t *testing.T) {
+	join := wire.NewWriter(5).U32(jobTestNpc).U8(domain.JobTrader).Payload()
+	withdraw := wire.NewWriter(4).U32(jobTestNpc).Payload()
+	held := domain.CharacterJob{Type: domain.JobTrader, Grade: 3, Exp: 500, Alias: "Merchant"}
+
+	rt, _, c := jobFixture(t)
+	level := int64(20)
+	c.Level = &level
+	c.Job = held
+	rt.HandleJobWithdraw(testDivision, c, withdraw)
+	rt.HandleJobJoin(testDivision, c, join)
+	if c.Job.Grade != jobStartGrade || c.Job.Exp != 0 || c.Job.Alias != "" {
+		t.Fatalf("native: rejoined with %+v, want a fresh member", c.Job)
+	}
+
+	rt, _, c = jobFixture(t)
+	c.Level = &level
+	c.Job = held
+	rt.JobWar = newFakeJobWarHooks()
+	rt.HandleJobWithdraw(testDivision, c, withdraw)
+	if c.Job.Type != domain.JobNone || len(c.KeptJobs()) != 1 {
+		t.Fatalf("job war: after withdrawing job %+v kept %+v", c.Job, c.KeptJobs())
+	}
+	out := rt.HandleJobJoin(testDivision, c, join)
+	if c.Job.Type != domain.JobTrader || c.Job.Grade != 3 || c.Job.Exp != 500 || c.Job.Alias != "Merchant" {
+		t.Fatalf("job war: rejoined with %+v, want grade 3, 500 exp, Merchant", c.Job)
+	}
+	if !bytes.Equal(out.Frames[0].Payload, []byte{1, domain.JobTrader, 3, 0xf4, 0x01, 0, 0}) {
+		t.Fatalf("join answer = %x, want grade 3 and 500 exp", out.Frames[0].Payload)
+	}
+	if len(out.Frames) != 2 || out.Frames[1].Opcode != opJobAliasResponse ||
+		!bytes.Equal(out.Frames[1].Payload, wire.NewWriter(12).U8(1).U8(jobAliasModeCreate).Str("Merchant").Payload()) {
+		t.Fatalf("join frames = %+v, want the alias answer after the join", out.Frames)
+	}
+	if len(c.KeptJobs()) != 0 {
+		t.Fatalf("the kept job stayed after the return: %+v", c.KeptJobs())
+	}
+}
+
+/*
+================
+TestJobWarKeptAliasStaysTaken
+
+An alias waiting for its owner's return is still taken: another
+character may not claim it meanwhile.
+================
+*/
+func TestJobWarKeptAliasStaysTaken(t *testing.T) {
+	rt, _, c := jobFixture(t)
+	c.Job = domain.CharacterJob{Type: domain.JobTrader, Grade: 1}
+	away := testCharacter()
+	away.ID, away.Name = 44, "Berk"
+	away.KeepJob(domain.KeptJob{Type: domain.JobHunter, Grade: 2, Alias: "Shadow"})
+	rt.deps.(*enterworld.Deps).Characters = enterworld.StaticCharacterSource{testDivision: {c, away}}
+	out := rt.HandleJobAlias(testDivision, c, wire.NewWriter(11).U32(jobTestNpc).U8(jobAliasModeCreate).Str("shadow").Payload())
+	if !bytes.Equal(out.Frames[0].Payload[:2], []byte{2, jobErrAliasTaken}) || c.Job.Alias != "" {
+		t.Fatalf("a kept alias was taken: %x alias %q", out.Frames[0].Payload, c.Job.Alias)
 	}
 }

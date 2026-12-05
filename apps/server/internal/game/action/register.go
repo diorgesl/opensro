@@ -12,13 +12,17 @@ package action
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/macro"
+	"opensro.online/server/internal/game/restriction"
 	"opensro.online/server/internal/game/social/guild"
+	"opensro.online/server/internal/game/title"
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/transport"
 )
@@ -52,9 +56,23 @@ Register
 */
 func (rt *Runtime) Register(hub *transport.Hub) {
 	hub.Handle(opArenaDecision, rt.hubHandler(hub, rt.HandleArenaDecision))
+	hub.Handle(OpCaravanHireRequest, rt.hubHandler(hub, rt.HandleCaravanHire))
+	// 0x7FD2 attendance check-in (attendance.go; port-only, silent while off).
+	hub.Handle(wire.OpAttendanceCheckIn, rt.hubHandler(hub, rt.HandleAttendanceCheckIn))
+	// 0x7FDA Unique History (uniquehistory.go; port-only, silent while off).
+	hub.Handle(wire.OpUniqueHistoryRequest, rt.hubHandler(hub, rt.HandleUniqueHistoryRequest))
+	// 0x7FDB/0x7FDD title window ask and wear choice (titles.go;
+	// later-native titles on port-carried frames, game/title).
+	hub.Handle(title.OpTitleWindowRequest, rt.hubHandler(hub, rt.HandleTitleWindowRequest))
+	hub.Handle(title.OpTitleChoose, rt.hubHandler(hub, rt.HandleTitleChoose))
+	// 0x7FDC Dynamic Ranking (dynamicranking.go; port-only, silent while off).
+	hub.Handle(wire.OpDynamicRankingRequest, rt.hubHandler(hub, rt.HandleDynamicRankingRequest))
+	// 0x7554 SRO Macro settings (macro.go; port-only, silent while off).
+	hub.Handle(macro.OpRequest, rt.hubHandler(hub, rt.HandleMacroRequest))
 	rt.registerDeparture(hub)
 	rt.registerMall(hub)
 	rt.registerCrest(hub)
+	rt.registerAmmoReload(hub)
 	rt.registerMarket(hub)
 	hub.Handle(0x7341, rt.hubHandler(hub, rt.HandleBerserk))
 	hub.Handle(0x7495, rt.hubHandler(hub, rt.HandlePortal))
@@ -85,18 +103,18 @@ func (rt *Runtime) Register(hub *transport.Hub) {
 	hub.Handle(wire.OpCosBehaviorRequest, rt.hubHandler(hub, rt.HandleCosBehavior))
 	hub.Handle(0x77e7, rt.hubHandler(hub, rt.HandleRetailBuyback))
 	hub.Handle(opShopBuyback, rt.hubHandler(hub, rt.HandleBuyback))
-	hub.Handle(wire.OpItemMoveRequest, rt.hubHandler(hub, rt.HandleItemMove))
-	hub.Handle(wire.OpExchangeRequest, rt.hubHandler(hub, rt.HandleExchangeRequest))
+	hub.Handle(wire.OpItemMoveRequest, rt.dropRestrictedHandler(hub, rt.HandleItemMove))
+	hub.Handle(wire.OpExchangeRequest, rt.restrictedHandler(hub, transport.CommandRestrictionTrade, rt.HandleExchangeRequest))
 	hub.Handle(wire.OpExchangeConfirm, rt.hubHandler(hub, rt.HandleExchangeConfirm))
 	hub.Handle(wire.OpExchangeApprove, rt.hubHandler(hub, rt.HandleExchangeApprove))
 	hub.Handle(wire.OpExchangeCancel, rt.hubHandler(hub, rt.HandleExchangeCancel))
-	hub.Handle(wire.OpStallCreate, rt.hubHandler(hub, rt.HandleStallCreate))
+	hub.Handle(wire.OpStallCreate, rt.restrictedHandler(hub, transport.CommandRestrictionTrade, rt.HandleStallCreate))
 	hub.Handle(wire.OpStallClose, rt.hubHandler(hub, rt.HandleStallClose))
-	hub.Handle(wire.OpStallVisit, rt.hubHandler(hub, rt.HandleStallVisit))
+	hub.Handle(wire.OpStallVisit, rt.restrictedHandler(hub, transport.CommandRestrictionTrade, rt.HandleStallVisit))
 	hub.Handle(wire.OpStallLeave, rt.hubHandler(hub, rt.HandleStallLeave))
 	hub.Handle(wire.OpStallBuy, rt.hubHandler(hub, rt.HandleStallBuy))
 	hub.Handle(wire.OpStallEdit, rt.hubHandler(hub, rt.HandleStallEdit))
-	hub.Handle(wire.OpStallNetworkSearch, rt.hubHandler(hub, rt.HandleStallNetworkSearch))
+	hub.Handle(wire.OpStallNetworkSearch, rt.restrictedHandler(hub, transport.CommandRestrictionTrade, rt.HandleStallNetworkSearch))
 	hub.Handle(wire.OpStallNetworkBuy, rt.hubHandler(hub, rt.HandleStallNetworkBuy))
 	hub.Handle(wire.OpTargetInteract, rt.hubHandler(hub, rt.HandleTargetInteract))
 	hub.Handle(wire.OpItemUseRequest, rt.hubHandler(hub, rt.HandleItemUse))
@@ -106,6 +124,7 @@ func (rt *Runtime) Register(hub *transport.Hub) {
 	hub.Handle(wire.OpCosRideRequest, rt.hubHandler(hub, rt.HandleCosRide))
 	hub.Handle(opCosCancelRequest, rt.hubHandler(hub, rt.HandleCosCancel))
 	hub.Handle(opCosTerminateRequest, rt.hubHandler(hub, rt.HandleCosTerminate))
+	hub.Handle(opCosSellRequest, rt.hubHandler(hub, rt.HandleCosSell))
 	hub.Handle(wire.OpLocalRebirthRequest, rt.hubHandlerPrepared(hub, rt.HandleLocalRebirth, rt.prepareLocalRebirth))
 	hub.Handle(wire.OpVisualFlagsRequest, rt.hubHandler(hub, rt.HandleVisualFlags))
 	// 0x745A object select/interact rides its own glue (select.go): its
@@ -114,6 +133,9 @@ func (rt *Runtime) Register(hub *transport.Hub) {
 	rt.registerObjectSelect(hub)
 	// 0x7753 toggles Capture the Flag registration (flagwar.go).
 	hub.Handle(wire.OpFlagWarRegisterRequest, rt.hubHandler(hub, rt.HandleFlagWarRegister))
+	// 0x74D3 applies for or cancels a Battle Arena application
+	// (battlearena.go; port-only, silent while SRO_BATTLE_ARENA is off).
+	hub.Handle(wire.OpBattleArenaRequest, rt.hubHandler(hub, rt.HandleBattleArenaRequest))
 	// 0x74B3 releases only the exact selection recorded by 0x745A and
 	// answers retail's 0xB4B3 mode-1 close sweep.
 	rt.registerTargetRelease(hub)
@@ -124,6 +146,16 @@ func (rt *Runtime) Register(hub *transport.Hub) {
 	rt.registerStorage(hub)
 	rt.registerNpcDialogResponse(hub)
 	hub.Handle(wire.OpRebirthPointAppointRequest, rt.hubHandler(hub, rt.HandleRebirthPointAppointment))
+	// 0x34C6 is the party leader's summon into an instanced world
+	// (party_summon.go; the later client's staged request bytes).
+	hub.Handle(opPartySummonRequest, rt.hubHandler(hub, rt.HandlePartySummon))
+	// 0x751D/0x7519/0x751B/0x751C are the Forgotten World attendants'
+	// instance exit and party recall (temple_attendant.go; behind
+	// SRO_FORGOTTEN_WORLD_ENTRY, silent while off).
+	hub.Handle(opTempleAttendantExit, rt.hubHandler(hub, rt.HandleTempleAttendantExit))
+	hub.Handle(opTempleRecallRosterRequest, rt.hubHandler(hub, rt.HandleTempleRecallRoster))
+	hub.Handle(opTempleRecallPickRequest, rt.hubHandler(hub, rt.HandleTempleRecallPick))
+	hub.Handle(opTempleRecallAnswerRequest, rt.hubHandler(hub, rt.HandleTempleRecallAnswer))
 	// Gacha's roll request shares this runtime's selected NPC, inventory
 	// authority and per-division operation lock. Generic 0x7338 is registered
 	// above by the NPC owner, never conditionally by this child feature.
@@ -171,6 +203,53 @@ conversation hold no pending answer and stay silent.
 */
 func (rt *Runtime) hubHandler(hub *transport.Hub, op opFunc) transport.HandlerFunc {
 	return rt.hubHandlerPrepared(hub, op, nil)
+}
+
+/*
+================
+restrictedHandler
+
+The command-restriction gate at the message door: while the session
+carries the named restriction, the request dies here after the
+restriction notice (restriction.Report), before any binding or scene
+work, as the native check drops the request in the server's message
+handling. The exchange request, the stall's creation and its visit,
+and the Open Market's opening answer to the trade kind.
+================
+*/
+func (rt *Runtime) restrictedHandler(hub *transport.Hub, kind uint8, op opFunc) transport.HandlerFunc {
+	inner := rt.hubHandler(hub, op)
+	return func(s *transport.Session, opcode uint16, payload []byte) {
+		if restriction.Report(s, kind) {
+			return
+		}
+		inner(s, opcode, payload)
+	}
+}
+
+/*
+================
+dropRestrictedHandler
+
+The item move's restriction gate: only the ground drop arm answers
+to the trade kind - the gold drop the same request carries stays
+open (the native gold-drop routine never makes the restriction
+check), as do the bag, storage and companion moves. The move kind is
+the wire's own peek (wire.ItemMoveType); an unreadable request falls
+through to the handler, which refuses it as it refuses every
+malformed move.
+================
+*/
+func (rt *Runtime) dropRestrictedHandler(hub *transport.Hub, op opFunc) transport.HandlerFunc {
+	inner := rt.hubHandler(hub, op)
+	return func(s *transport.Session, opcode uint16, payload []byte) {
+		if moveType, ok := wire.ItemMoveType(payload); ok &&
+			moveType == wire.MoveTypeGroundDrop &&
+			restriction.Report(s, transport.CommandRestrictionTrade) {
+			return
+		}
+		inner(s, opcode, payload)
+	}
 }
 
 /*
@@ -245,6 +324,7 @@ func (rt *Runtime) hubHandlerPrepared(hub *transport.Hub, op opFunc, prepare opP
 			result = op(divisionID, character, payload)
 		}
 		if result.DiagnosticRefusal != "" {
+			rt.countDiagnosticRefusal(result.DiagnosticRefusal)
 			log.Debugf(
 				"action: 0x%04X refused for %s: %s",
 				opcode, character.Name, result.DiagnosticRefusal,
@@ -266,6 +346,42 @@ func (rt *Runtime) hubHandlerPrepared(hub *transport.Hub, op opFunc, prepare opP
 			}
 		}
 	}
+}
+
+/*
+================
+countDiagnosticRefusal
+
+Counts one DiagnosticRefusal reason for /transport/metrics (#4222). The
+live server used to drop these: a refused pet order left no 0xB69E and
+no log line, so the next report could not name its cause. Reasons must
+stay fixed literals (no Sprintf or per-request interpolation): the map
+never forgets a key, so a growing vocabulary would grow forever.
+================
+*/
+func (rt *Runtime) countDiagnosticRefusal(reason string) {
+	if reason == "" {
+		return
+	}
+	entry, _ := rt.diagnosticRefusalTotals.LoadOrStore(reason, &atomic.Uint64{})
+	entry.(*atomic.Uint64).Add(1)
+}
+
+/*
+================
+DiagnosticRefusalCounters
+
+The metrics' diagnostic_refusals block: each DiagnosticRefusal reason
+seen since start, counted once per refused request.
+================
+*/
+func (rt *Runtime) DiagnosticRefusalCounters() map[string]uint64 {
+	out := make(map[string]uint64)
+	rt.diagnosticRefusalTotals.Range(func(key, value any) bool {
+		out[key.(string)] = value.(*atomic.Uint64).Load()
+		return true
+	})
+	return out
 }
 
 /*
@@ -332,10 +448,8 @@ hold (#1613: an attacker's observer got a killed rider's dismount).
 ================
 */
 func frameSourceGID(defaultSourceGID uint32, f wire.Frame) uint32 {
-	if f.Opcode == wire.OpCosRideState {
-		if rider, ok := wire.CosRideStateRider(f.Payload); ok {
-			return rider
-		}
+	if rider, ok := wire.FrameRideRider(f.Opcode, f.Payload); ok {
+		return rider
 	}
 	if f.Opcode == wire.OpObjectDespawn && len(f.Scope) == 1 && !f.Scope[0].Visible {
 		gid := f.Scope[0].GID
@@ -381,7 +495,7 @@ The game lane's frames as the transport queues them, scope changes included.
 func transportFrames(frames []wire.Frame) []transport.Frame {
 	batch := make([]transport.Frame, len(frames))
 	for i, f := range frames {
-		batch[i] = transport.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, Scope: transport.ScopeChanges(f.Scope)}
+		batch[i] = transport.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, OnceKey: f.OnceKey, Scope: transport.ScopeChanges(f.Scope)}
 	}
 	return batch
 }

@@ -237,7 +237,7 @@ func (rt *Runtime) armElementalFactsSession(key petOwnerKey, state *petSession, 
 		})
 		facts.expansionOK = len(facts.pets) > 0 && !rt.inFreeBattle(owner) &&
 			!wearsJobSuit(owner, rt.deps.ItemReferences()) &&
-			domain.CharacterWorldInstance(owner) == domain.DefaultWorldInstance
+			petExpansionWorld(owner)
 	}
 	guard.Release()
 	if facts.ownerViable {
@@ -379,7 +379,7 @@ func (rt *Runtime) elementalWalkRefused(division string, owner *enterworld.Chara
 		admitted = !owner.DeletePending && enterworld.CharacterAlive(owner) && hasElementalCandidate(owner, q)
 		if admitted {
 			expansionOK = !rt.inFreeBattle(owner) && !wearsJobSuit(owner, rt.deps.ItemReferences()) &&
-				domain.CharacterWorldInstance(owner) == domain.DefaultWorldInstance
+				petExpansionWorld(owner)
 		}
 	})
 	if !admitted || !expansionOK {
@@ -565,9 +565,6 @@ func (rt *Runtime) wolfExecuteAttack(division string, owner *enterworld.Characte
 	if len(targets) == 0 {
 		return
 	}
-	if step, ok := rt.wolfCompanion(division, owner, gid, now); ok {
-		rt.wolfKitAttack(step, actor, targets)
-	}
 	step, skill, level, ok := rt.wolfSource(division, owner, gid, now)
 	if !ok || actor == 1 && skill.Option < 2 {
 		return
@@ -631,9 +628,9 @@ func (rt *Runtime) wolfExecuteVictim(step petCombatStep, skill companion.SkillDe
 		return
 	}
 	mob := *target.monster
-	unique := mob.Rarity()&0x0f == 3 || mob.Rarity()&0x0f == 8
+	unique := mob.IsUnique()
 	threshold := companion.ExecutionThreshold(skill, level, petTargetBleeds(mob))
-	if unique || mob.CurrentHP == 0 || float64(mob.CurrentHP)*100 >= float64(mob.Ref.MaxHP)*threshold {
+	if unique || mob.CurrentHP == 0 || float64(mob.CurrentHP)*100 >= float64(mob.EffectiveMaxHP())*threshold {
 		return
 	}
 	rt.wolfBonusHit(step, mob, mob.CurrentHP, "wolf-execute")

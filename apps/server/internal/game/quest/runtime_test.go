@@ -28,7 +28,7 @@ func testRuntime(t *testing.T) *Runtime {
 	rt, err := NewRuntime(&enterworld.Deps{}, loadTestDefinitions(t),
 		func(character *enterworld.Character, expDelta, skillExpDelta int64, sourceGid uint32) ([]wire.Frame, bool) {
 			return []wire.Frame{{Opcode: wire.OpExpUpdate, Payload: []byte{byte(expDelta)}}}, true
-		})
+		}, nil)
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -49,7 +49,7 @@ func potionInventory(count int64) []enterworld.InventoryRow {
 func TestNewRuntimeRefusesExpRewardWithoutGranter(t *testing.T) {
 	clientdata.RequireGameData(t)
 	t.Parallel()
-	_, err := NewRuntime(&enterworld.Deps{}, loadTestDefinitions(t), nil)
+	_, err := NewRuntime(&enterworld.Deps{}, loadTestDefinitions(t), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "QNO_EU_TUTORIAL_1") {
 		t.Fatalf("the chef definition pays exp; a nil granter must refuse naming it, got %v", err)
 	}
@@ -138,6 +138,42 @@ func TestHandleGiveUpAbandons(t *testing.T) {
 	}
 }
 
+/*
+================
+TestHandleGiveUpRefusesDuringNpcConversation
+
+An open NPC conversation holds the quest: the give-up refuses and
+the active record stands. Once the conversation ends, the same
+give-up abandons as usual.
+================
+*/
+func TestHandleGiveUpRefusesDuringNpcConversation(t *testing.T) {
+	clientdata.RequireGameData(t)
+	t.Parallel()
+	rt := testRuntime(t)
+	character := questCharacter()
+	if _, err := rt.StartQuest(character, "QTUTORIAL_CH"); err != nil {
+		t.Fatal(err)
+	}
+	inConversation := true
+	rt.InNpcConversation = func(*enterworld.Character) bool { return inConversation }
+
+	if _, err := rt.HandleGiveUp(character, u32le(2)); err == nil || !strings.Contains(err.Error(), "NPC conversation") {
+		t.Fatalf("give-up during an NPC conversation = %v, want a conversation refusal", err)
+	}
+	if len(character.ActiveQuests) != 1 {
+		t.Fatalf("active list = %+v, want the quest kept", character.ActiveQuests)
+	}
+
+	inConversation = false
+	if _, err := rt.HandleGiveUp(character, u32le(2)); err != nil {
+		t.Fatalf("give-up after the conversation ended: %v", err)
+	}
+	if len(character.ActiveQuests) != 0 {
+		t.Fatal("give-up after the conversation ended must remove the active record")
+	}
+}
+
 func TestHandleGiveUpRefusals(t *testing.T) {
 	clientdata.RequireGameData(t)
 	t.Parallel()
@@ -186,6 +222,37 @@ func TestHandleRewardSelectTurnsIn(t *testing.T) {
 	// Inventory receipts, quest removal, then the native success cue.
 	if len(result.Frames) != 5 || !bytes.Equal(result.Frames[3].Payload, EncodeQuestUpdateComplete(29)) || result.Frames[4].Opcode != 0xb29a || !bytes.Equal(result.Frames[4].Payload, []byte{1, 29, 0, 0, 0}) {
 		t.Fatalf("frames = %+v, want inventory, op-3 complete and B29A success", result.Frames)
+	}
+}
+
+/*
+================
+TestHandleRewardSelectResuscitationKeepsThePartialGroup
+
+The resuscitation exchange pays per complete group of hearts: with
+25 held, two groups are exchanged and the partial group of five
+stays in the bag - the take-all pay of a counting gathering does
+not reach it.
+================
+*/
+func TestHandleRewardSelectResuscitationKeepsThePartialGroup(t *testing.T) {
+	clientdata.RequireGameData(t)
+	t.Parallel()
+	rt := testRuntime(t)
+	character := questCharacter()
+	character.MissionInventory = potionInventory(25)
+	if _, err := rt.StartQuest(character, "QSP_ALL_POTION_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rt.HandleRewardSelect(character, u32le(29)); err != nil {
+		t.Fatalf("HandleRewardSelect: %v", err)
+	}
+	if len(character.ActiveQuests) != 0 {
+		t.Fatal("turn-in must remove the active record")
+	}
+	if held := captureItemCount(character, "ITEM_QSP_ALL_POTION_1_02"); held != 5 {
+		t.Fatalf("hearts left = %d, want the partial group (5)", held)
 	}
 }
 
@@ -271,11 +338,16 @@ func TestHandleRewardSelectRefusals(t *testing.T) {
 	rt := testRuntime(t)
 	character := questCharacter()
 
-	if _, err := rt.HandleRewardSelect(character, u32le(0x7fffffff)); err == nil {
-		t.Fatal("an unknown id must refuse")
+	if result, err := rt.HandleRewardSelect(character, u32le(0x7fffffff)); err != nil || len(result.Frames) != 1 || !bytes.Equal(result.Frames[0].Payload, []byte{2, rewardRefusalUnknown}) {
+		t.Fatalf("an unknown id must answer the unknown refusal: %v %+v", err, result.Frames)
 	}
 	if _, err := rt.HandleRewardSelect(character, u32le(2)); err == nil {
 		t.Fatal("a kind-1 quest cannot compose 0x729A - refuse")
+	}
+	if def, ok := rt.Defs.ByCodename("QNO_CH_SHAMAN_1"); ok {
+		if result, err := rt.HandleRewardSelect(character, u32le(def.RefID)); err != nil || len(result.Frames) != 1 || !bytes.Equal(result.Frames[0].Payload, []byte{2, rewardRefusalCount}) {
+			t.Fatalf("a selection quest without its pick must answer the count refusal: %v %+v", err, result.Frames)
+		}
 	}
 	character.MissionInventory = potionInventory(3)
 	if _, err := rt.StartQuest(character, "QSP_ALL_POTION_1"); err != nil {

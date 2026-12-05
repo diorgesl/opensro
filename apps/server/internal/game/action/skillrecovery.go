@@ -44,6 +44,7 @@ func (rt *Runtime) acceptSupportSkill(
 	character, snapshot *enterworld.Character,
 	cast wire.SkillAction,
 	skill enterworld.SkillRow,
+	now int64,
 ) OpResult {
 	result, _ := rt.acceptSupportSkillPhase(
 		division,
@@ -51,7 +52,7 @@ func (rt *Runtime) acceptSupportSkill(
 		snapshot,
 		cast,
 		skill,
-		rt.Now().UnixMilli(),
+		now,
 		nil,
 		rt.handlerDoors(),
 	)
@@ -105,7 +106,7 @@ func (rt *Runtime) acceptSupportSkillPhase(
 	partyOverTime := overTime && !skill.TargetRequired
 	supported := skill.Recovery.SelfFlatPinned || cure || targeted || partyHeal || lowestHeal || partyResu || partyOverTime
 	selfHealOnly := skill.Recovery.SelfFlatPinned && !cure && !targeted
-	casterReady := enterworld.SkillLearned(snapshot, skill.ID) &&
+	casterReady := enterworld.SkillUsable(snapshot, skill) &&
 		enterworld.CharacterAlive(snapshot)
 
 	if !supported || skill.ChainSub || cast.HasGroundTarget || !casterReady ||
@@ -175,7 +176,7 @@ func (rt *Runtime) acceptSupportSkillPhase(
 		var refusal uint16
 		if !doors.update(character, "prepare-self-recovery", func() bool {
 			if !enterworld.CharacterAlive(character) ||
-				!enterworld.SkillLearned(character, skill.ID) {
+				!enterworld.SkillUsable(character, skill) {
 				return false
 			}
 
@@ -250,7 +251,7 @@ func (rt *Runtime) acceptSupportSkillPhase(
 	selfThreat := makeSkillHealingThreat(division, character, character, skill)
 
 	if !doors.update(character, "skill-self-recovery", func() bool {
-		if !enterworld.CharacterAlive(character) || !enterworld.SkillLearned(character, skill.ID) {
+		if !enterworld.CharacterAlive(character) || !enterworld.SkillUsable(character, skill) {
 			return false
 		}
 
@@ -316,7 +317,8 @@ func (rt *Runtime) acceptSupportSkillPhase(
 				recipients = append(recipients, rt.findCharacterByGid(division, gid))
 			}
 		}
-		curePublic = append(curePublic, rt.installHealsOverTime(division, character, skill, recipients, now, doors)...)
+		installed, _ := rt.installHealsOverTime(division, character, skill, recipients, healCast, false, now, doors)
+		curePublic = append(curePublic, installed...)
 	case partyResu:
 		cureRecipients = append(cureRecipients, rt.proposePartyResurrection(division, snapshot, skill, party, now)...)
 	case partyHeal:
@@ -347,6 +349,10 @@ func (rt *Runtime) acceptSupportSkillPhase(
 			var applied bool
 			healingThreat.amount = hp + mp
 			frame, applied = rt.applySkillRecovery(division, recipient, hp, mp)
+			if applied {
+				// A result landing on the wearer ends a suit change.
+				rt.cancelJobDress(division, recipient)
+			}
 			return applied
 		}) {
 			return OpResult{DiagnosticRefusal: "recovery-commit-refused"}, skillCastRefused
@@ -389,12 +395,11 @@ func (rt *Runtime) acceptSupportSkillPhase(
 
 	lifetime, _ := skill.ActionLifecycleMs()
 	if release != nil {
-		started := release.releaseAtMs - int64(skill.ActionCastingTimeMs) - 1
 		rt.queueSkillFinalize(
 			division,
 			snapshot.Name,
 			enterworld.ObjectIDForCharacter(snapshot),
-			max(now+1, started+int64(lifetime)),
+			release.castCloseAtMs(now, skill.ActionCastingTimeMs, rt.wolfHowlActionMs(division, snapshot, skill.ActionDurationMs, false)),
 			wire.SkillCastFinalizeFrame(token),
 		)
 
@@ -522,6 +527,10 @@ func (rt *Runtime) applyPartyHeal(request partyHealRequest) []RecipientFrames {
 			var applied bool
 			healingThreat.amount = hp + mp
 			frame, applied = rt.applySkillRecovery(division, member, hp, mp)
+			if applied {
+				// A result landing on the wearer ends a suit change.
+				rt.cancelJobDress(division, member)
+			}
 			return applied
 		}) {
 			continue

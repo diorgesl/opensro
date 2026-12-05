@@ -23,12 +23,14 @@ import { assembleAvatar, primSlot } from "./buildAvatar.mjs";
 import { avatarToGlb } from "./exportGlb.mjs";
 import { parseCompound } from "../world/objects/compound.mjs";
 import { parseJmxResourceBsr } from "../world/objects/formats.mjs";
+import { materialBsrModifiers } from "../shared/bsrModifiers.mjs";
 import { parseAttachPartLink, parseBsk, parseCharacterBsr } from "./formats.mjs";
 import { characterMaterialVariants } from "./materialVariants.mjs";
 import { loadDataAsset } from "../shared/jmxAssetIO.mjs";
 import { loadOptionalDataAsset } from "../shared/optionalDataAsset.mjs";
 import { qinshiTombBranchFallback } from "../shared/qinshiTomb.mjs";
-import { AMBIENT_MODIFIER_KIND } from "./equipmentParticles.mjs";
+import { AMBIENT_MODIFIER_KIND, ANIMATION_MODIFIER_KIND } from "./equipmentSources.mjs";
+import { authoredAnimationBindings } from "./authoredAnimationBindings.mjs";
 import { publicAssetsRoot } from "../world/paths.mjs";
 
 const publicAssets = publicAssetsRoot;
@@ -134,16 +136,27 @@ pieces: [{ part, itemBsrPath }]; returns a manifest entry { glb, parts, covers }
 or null when nothing was bindable. `tag` is the log prefix ("dress"/"weapon").
 write( diskPath, bytes, publicPath ) publishes the GLB (writeIntoPublicTreeSync
 by default); a caller that post-processes the bytes holds them instead.
+ownModifiers publishes each mesh's own BSR material and texture modifiers
+(the Devil's Spirit robe's alpha-blended, scrolling smoke drew from them,
+#4407). Every set takes the rule by default since the all-item fix
+(#4753): its census found no v1.150 item BSR carrying such a modifier, so
+a set without one publishes byte for byte what the environment-only rule
+did, and a caller can still pass false to reproduce that.
 ================
 */
 export async function buildItemSetGlb(
-	{ tag, key, donor, donorSkel, pieces, outSubdir, write = writeIntoPublicTreeSync }
+	{ tag, key, donor, donorSkel, pieces, outSubdir, write = writeIntoPublicTreeSync, ownModifiers = true }
 ) {
 	// Resolve every piece's item .bsr -> skinned mesh paths + material set + cover keys.
 	const meshPaths = [];
 	const materialSetPaths = [];
 	const partByMesh = new Map();
 	const environmentByMesh = new Map();
+	// Per-mesh material, texture and multi-texture modifiers of the item's own
+	// BSR (CRTModMtrl and its texture kin), as an entity BSR publishes them
+	// (compileBsrVisual): a material-pass record drives only its BMT subset, as
+	// the Devil's Spirit robe's alpha-blended, scrolling smoke (#4407).
+	const modifiersByMesh = new Map();
 	// Per-mesh view of the ITEM's OWN skeleton (.bsk): parent links for the ancestor
 	// walk, full bones (incl. bind world) for bind-pose validation. Native item bone
 	// hierarchies resolve inside the item's own CRTBranch only - a wearer bone with the
@@ -192,6 +205,10 @@ export async function buildItemSetGlb(
 			meshPaths.push( meshPath );
 			partByMesh.set( meshPath, part );
 			environmentByMesh.set( meshPath, itemBsr.modifiers?.environmentModifiers ?? [] );
+			const modifiers = ownModifiers ? materialBsrModifiers( itemBsr.modifiers ) : undefined;
+			if ( modifiers && Object.values( modifiers ).some( list => list.length ) ) {
+				modifiersByMesh.set( meshPath, modifiers );
+			}
 			if ( itemSkelInfo ) itemSkelByMesh.set( meshPath, itemSkelInfo );
 			if ( attachBone ) attachByMesh.set( meshPath, attachBone );
 		}
@@ -218,6 +235,7 @@ export async function buildItemSetGlb(
 		meshPaths,
 		materialSetPaths,
 		environmentModifiersForMesh: meshPath => environmentByMesh.get( meshPath ) ?? [],
+		bsrModifiersForMesh: meshPath => modifiersByMesh.get( meshPath ),
 		noClips: true,
 		// A direct name match is only genuine if the item's own .bsk agrees with the
 		// donor on that bone's BIND POSE (same rig family). Item-private bones with
@@ -311,7 +329,10 @@ buildAuxiliarySet
 One resource drawn as its own animated handle: its private skeleton and
 BANs stay its own, attached under its .bsr skeleton socket. Rebinding these
 bones into the body would lose their motion. The entry carries the
-resource's ambient particle set, which rides the animated bones.
+resource's ambient particle set, which rides the animated bones, and its
+animation-keyed (kind 1) sets with the state bindings that select them:
+the handle is its own resource, so its sets fire on its own states (the
+fairy wings key state 0 and 7), as a booth's do.
 ================
 */
 export async function buildAuxiliarySet( bsrPath, glb, part ) {
@@ -322,10 +343,15 @@ export async function buildAuxiliarySet( bsrPath, glb, part ) {
 	// standSharesWalk: a one-motion part (one BAN for every state) still
 	// needs its stand clip, which the runtime starts it on.
 	const avatar = await assembleAvatar( bsrPath, { slotForMesh: () => `part:${part}`, standSharesWalk: true } );
+	// Bindings first: a state whose BAN no role exported adds its native role.
+	const animationBindings = await authoredAnimationBindings( bsr, avatar.clips, loadOptionalDataAsset );
 	const clips = avatar.clips.map( c => c.role );
 	if ( !clips.includes( "stand" ) ) throw Error( `Missing auxiliary initial track ${bsrPath}` );
 	writeIntoPublicTreeSync( path.join( publicAssets, glb.slice( "/assets/".length ) ), avatarToGlb( avatar ) );
-	const ambient = bsr.particleModifiers.filter( m => m.kind === AMBIENT_MODIFIER_KIND );
+	const particles = bsr.particleModifiers.filter( m =>
+		m.kind === AMBIENT_MODIFIER_KIND || m.kind === ANIMATION_MODIFIER_KIND
+	);
+	const animated = particles.some( m => m.kind === ANIMATION_MODIFIER_KIND );
 	return {
 		glb,
 		parts: [ part ],
@@ -334,7 +360,8 @@ export async function buildAuxiliarySet( bsrPath, glb, part ) {
 		bone: bsr.skeletonAttachBone,
 		clips,
 		environmentModifiers: bsr.environmentModifiers,
-		...(ambient.length ? { particleModifiers: ambient } : {})
+		...(particles.length ? { particleModifiers: particles } : {}),
+		...(animated ? { animationBindings, modifierSets: bsr.modifierSets } : {})
 	};
 }
 

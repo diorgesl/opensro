@@ -54,7 +54,8 @@ loadFortressCatalog
 
 siegefortress.txt's enabled rows: Service, FortressID, CodeName, the Korean
 name, NameStrID, the town gate, then the u16 pair at +0x78/+0x7A whose
-second member is MaxEntrance.
+second member is MaxEntrance, the bytes at +0x7C/+0x7D/+0x7E (the first
+the guard cap, the second the barricade cap) and the request fee at +0x80.
 ================
 */
 func loadFortressCatalog(dir string) ([]fortress.Catalog, error) {
@@ -78,12 +79,20 @@ func loadFortressCatalog(dir string) ([]fortress.Catalog, error) {
 		if err != nil {
 			return nil, fmt.Errorf("siegefortress row %d entrance limit", i+1)
 		}
+		guards, err := strconv.ParseUint(r[8], 10, 8)
+		if err != nil {
+			return nil, fmt.Errorf("siegefortress row %d guard limit", i+1)
+		}
+		barricades, err := strconv.ParseUint(r[9], 10, 8)
+		if err != nil {
+			return nil, fmt.Errorf("siegefortress row %d barricade limit", i+1)
+		}
 		fee, err := strconv.ParseUint(r[11], 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("siegefortress row %d request fee", i+1)
 		}
 		out = append(out, fortress.Catalog{ID: uint32(id), CodeName: r[2], MaxEntrance: uint32(maximum),
-			RequestFee: fee, OfficialNpc: r[13], TownGate: r[5]})
+			MaxGuards: uint8(guards), MaxBarricades: uint8(barricades), RequestFee: fee, OfficialNpc: r[13], TownGate: r[5]})
 	}
 	return out, nil
 }
@@ -184,9 +193,9 @@ The native teleport's siege branch. The destination gate's own building decides 
 rule: a fortress gate takes anyone not in a
 job suit while no war runs (the native war-entry check returns
 before its war checks when the server's war mode is clear); every other
-portal of the fortress takes only the owning guild
-(the native owner test) or an allied one (the allied test,
-fortress_allies.go).
+portal of the fortress takes only the holder's guild (a temporary
+holder while a capture stands) or one allied with it (the defender
+test, fortress_allies.go).
 ================
 */
 func (rt *Runtime) fortressEntry(division string, c *enterworld.Character, destination portalDestination, world instance.Definition) byte {
@@ -208,11 +217,9 @@ func (rt *Runtime) fortressEntry(division string, c *enterworld.Character, desti
 	if c.GuildID != nil {
 		guildID = *c.GuildID
 	}
-	if !rt.Fortresses.GuildOwns(division, fortressID, guildID) {
-		record, _ := rt.Fortresses.Get(division, fortressID)
-		if guildID == 0 || record.GuildID == 0 || !rt.Unions.Allied(division, record.GuildID, guildID) {
-			return portalFortressOwnersOnly
-		}
+	record, _ := rt.Fortresses.Get(division, fortressID)
+	if !rt.fortressDefender(division, record, guildID) {
+		return portalFortressOwnersOnly
 	}
 	return 0
 }
@@ -222,12 +229,14 @@ func (rt *Runtime) fortressEntry(division string, c *enterworld.Character, desti
 fortressWarEntry
 
 The native war-entry check past its war-mode test. The
-occupying guild needs no application; everyone else must have applied.
-Defenders (the holder: a temporary
-holder while one exists) may bring half of MaxEntrance; attackers the
-whole of it, or half once the fortress is occupied, and only after the
-post-capture wait. Each side counts the PCs already in the world's layer
-(siege slots 39 and 40).
+owning guild (the occupied-guild query, not the holder query) needs
+no application; everyone else must have applied - a capturing guild
+always has, so a temporary holder passes as an applicant. The side
+split is the holder's: defenders (the holder, a temporary one while
+one stands, and its allies) may bring half of MaxEntrance; attackers
+the whole of it, or half once the fortress has an owner, and only
+after the post-capture wait. Each side counts the PCs already in the
+world's layer (siege slots 39 and 40).
 ================
 */
 func (rt *Runtime) fortressWarEntry(division string, c *enterworld.Character, fortressID uint32) byte {
@@ -323,12 +332,27 @@ func (rt *Runtime) moveWorldMembership(division string, c *enterworld.Character,
 setCharacterWorld
 
 Writes the semantic world a PC now resides in. The default world is the
-absent value, so field characters keep their records unchanged.
+absent value, so field characters keep their records unchanged. An event
+membership belongs to the layer it was granted on: moving to any other
+world ends it, so the character data the destination sends already
+carries no team (the Battle Arena's team byte, battlearena_field.go).
 ================
 */
 func setCharacterWorld(c *enterworld.Character, world instance.ID) {
 	if c.World == nil {
 		c.World = &domain.CharacterWorld{}
+	}
+	if c.EventMembership != nil && c.EventMembership.ID != uint32(world) {
+		c.EventMembership = nil
+	}
+	// The return anchor belongs to the layer the transfer entered:
+	// arriving at the world the anchor points back to ends that
+	// membership, whichever exit carried the character there (the
+	// lane's return, a return scroll, a town rebirth, a GM warp).
+	// Clearing it in this write, not a later one, leaves no exit that
+	// strands it until the next login's repair (#5678).
+	if c.World.InstanceReturn != nil && uint32(world) == c.World.InstanceReturn.PackedInstance {
+		c.World.InstanceReturn = nil
 	}
 	if uint32(world) == domain.DefaultWorldInstance {
 		c.World.PackedInstance = nil

@@ -36,6 +36,8 @@ import type {
 	MarketRow,
 	MarketState
 } from "@/engine/contracts/market";
+import { MARKET_ARMOR_VALUES, MARKET_RARITY_VALUES } from "../../contracts/market";
+import { MAX_RECORDED_DEGRADATIONS } from "../session/degradation-record";
 import type { CommercePreview } from "./commerce";
 import { commerceInteger } from "./commerce";
 import { MARKET_CONTROL } from "./commerce-controls";
@@ -45,16 +47,24 @@ const MARKET_ANSWER_VERSION = 2;
 // An answer never exceeds this many bytes: 150 rows of previews at most.
 const MARKET_ANSWER_LIMIT = 1048576;
 // The server's bounds (publicstats market.go): a page of 15, at most 100
-// pages, a degree up to 11, a 64-character search.
+// pages, a degree up to 12, a 64-character search. The 12 ceiling is the
+// catalog's real maximum: enterworld derives degree from the equipment
+// item class ((class-1)/3 + 1) and the v1.150 item catalog's highest
+// tradeable equipment is ItemClass 34 - the fortress weapons
+// ITEM_FORT_FORTRESS_HAMMER_12 and ITEM_FORT_FORTRESS_AXE_12 - which is
+// degree 12; nothing reaches 13, so 13 still refuses (#4412).
 export const MARKET_PAGE_SIZE = 15;
 export const MARKET_MAX_PAGE = 100;
-export const MARKET_MAX_DEGREE = 11;
+export const MARKET_MAX_DEGREE = 12;
 export const MARKET_QUERY_LIMIT = 64;
 // A price the window accepts: twelve digits stays a safe integer and far
 // above any gold a character carries; the server judges the real bound.
 export const MARKET_PRICE_DIGITS = 12;
 const MARKET_MAX_PRICE = 999_999_999_999;
-// The rows of one list on the account page (game/market historyLimit).
+// The rows of one list on the account page: the wire's one row limit,
+// owned server-side (game/market WireRowLimit, the same number; the
+// two are pinned together by the server's pinned mine-answer fixture,
+// testdata/market_mine_max_fixture.json, #4111).
 const MARKET_ROW_LIMIT = 50;
 // The account page previews its listings and both offer lists in one
 // reference frame, so an item's preview slot runs up to three lists
@@ -114,6 +124,7 @@ const MARKET_REFUSALS = {
 	"cap": "You already have the most listings allowed. Items waiting in My listings count too.",
 	"own-listing": "That is your own listing.",
 	"not-tradeable": "That item cannot be traded.",
+	"magic-cube": "Empty the Magic Cube before listing it on the market.",
 	"funds": "You do not have enough to pay for it.",
 	"price": "Enter a price the market accepts.",
 	"no-character": "That character cannot pay.",
@@ -303,10 +314,12 @@ export function marketRequestPayload( request: MarketRequest ): Uint8Array {
 				body.race = request.race;
 			}
 			if ( request.rarity ) {
-				if ( request.rarity !== "sealed" && request.rarity !== "normal" ) {
-					throw Error( "Invalid market rarity" );
-				}
+				if ( !MARKET_RARITY_VALUES.includes( request.rarity ) ) throw Error( "Invalid market rarity" );
 				body.rarity = request.rarity;
+			}
+			if ( request.armor ) {
+				if ( !MARKET_ARMOR_VALUES.includes( request.armor ) ) throw Error( "Invalid market armor" );
+				body.armor = request.armor;
 			}
 			if ( request.currency ) body.currency = request.currency;
 			if ( request.sort ) body.sort = request.sort;
@@ -438,6 +451,10 @@ export function createMarket( preview: ( row: CommercePreview ) => InventoryItem
 	let events: readonly MarketEvent[] = [];
 	let pending: MarketOp | null = null, pendingTo: MarketDestination | "" = "", deadline = 0, sequence = 0;
 	let eventSequence = 0;
+	// The contained answers already handed to the lane for reporting:
+	// one incident per distinct message, so a repeated mismatch cannot
+	// flood the Agent (receiveContained).
+	const reportedRejections = new Set<string>();
 
 	/*
 	================
@@ -547,7 +564,7 @@ export function createMarket( preview: ( row: CommercePreview ) => InventoryItem
 		events = [ ...events, ...decoded ].slice( -MARKET_EVENT_LIMIT );
 	};
 
-	return {
+	const machine = {
 		/*
 		================
 		request
@@ -624,6 +641,7 @@ export function createMarket( preview: ( row: CommercePreview ) => InventoryItem
 					offersOut: decodeList( m.offersOut, decodeOffer ),
 					purchases: decodeList( m.purchases, decodePurchase ),
 					silk: commerceInteger( m.silk ),
+					earnedSilk: commerceInteger( m.earnedSilk ),
 					warehouseGold: commerceInteger( m.warehouseGold, Number.MAX_SAFE_INTEGER ),
 					rules: {
 						feePercent: commerceInteger( rules.feePercent, 100 ),
@@ -654,6 +672,47 @@ export function createMarket( preview: ( row: CommercePreview ) => InventoryItem
 			}
 			pending = null;
 			pendingTo = "";
+		},
+		/*
+		================
+		receiveContained
+
+		The lane as the session runs it. This lane is port-only (op 20,
+		JSON, versioned), so a malformed answer can only be a version
+		skew or a server bug, never a desync of the world: it costs the
+		window its request in flight and tells it the market is closed,
+		exactly what the timeout path already settles for, and the
+		session plays on (#4111: an over-limit "mine" answer used to end
+		it). The native client likewise lets an opcode with no handler
+		end at its dispatcher - CPSMission_OnPacket (0x729C70) forwards
+		to the table dispatch (0x690BD0), which returns 0 for a miss at
+		0x690C02 and returns to the pump; nothing tears the session down
+		over content its handlers did not claim. receive stays strict
+		above, so the wire's shape is still pinned by the tests.
+
+		Contained is not silent: the error's message comes back once per
+		distinct message, and the lane files it as a client incident
+		(market_answer_rejected), or the next mismatch would be
+		invisible now that it no longer ends the session.
+		================
+		*/
+		receiveContained( payload: Uint8Array ): string | null {
+			try {
+				machine.receive( payload );
+				return null;
+			} catch ( error ) {
+				const op = pending ?? "search";
+				const to = pendingTo;
+				pending = null;
+				pendingTo = "";
+				notice = { op, ok: false, code: "unavailable", to, sequence: ++sequence };
+				const message = error instanceof Error ? error.message : String( error );
+				if ( reportedRejections.has( message ) || reportedRejections.size >= MAX_RECORDED_DEGRADATIONS ) {
+					return null;
+				}
+				reportedRejections.add( message );
+				return message;
+			}
 		},
 		/*
 		================
@@ -689,6 +748,7 @@ export function createMarket( preview: ( row: CommercePreview ) => InventoryItem
 			return { categories, browse, mine, pending, notice, events };
 		}
 	};
+	return machine;
 }
 
 /*

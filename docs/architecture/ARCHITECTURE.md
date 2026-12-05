@@ -46,13 +46,14 @@ Source layout: `cmd/` (services, operations, offline tools), `internal/`
 A direct-WebGPU TypeScript client built with Vite. It owns a WebGPU surface plus
 independent simulation and asset workers. Every runtime owner has exactly one
 parent, declared in `src/engine/ownership.json` and enforced by
-`pnpm verify:ownership`:
+`pnpm --filter @sro/client-next verify:ownership`:
 
 - the root owns frame scheduling and shutdown;
 - platform owns browser listeners and the viewport; input owns sequenced command batches;
 - simulation owns clocks, transport and session state, and authoritative entity/gameplay evolution;
 - assets own fetching, verified packs, bounded decoding and cancellation;
-- world and character presentation derive visual intent, never simulation truth;
+- world and character presentation derive visual intent, never simulation truth
+  ([CHARACTER_PRESENTATION.md](CHARACTER_PRESENTATION.md): the frame's stages, lanes and retention);
 - the renderer subtree owns scene resources, poses, the GPU device, surface and pass submission;
 - UI owns display intent; audio exclusively owns the AudioContext and playback.
 
@@ -66,7 +67,7 @@ used as test oracles live in `tests/fixtures/native/`.
 
 ## Asset pipeline (`scripts/`)
 
-Node and Python build steps that read the client extraction and
+Node and Python build steps that read the client's archives in place and
 produce the browser asset tree (content-addressed packs plus a verified
 manifest) and the server game-data projection. See
 [ASSET_PIPELINE.md](ASSET_PIPELINE.md).

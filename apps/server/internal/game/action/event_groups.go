@@ -10,7 +10,7 @@ already: the entered tail lists the active event groups and 0x3347
 
   - Halloween runs group 5. The later client decorates the towns through
     its world layer 5 (layerobjdef.txt, DECO); the build imports those
-    placements tagged with their layer (scripts/world_layer_import.py) and
+    placements tagged with their layer (scripts/content/world_layer_import.py) and
     the browser client draws a layer while its event group is active
     (foundation/world/world-layers.ts). Inference, recorded because no
     later client executable is available to read: a layer's id is its
@@ -26,6 +26,10 @@ already: the entered tail lists the active event groups and 0x3347
     stands the whole window; group 1 is on only during a snowfall
     (progression/christmas_snow.go), so its snow and its start and end
     lines come and go with each one, as the client was built for.
+
+  - The decoration alone (the Christmas switch in mode decoration)
+    runs group 7 and the town carols' group the whole window, and
+    never group 1: no event snow and no start or end lines.
 
   - So-Ok's Christmas Gift (the Christmas switch in mode so_ok_2006)
     runs the same two: group 1 on the winter event's snowfall timetable
@@ -124,6 +128,7 @@ const (
 	christmasWindow
 	sookChristmasSnowfall
 	sookChristmasWindow
+	christmasDecorationWindow
 )
 
 /*
@@ -143,6 +148,8 @@ func (rt *Runtime) seasonalSpanActive(span seasonalSpan, now time.Time) bool {
 		return rt.SoOkChristmas.SnowingAt(now)
 	case sookChristmasWindow:
 		return rt.SoOkChristmas.ActiveAt(now)
+	case christmasDecorationWindow:
+		return rt.ChristmasDecoration.ActiveAt(now)
 	}
 	return false
 }
@@ -155,8 +162,8 @@ Every seasonal event that drives event groups, in the order their
 changes go out.
 ================
 */
-func (rt *Runtime) seasonalGroups() [5]seasonalGroups {
-	return [5]seasonalGroups{
+func (rt *Runtime) seasonalGroups() [6]seasonalGroups {
+	return [6]seasonalGroups{
 		{enabled: rt.Halloween.Enabled(), span: halloweenWindow, groups: [2]uint32{HalloweenEventGroup}, count: 1, watch: &rt.halloweenGroups},
 		// The native group falls only during a snowfall (its snow and its
 		// start and end lines); the decoration stands the whole window.
@@ -167,6 +174,8 @@ func (rt *Runtime) seasonalGroups() [5]seasonalGroups {
 		// Christmas events never run together (progression/christmas_mode.go).
 		{enabled: rt.SoOkChristmas.Enabled(), span: sookChristmasSnowfall, groups: [2]uint32{ChristmasEventGroup}, count: 1, watch: &rt.sookChristmasSnow},
 		{enabled: rt.SoOkChristmas.Enabled(), span: sookChristmasWindow, groups: [2]uint32{ChristmasDecorationEventGroup, ChristmasTownCarolsEventGroup}, count: 2, watch: &rt.sookChristmasGroups},
+		// The decoration alone: the towns' layer and carols, no snow.
+		{enabled: rt.ChristmasDecoration.Enabled(), span: christmasDecorationWindow, groups: [2]uint32{ChristmasDecorationEventGroup, ChristmasTownCarolsEventGroup}, count: 2, watch: &rt.christmasDecorationGroups},
 	}
 }
 

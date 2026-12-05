@@ -24,7 +24,7 @@ import {
 } from "../../../../../scripts/lib/probeSession.mjs";
 import { resetMissionMovementFixture } from "../../../../../scripts/lib/missionMovementFixture.mjs";
 import { assertCharacterAllowed } from "../../../../../scripts/lib/probeCharacter.mjs";
-import { parseActivity, startActivity, WALK_RADIUS } from "./crowd-activity.mjs";
+import { busyCreation, CROWD_LOADOUT, parseActivity, startActivity, WALK_RADIUS } from "./crowd-activity.mjs";
 
 // A crowd admitted here logs every peer in on every run, and the Agent
 // paces logins per client address (login_limiter.go: burst 10, then one per
@@ -38,7 +38,16 @@ export const DEFAULT_ACTIVITY_SEED = 1;
 const ADMISSION_TIMEOUT_MS = 30000;
 // A full 32-peer refill is (32 - 10) x 6 s; retries beyond that are a fault.
 const MAX_LOGIN_RETRIES = 40;
+// Name draws per peer before the crowd gives up (peerName); a refusal is
+// about one name in two hundred, so a second draw nearly always passes.
+const PEER_NAME_ATTEMPTS = 8;
+// The pre-check refusals a fresh name answers (characters.go nameRefusal):
+// UIO_MSG_ERROR_CHARACTER_NAME_STRING and the overlap code.
+const NAME_REFUSALS = [ 0x0c, 0x11 ];
 export const DEFAULT_RETRY_AFTER_S = 6;
+// Login source addresses (peerSourceAddress): the 127.2/16 loopback block,
+// 254 hosts per /24 (.1 to .254).
+const SOURCE_NETWORK = "127.2", SOURCE_HOSTS_PER_BLOCK = 254, BYTE_MASK = 0xff;
 // The layout (crowdLayout): peers stand PITCH apart in rows across the
 // fixture's x, the first row LEAD units ahead of the observer along z, at
 // least MIN_COLUMNS wide.
@@ -189,21 +198,24 @@ export async function connectPeer( session, character ) {
 ================
 createLoginGate
 
-The Agent refuses password logins past its per-address budget (burst 10,
-one token per 6 s) with 429 and Retry-After. Logins run one at a time and
-wait exactly as long as the server asks, so crowd setup spends the real
-budget instead of a fixed sleep per peer, and never bypasses the limit.
-maxRetries bounds the 429s one login may wait through; a pass that must
-wait out the budget however long it takes passes Infinity.
+The Agent paces password logins per client address (burst 10, one token
+per 6 s). Each login of a gate dials from its own loopback source address
+(peerSourceAddress), as each player arrives from its own address in
+production and as sro-loadtest's bots do: from one address, a 32-peer
+crowd waited out the budget for 132 s. A 429 still waits exactly as long
+as the server asks. Logins run one at a time. maxRetries bounds the 429s
+one login may wait through; a pass that must wait out the budget however
+long it takes passes Infinity.
 ================
 */
 export function createLoginGate( maxRetries = MAX_LOGIN_RETRIES ) {
-	let tail = Promise.resolve();
+	let tail = Promise.resolve(), logins = 0;
 	return ( loginId, loginPassword ) => {
+		const sourceAddress = peerSourceAddress( logins++ );
 		const attempt = async () => {
 			for ( let tries = 0;; tries++ ) {
 				try {
-					return await openProbeAgentSession( { loginId, loginPassword } );
+					return await openProbeAgentSession( { loginId, loginPassword, sourceAddress } );
 				} catch ( error ) {
 					if ( error?.status !== 429 || tries >= maxRetries ) throw error;
 					await delay( 1000 * (error.retryAfter || DEFAULT_RETRY_AFTER_S) );
@@ -214,6 +226,20 @@ export function createLoginGate( maxRetries = MAX_LOGIN_RETRIES ) {
 		tail = result.catch( () => {} );
 		return result;
 	};
+}
+
+/*
+================
+peerSourceAddress
+
+The loopback address login n dials from: 127.2.x.y with y in 1..254, so
+no address is a /24's network or broadcast address. sro-loadtest's bots use
+127.1.x.y (target.go botSourceIP); the two never share a budget.
+================
+*/
+export function peerSourceAddress( n ) {
+	const block = Math.floor( n / SOURCE_HOSTS_PER_BLOCK ), host = n % SOURCE_HOSTS_PER_BLOCK + 1;
+	return `${SOURCE_NETWORK}.${block & BYTE_MASK}.${host}`;
 }
 
 const LOOPBACK_HOSTS = [ "127.0.0.1", "localhost", "[::1]" ];
@@ -380,15 +406,52 @@ export async function createCrowd(
 	concurrently with the other peers; the login goes through the gate.
 	================
 	*/
+	/*
+	================
+	peerName
+
+	A name the server's own pre-check (/character/name-overlap, the
+	native shape, textdata abusefilter.txt and the taken names) accepts.
+	The random hex prefix often spells a filtered word: the filter holds
+	two-letter entries such as "c8": about one 16-peer crowd in twelve met
+	one (8%, simulated against the filter). Only those two refusals, the
+	filtered name (0x0c) and the taken one (0x11), draw a fresh tail; any
+	other answer is a fault and stops the crowd. The server's rules are
+	unchanged: the crowd only stops proposing names it refuses.
+	================
+	*/
+	const peerName = async ( session, index ) => {
+		for ( let attempt = 0; attempt < PEER_NAME_ATTEMPTS; attempt++ ) {
+			const tail = attempt ? randomBytes( 2 ).toString( "hex" ) : prefix;
+			const name = assertCharacterAllowed( `P${tail}${index}`, { context: "live crowd fixture" } );
+			const verdict = await fetchProbeSessionJson( session, "/character/name-overlap", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify( { characterName: name } )
+			} );
+			if ( verdict?.nativeResult === 1 ) return name;
+			if ( !NAME_REFUSALS.includes( verdict?.nativeErrorCode ) ) {
+				throw Error( `crowd peer ${index}: name check failed: ${JSON.stringify( verdict )}` );
+			}
+		}
+		throw Error( `crowd peer ${index}: no name the server accepts in ${PEER_NAME_ATTEMPTS} draws` );
+	};
 	const admit = async index => {
 		const id = `perf${prefix}${index}`, password = randomBytes( 24 ).toString( "hex" );
-		const character = assertCharacterAllowed( `P${prefix}${index}`, { context: "live crowd fixture" } );
 		await provision( "/v1/accounts", "POST", { id, password } );
-		accounts.push( id );
-		characters.push( character );
+		// The account and its character share one journal row, pushed
+		// together (admits run concurrently); the name is settled below.
+		const row = accounts.push( id ) - 1;
+		characters.push( `P${prefix}${index}` );
 		await journal();
 		const session = await login( id, password );
-		await fetchProbeSessionJson( session, "/character/create", {
+		const character = await peerName( session, index );
+		characters[row] = character;
+		await journal();
+		// A refused create answers 200 with nativeResult 0 (the native
+		// result byte): stop here with its code, not at the reset's
+		// UNKNOWN_CHARACTER.
+		const created = await fetchProbeSessionJson( session, "/character/create", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify( {
@@ -397,19 +460,23 @@ export async function createCrowd(
 				heightIndex: 0,
 				volumeIndex: 0,
 				weaponIndex: 1,
-				protectorIndex: 0,
-				armorSelected: false,
-				weaponSelected: true
+				weaponSelected: true,
+				...busyCreation( activity )
 			} )
 		} );
+		if ( created?.nativeResult !== 1 ) {
+			throw Error( `crowd peer ${character} was not created: ${JSON.stringify( created )}` );
+		}
+		// A scenario names each peer's loadout; any other peer gets the
+		// crowd's: the sun sword, and the imbue a busy script casts.
+		const loadout = loadoutFor ? loadoutFor( index ) : CROWD_LOADOUT;
 		await resetMissionMovementFixture( {
 			session,
 			characterName: character,
 			timeoutMs: ADMISSION_TIMEOUT_MS,
 			fixture: {
 				...fixture,
-				// A load scenario gives each peer its own learned skills.
-				...(loadoutFor ? { loadout: loadoutFor( index ) } : {}),
+				...(loadout ? { loadout } : {}),
 				start: spots[index]
 			}
 		} );

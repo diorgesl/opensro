@@ -14,6 +14,7 @@ class, never on the band directly, as the original does.
 import type { CosRecord } from "@/engine/contracts/gameplay";
 import type { UiRect } from "@/engine/contracts/ui";
 import { isTradeGoods } from "@/engine/foundation/gameplay/specialty-deal";
+import { nativeImage, nativeImageState } from "@/engine/foundation/assets/native-image-path";
 
 export const COS_CLASS_RIDING = 0;
 export const COS_CLASS_TRANSPORT = 1;
@@ -54,9 +55,9 @@ const COMMAND_TOGGLE_DX = 5;
 const COMMAND_TOGGLE_DY = -18;
 // SCharCosData +0x10: satiety in 1/10000 (CIFCosInfo_RefreshSatietyGauge).
 const SATIETY_FULL = 10000;
-const ICON = "/assets/images/Media_extracted/icon/action/";
-const ANIMAL = "/assets/images/Media_extracted/interface/animal/";
-const OUTLINE = "/assets/images/Media_extracted/icon/etc/";
+const ICON = "Media/icon/action/";
+const ANIMAL = "Media/interface/animal/";
+const OUTLINE = "Media/icon/etc/";
 
 /*
 ================
@@ -82,6 +83,9 @@ export interface CosReference {
 	// The catalogue always fills it (0 for a row without one); a reference
 	// built elsewhere may leave it out.
 	readonly speed2?: number;
+	// RefObjCommon +0xC4 SellPrice, present only when +0xA5 CanSell is set:
+	// what the stable keeper pays (5B6CA0 / 6A9F50).
+	readonly sellPrice?: number;
 }
 
 /*
@@ -245,14 +249,14 @@ The stance icon shows the current mode (+0xAB08: 1 aggressive, 0 defensive).
 */
 export function cosCommandIcon( command: number, context: CosCommandContext ): string {
 	const enabled = cosCommandEnabled( command, context );
-	const state = ( name: string ) => ICON + name + (enabled ? "" : "_disable") + ".png";
+	const state = ( name: string ) => nativeImageState( ICON + name + ".ddj", enabled ? "" : "_disable" );
 	switch ( command ) {
 		case COS_COMMAND_INFO:
 			return state( "cos_cmd_coswindow" );
 		case COS_COMMAND_RIDE:
 			return enabled ?
-				ICON + (context.mounted ? "cos_cmd_disembark" : "cos_cmd_embark") + ".png" :
-				ICON + "cos_cmd_embark_disable.png";
+				nativeImage( ICON + (context.mounted ? "cos_cmd_disembark" : "cos_cmd_embark") + ".ddj" ) :
+				nativeImage( ICON + "cos_cmd_embark_disable.ddj" );
 		case COS_COMMAND_ATTACK:
 			return state( "cos_cmd_skill_page" );
 		case COS_COMMAND_FOLLOW:
@@ -263,12 +267,54 @@ export function cosCommandIcon( command: number, context: CosCommandContext ): s
 			return state( "cos_cmd_ai_destruction" );
 		case COS_COMMAND_STANCE: {
 			const mode = context.record?.commandMode;
-			if ( !enabled || (mode !== 0 && mode !== 1) ) return ICON + "cos_cmd_aggressive_disable.png";
-			return ICON + (mode === 1 ? "cos_cmd_aggressive" : "cos_cmd_defensive") + ".png";
+			if ( !enabled || (mode !== 0 && mode !== 1) ) return nativeImage( ICON + "cos_cmd_aggressive_disable.ddj" );
+			return nativeImage( ICON + (mode === 1 ? "cos_cmd_aggressive" : "cos_cmd_defensive") + ".ddj" );
 		}
 		default:
-			return ICON + "cos_cmd_coswindow_disable.png";
+			return nativeImage( ICON + "cos_cmd_coswindow_disable.ddj" );
 	}
+}
+
+// Every icon name cosCommandIcon can return, in its command order.
+const COS_COMMAND_ICONS = [
+	"cos_cmd_coswindow",
+	"cos_cmd_embark",
+	"cos_cmd_disembark",
+	"cos_cmd_skill_page",
+	"cos_cmd_follower",
+	"cos_cmd_unsummon",
+	"cos_cmd_ai_destruction",
+	"cos_cmd_aggressive",
+	"cos_cmd_defensive"
+] as const;
+
+/*
+================
+cosCommandArt
+
+Every image the COS command bar, status row and info window can draw:
+each command icon in both states, the two status frames and outlines
+(cosStatusChrome over the classes), and the command row's frame pieces
+(cosCommandLayout). The warm set holds them from world entry, so the
+first COS window never waits on its chrome (window-warm.ts).
+================
+*/
+export function cosCommandArt(): string[] {
+	const paths: string[] = [];
+	for ( const name of COS_COMMAND_ICONS ) {
+		paths.push(
+			nativeImage( ICON + name + ".ddj" ),
+			nativeImageState( ICON + name + ".ddj", "_disable" )
+		);
+	}
+	for ( const cls of [ COS_CLASS_RIDING, COS_CLASS_ATTACK ] ) {
+		const chrome = cosStatusChrome( cls );
+		paths.push( chrome.frame, chrome.outline );
+	}
+	for ( const piece of [ "front", "middle", "end" ] ) {
+		paths.push( nativeImage( ANIMAL + "am_ctrl_window_" + piece + ".ddj" ) );
+	}
+	return paths;
 }
 
 /*
@@ -323,9 +369,9 @@ am_window and outline 2. A guild soldier also hides its HP gauge.
 export function cosStatusChrome( cls: number ) {
 	const attack = cls === COS_CLASS_ATTACK;
 	return {
-		frame: ANIMAL + (attack ? "am_cos_window.png" : "am_window.png"),
+		frame: nativeImage( ANIMAL + (attack ? "am_cos_window.ddj" : "am_window.ddj") ),
 		size: attack ? [ 44, 68 ] as const : [ 44, 56 ] as const,
-		outline: OUTLINE + (attack ? "cos_outline_1.png" : "cos_outline_2.png"),
+		outline: nativeImage( OUTLINE + (attack ? "cos_outline_1.ddj" : "cos_outline_2.ddj") ),
 		outlineSize: attack ? [ 68, 86 ] as const : [ 65, 75 ] as const,
 		showHp: cls !== COS_CLASS_GUILD,
 		showHgp: attack
@@ -408,7 +454,7 @@ export function cosCommandLayout( underBarX: number, underBarY: number, count: n
 		const x = x0 + COMMAND_BUTTON_STEP * i;
 		const piece = i === 0 ? "front" : i === count - 1 ? "end" : "middle";
 		return {
-			frame: ANIMAL + "am_ctrl_window_" + piece + ".png",
+			frame: nativeImage( ANIMAL + "am_ctrl_window_" + piece + ".ddj" ),
 			at: [ x, underBarY + COMMAND_FRAME_DY ] as const,
 			slot: [ x + COMMAND_SLOT_DX, underBarY + COMMAND_SLOT_DY, COMMAND_SLOT_SIZE, COMMAND_SLOT_SIZE ] as UiRect
 		};
@@ -471,12 +517,13 @@ decodeCosReferences
 
 /assets/data/cosPresentation.json (buildCosPresentationAsset.mjs):
 refObjId -> [icon, maxHp, rideable, physicalDefence, magicalDefence, parry,
-hit, skills], and a refObjId -> speed2 map beside the rows (0 when a row
-has none: no trade scale). Malformed rows reject the catalog.
+hit, skills], a refObjId -> speed2 map beside the rows (0 when a row
+has none: no trade scale), and a refObjId -> SellPrice sale map of the rows
+that can be sold. Malformed rows reject the catalog.
 ================
 */
 export function decodeCosReferences( raw: unknown ): ReadonlyMap<number, CosReference> {
-	const value = raw as { format?: unknown; rows?: unknown; speed2?: unknown; };
+	const value = raw as { format?: unknown; rows?: unknown; speed2?: unknown; sale?: unknown; };
 	if ( value?.format !== "sro-cos-presentation" || !value.rows || typeof value.rows !== "object" ) {
 		throw Error( "Invalid COS presentation catalog" );
 	}
@@ -484,6 +531,7 @@ export function decodeCosReferences( raw: unknown ): ReadonlyMap<number, CosRefe
 	const speeds = value.speed2 && typeof value.speed2 === "object" ?
 		value.speed2 as Record<string, unknown> :
 		undefined;
+	const prices = value.sale && typeof value.sale === "object" ? value.sale as Record<string, unknown> : undefined;
 	for ( const [key, row] of Object.entries( value.rows as Record<string, unknown> ) ) {
 		const id = Number( key );
 		if (
@@ -496,6 +544,10 @@ export function decodeCosReferences( raw: unknown ): ReadonlyMap<number, CosRefe
 		if ( speed !== undefined && !(Number.isSafeInteger( speed ) && (speed as number) >= 0) ) {
 			throw Error( "Invalid COS presentation speed " + key );
 		}
+		const price = prices?.[key];
+		if ( price !== undefined && !(Number.isSafeInteger( price ) && (price as number) >= 0) ) {
+			throw Error( "Invalid COS presentation sale price " + key );
+		}
 		references.set( id, {
 			icon: row[0],
 			maxHp: row[1],
@@ -505,7 +557,8 @@ export function decodeCosReferences( raw: unknown ): ReadonlyMap<number, CosRefe
 			parry: row[5],
 			hit: row[6],
 			skills: row[7],
-			speed2: (speed as number | undefined) ?? 0
+			speed2: (speed as number | undefined) ?? 0,
+			...(price === undefined ? {} : { sellPrice: price as number })
 		} );
 	}
 	return references;

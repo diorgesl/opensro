@@ -25,16 +25,30 @@ divisionMonsterState
 ================
 */
 type divisionMonsterState struct {
-	archiveQueue    []uint32
-	archiveQueued   map[uint32]struct{}
-	dormant         map[uint32]sleepCell
-	dormantCells    map[sleepCell]map[uint32]struct{}
-	keepAwakeUntil  map[sleepCell]int64
+	archiveQueue   []uint32
+	archiveQueued  map[uint32]struct{}
+	dormant        map[uint32]sleepCell
+	dormantCells   map[sleepCell]map[uint32]struct{}
+	keepAwakeUntil map[sleepCell]int64
+	// sightQuiet is when each quiet aggressive monster's scans may next
+	// run, and sightQuietSeen / sightQuietSpare the target watch's
+	// last poses and its reused spare (monster_sightquiet.go).
+	sightQuiet      map[uint32]int64
+	sightQuietSeen  map[uint32]sightQuietWatch
+	sightQuietSpare map[uint32]sightQuietWatch
 	approachActors  map[uint32]uint32
 	approachTargets map[uint32]*monsterApproachSquad
 	behavior        behaviorQueue
 	lease           instance.Lease
-	lastDensityMs   int64
+	// worldCode is the codename of the world this population joins
+	// (INS_DEFAULT for the field); bare fixtures leave it empty.
+	worldCode     string
+	lastDensityMs int64
+	// structureZones indexes each standing structure's event zone to its
+	// gid, so the doorway rule's per-crossing lookup is O(1) rather than a
+	// scan of every hot and cold actor (StructureByZone). nil until the
+	// first query builds it; spawn and removal keep it current.
+	structureZones map[uint32]uint32
 	// Boot fill bookkeeping (PopulationSettled). spawns counts placed nest
 	// spawns; fillPending holds every materialized nest outside a hive and
 	// every hive until its first callback visit that places nothing.
@@ -45,6 +59,10 @@ type divisionMonsterState struct {
 	abnormalActive   map[uint32]struct{}          // active-only abnormal tick index; blocks live on instances
 	aiEvents         map[uint32][]monsterAIEvent  // fear/confusion tactics events awaiting the behavior step
 	pendingSummons   map[uint32]pendingMonsterSummon
+	// linkedSummons holds both sides of each linked god/body pair
+	// (monstersummon.go): population state, never instance state, so
+	// the tick's per-actor instance copies never pay for the bond.
+	linkedSummons map[uint32]linkedSummon
 	// followLeaderMemo is one leg's resolved leader reading per
 	// summoner gid (monsterfollow_transaction.go): the followers of
 	// one leader share the first follower's reading within the leg,
@@ -62,20 +80,38 @@ type divisionMonsterState struct {
 	// static lists change.
 	interestMemo map[worldgeom.InterestBlock]*interestMemoEntry
 	// interestStatics holds, per region, the byRegion entries that have
-	// no mover; a region's row is built on its first read under the
-	// current interestStaticsStamp and dropped when the stamp moves.
-	interestStatics      map[uint16][]uint32
-	interestStaticsStamp interestStaticsStamp
-	// byRegionGeneration advances on every byRegion write
-	// (listRegionGid, removeRegionGid).
-	byRegionGeneration uint64
-	uniqueNotices      []Frame
-	uniqueDeaths       map[uint32]bool
+	// no mover; a region's row is built on its first read and dropped
+	// when its region changes (monster_statics.go). staticsGeneration
+	// moves on every drop; staticsMovers is the storage whose roster
+	// journal the rows have absorbed; listedRegion and listedTwice say
+	// which region lists a gid.
+	interestStatics   map[uint16][]uint32
+	staticsGeneration uint64
+	staticsMovers     *moverStorage
+	listedRegion      map[uint32]uint16
+	listedTwice       map[uint32]struct{}
+	uniqueNotices     []Frame
+	uniqueDeaths      map[uint32]bool
+	// uniqueKillers retains each slain unique's killer name for
+	// owners that judge a kill after the fact (the EventBot's
+	// Random Unique, #3537); cleared with the death record.
+	uniqueKillers map[uint32]string
 	// uniqueTimes is the public tracker's spawn and death record
 	// (unique_states.go, port-only).
 	uniqueTimes map[uint32]*uniqueTimeline
+	// uniqueAnchors maps a shared spawn point to the gid of the live unique
+	// holding it (uniqueshare.go, port-only).
+	uniqueAnchors map[uniqueAnchor]uint32
+	// sleepCensus counts dormancy verdicts since the leg last drained
+	// them (monster_dormancy_census.go).
+	sleepCensus [dormancyRefusalCount]uint64
 	// lifetimes holds the native monster tick timers (monsterlifetime.go).
 	lifetimes map[uint32]monsterLifetime
+	// vitals holds the natural-recovery records of hurt or latched
+	// monsters (monsterstate_vitals.go); nextVitalScanMs throttles the
+	// hurt scan that creates them.
+	vitals          map[uint32]*monsterVitalRecord
+	nextVitalScanMs int64
 	// byRegion indexes generated spawn regions for nest/lifecycle queries
 	// and non-mover interest fallback. Movers own their live spatial index.
 	byRegion map[uint16][]uint32
@@ -91,6 +127,9 @@ type divisionMonsterState struct {
 	// nest has an entry; lifecycle is independent of transient entity gids.
 	nests    map[int]*nestRuntime
 	gidNests map[uint32]int
+	// structureOwners is the guild each camp nest's spawns carry, by
+	// catalog nest index (monster_structures.go SetStructureOwner).
+	structureOwners map[int]*monster.StructureOwner
 	// hives owns shared callback phases; overwrite live counts are maintained
 	// incrementally rather than recomputed by scanning monsters.
 	hives map[string]*hiveRuntime
@@ -109,6 +148,8 @@ and commit changes only through this state boundary.
 ==================
 */
 type MonsterState struct {
+	// jobWar is the job war's runtime switches (jobwar_actor.go).
+	jobWar jobWarSwitches
 	// abnormalContext resolves casters, rolls and parameters for the
 	// abnormal-state engine; see MonsterAbnormalContext.
 	abnormalContext MonsterAbnormalContext
@@ -156,6 +197,7 @@ type MonsterState struct {
 	// installs (SetSpawnReplacements); nil, the native default, replaces
 	// nothing.
 	replacements         func(nowMs int64) []monster.SpawnReplacement
+	closedObject         func(Spawn) bool // SetSpawnClosedObjectCheck
 	spawnRegionAvailable func(uint16) bool
 	random               func() float64
 	clock                func() time.Time
@@ -164,9 +206,18 @@ type MonsterState struct {
 	// bandits is built once from the immutable template (BanditTables).
 	banditsOnce sync.Once
 	bandits     *monster.BanditTables
+	// announced is every announced unique of the immutable template,
+	// by reference id, its fields the template's alone; announcedAt
+	// indexes it by reference. Built once (announcedUniquesLocked).
+	announced   []UniqueState
+	announcedAt map[uint32]int
 	// tombChain owns the Qin-Shi tomb trigger chain (#2362); installed
 	// by bootstrap only while SRO_QINSHI_TOMB is on, nil otherwise.
 	tombChain *TombChain
+	// siegeExits holds the siege objects Defeat removed since the last
+	// TakeSiegeObjectExits (monsterlifetime.go); the stored row's owner
+	// drains it. Guarded by mu.
+	siegeExits []SiegeObjectExit
 	// muhanChain owns the Muhan wave runs (#3273); installed by
 	// bootstrap only while SRO_MUHAN is on, nil otherwise.
 	muhanChain *MuhanChain
@@ -251,6 +302,22 @@ func (s *MonsterState) SetSpawnGroundResolver(resolver MonsterSpawnGroundResolve
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ground = resolver
+}
+
+/*
+==================
+SetSpawnClosedObjectCheck
+
+SetSpawnClosedObjectCheck installs the test a quest spawn that asks to avoid
+closed objects (QuestMonsterSpawn.AvoidClosedObjects) uses: true when a pose is
+inside a tree, rock or pillar nothing can walk out of or hit into. Wiring calls
+this before listeners start; without it the request is ignored.
+==================
+*/
+func (s *MonsterState) SetSpawnClosedObjectCheck(check func(Spawn) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closedObject = check
 }
 
 /*
@@ -378,6 +445,40 @@ func (s *MonsterState) ReferenceByCodename(code string) (monster.MonsterRef, boo
 
 /*
 ================
+LevelReference
+
+The row of a level group for one level: the reference whose original
+codename (characterdata column 4, the group every MOB_FW_* level row
+names) is group and whose level is level, as the v1.188 server's
+character group lookup picks a siege summon's row for its user.
+================
+*/
+func (s *MonsterState) LevelReference(group string, level uint8) (monster.MonsterRef, bool) {
+	for _, ref := range s.template.Refs {
+		if ref.OriginalCodename == group && ref.Level == level {
+			return ref, true
+		}
+	}
+	return monster.MonsterRef{}, false
+}
+
+/*
+================
+SpawnGrounds
+
+Whether a monster can stand at the point: the spawn ground sampler finds
+a surface there.
+================
+*/
+func (s *MonsterState) SpawnGrounds(at Spawn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.resolveSpawnGround(monster.SpawnPoint{RegionID: at.RegionID, X: at.X, Y: at.Y, Z: at.Z}, at.Y)
+	return ok
+}
+
+/*
+================
 division
 
 Opens a division the way the shard boots. The retail shard manager runs
@@ -465,6 +566,7 @@ createPopulation
 func (s *MonsterState) createPopulation(lease instance.Lease, worldCode string) *divisionMonsterState {
 	state := &divisionMonsterState{
 		lease:         lease,
+		worldCode:     worldCode,
 		lastDensityMs: s.nowMillis(),
 		instances:     newMonsterStorage(nil),
 		byRegion:      make(map[uint16][]uint32),
@@ -734,7 +836,7 @@ func normalizeGeneratedMonsterSpawn(spawn monster.SpawnPoint) monster.SpawnPoint
 ================
 UniqueReturnAnchors
 
-The field nests of unique monsters (monster type 3), from the static
+The field nests of unique monsters (grade 3 or 8), from the static
 template rather than live spawn timing. Port-only, not native: they are
 the reverse return scroll's map destinations (action/reversemap.go).
 ================

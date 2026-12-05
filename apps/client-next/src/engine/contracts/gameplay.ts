@@ -12,7 +12,9 @@ undefined shop closes it; other fields belong to the newest snapshot.
 ===========================================================================
 */
 import type { MoverPublication } from "./mover-publication";
+import type { ItemFieldValues } from "./item-wire-fields";
 import type { ArenaChest } from "@/engine/foundation/gameplay/arena-chest";
+import type { CaravanHire, CaravanHireNpc, CaravanLead } from "@/engine/foundation/gameplay/caravan-hire";
 export type { MovementAim } from "./mover-publication";
 
 /*
@@ -134,7 +136,10 @@ export interface MovementPath {
 MovementTransition
 
 Navigation owns permission to glide. A relocation generation survives
-coalesced publications so a teleport cannot look like an ordinary receipt.
+coalesced publications so a teleport cannot look like an ordinary receipt;
+it moves on worker-chosen discontinuities (the reset transitions) and on a
+server correction into another coordinate frame, never on a same-frame
+correction, whose glide verdict rides eligible instead (#5310).
 ================
 */
 export interface MovementTransition {
@@ -206,6 +211,15 @@ export interface ChatLine {
 }
 /*
 ================
+InventorySortContainer
+
+Port-only, not native (SRO_INVENTORY_SORT): what a sort
+rearranges. "storage" is the open warehouse, personal or guild.
+================
+*/
+export type InventorySortContainer = "bag" | "storage" | "cos";
+/*
+================
 GameplayCommand
 
 Closed intent vocabulary accepted by the simulation command owner. Server
@@ -222,13 +236,36 @@ export type GameplayCommand =
 	| { readonly kind: "recall-appoint"; readonly gid: number; }
 	// The flag-war talk row (5D3630 action 0x38): one 0x7753 toggle send.
 	| { readonly kind: "flagwar-register"; }
+	// Port-only (#3910): the Battle Arena's 0x74D3 apply (the rule
+	// window's confirm) and cancel (the manager's cancel row).
+	| {
+		readonly kind: "battle-arena-apply";
+		readonly apply: import("@/engine/foundation/gameplay/battle-arena").ArenaApply;
+	}
+	| { readonly kind: "battle-arena-cancel"; }
 	| { readonly kind: "return-cancel"; }
 	| { readonly kind: "gathering-cancel"; }
 	| { readonly kind: "effect-cancel"; readonly skillId: number; readonly token: number; }
 	| { readonly kind: "minimap-floors"; readonly poses: readonly Pose[]; }
 	| { readonly kind: "avatar-move"; readonly equip: boolean; readonly source: number; readonly destination: number; }
+	// Port-only (#3906): Magic Cube deposit / withdraw (0x706D 0x27 / 0x28).
+	| {
+		readonly kind: "magic-cube-push";
+		readonly source: number;
+		readonly cubeSlot: number;
+		readonly quantity: number;
+	}
+	| {
+		readonly kind: "magic-cube-pop";
+		readonly cubeSlot: number;
+		readonly destination: number;
+		readonly refObjId: number;
+		readonly quantity: number;
+	}
 	| import("@/engine/foundation/gameplay/party-matching").PartyMatchCommand
 	| { readonly kind: "gm-command"; readonly line: string; }
+	// Job war: teleport onto the Behemoth (0x7FC8, empty body).
+	| { readonly kind: "jobwar-teleport"; }
 	// The debug console's weather rows: a mode to set (mode 1 releases the
 	// console hold; absent only tunes the live amount) and the amount,
 	// into the worker's console weather slot (event-environment.ts).
@@ -244,12 +281,24 @@ export type GameplayCommand =
 	| { readonly kind: "letter-read"; readonly index: number; }
 	| { readonly kind: "letter-close"; }
 	| { readonly kind: "letter-delete"; readonly index: number; }
+	| { readonly kind: "letter-view"; }
 	| { readonly kind: "stat-increase"; readonly stat: "str" | "int"; }
 	| { readonly kind: "beginner-mark"; readonly enabled: boolean; }
 	| { readonly kind: "helper-mark"; }
 	| {
 		readonly kind: "auto-potion-save";
 		readonly settings: import("@/engine/foundation/gameplay/auto-potion").AutoPotionSettings;
+	}
+	// Port-only (#3907): an SRO Macro switch or save (0x7554).
+	| {
+		readonly kind: "macro-switch";
+		readonly macro: import("@/engine/foundation/gameplay/sro-macro").MacroKind;
+		readonly on: boolean;
+	}
+	| {
+		readonly kind: "macro-save";
+		readonly macro: import("@/engine/foundation/gameplay/sro-macro").MacroKind;
+		readonly settings: import("@/engine/foundation/gameplay/sro-macro").MacroSettings;
 	}
 	| { readonly kind: "rebirth"; readonly choice: 1 | 2; }
 	// An arrow key's press or release (#1574): Up walks the facing, Left and
@@ -312,6 +361,9 @@ export type GameplayCommand =
 		readonly request: number;
 		readonly withdraw: boolean;
 	}
+	// The gate pulley's operate row (npc-talk.ts): 0x71E1 action 0x15
+	// with the state the clicked row carries (2 opens, 0 shuts).
+	| { readonly kind: "fortress-gate"; readonly gid: number; readonly fortress: number; readonly state: number; }
 	// The guild manager's warehouse row (storage-room.ts openGuild) and the
 	// declined war compensation quote (guild-manager-hud.ts).
 	| { readonly kind: "storage-open-guild"; readonly gid: number; }
@@ -360,6 +412,8 @@ export type GameplayCommand =
 	| { readonly kind: "cos-follow"; readonly gid: number; }
 	| { readonly kind: "cos-cancel"; readonly gid: number; }
 	| { readonly kind: "cos-clean"; readonly gid: number; }
+	// The stable keeper's sale box OK (6A9E30): 0x71DC [u32 npc][u8 3].
+	| { readonly kind: "cos-sell"; readonly npc: number; }
 	| { readonly kind: "cos-pet-attack"; readonly gid: number; readonly pet: number; readonly alt?: boolean; }
 	| { readonly kind: "cos-ride"; readonly gid: number; readonly mounted: boolean; }
 	| { readonly kind: "shop-buyback"; readonly id: number; }
@@ -390,7 +444,9 @@ export type GameplayCommand =
 	| { readonly kind: "mastery-train"; readonly id: number; }
 	| { readonly kind: "quickslot-bind"; readonly slot: number; readonly skillId: number; }
 	| { readonly kind: "quest-abandon"; readonly refId: number; }
-	| { readonly kind: "quest-reward"; readonly refId: number; }
+	// picks: the reward window's chosen item RefObjIDs (a selection quest's
+	// claim); absent for a plain kind-2 claim.
+	| { readonly kind: "quest-reward"; readonly refId: number; readonly picks?: readonly number[]; }
 	| {
 		readonly kind: "chat";
 		readonly channel: number;
@@ -459,6 +515,11 @@ export type GameplayCommand =
 		// drop-action gate (594980) that owns the free-battle warning.
 		readonly activation?: boolean;
 	}
+	// Port-only, not native (SRO_INVENTORY_SORT): sort the bag,
+	// the open warehouse (personal or guild) or a companion's bag with
+	// ordinary moves, one at a time (inventory-sort-run.ts). gid names the
+	// companion.
+	| { readonly kind: "inventory-sort"; readonly container: InventorySortContainer; readonly gid?: number; }
 	| {
 		readonly kind: "item-use";
 		readonly slot: number;
@@ -476,13 +537,32 @@ export type GameplayCommand =
 		readonly reverseChoice?: number;
 		// The port-only map choice's point id (reverse-return-map.ts).
 		readonly reverseMapPoint?: number;
+		// The party member a party move names, by gid (reverse-user-point.ts).
+		readonly reversePartyGid?: number;
 		// The name-change scroll's new name (#1689, port-only): the entry
 		// window's text, carried raw in the use tail.
 		readonly renameName?: string;
 		// The crest delete's confirmed use (#2282): the confirm box
 		// (0x16/0x19) already asked, so the use goes out as composed.
 		readonly crestDelete?: boolean;
+		// The v1.188 Collection Book's confirmed use (#4898): the confirm box
+		// (UIIT_MSG_COLLECTION_WINDOW_RECORD_CONFIRM) already asked, so the
+		// ordinary use goes out and registers the talisman.
+		readonly collectionBook?: boolean;
+		// The weapon switch box's kind (port-only, weapon-switch.ts): the
+		// target weapon's new fourth TypeID; targetSlot names the weapon.
+		readonly weaponKind?: number;
+		// A siege manual's local judgement (siege-manual.ts), made where the
+		// fortress map catalog lives: a refusal, or the previews to stand.
+		readonly siegePlan?: import("@/engine/foundation/gameplay/siege-manual").SiegeManualPlan;
+		// A fortress tablet's or guard scroll's local judgement
+		// (siege-tablet.ts), made where the fortress state and guild live:
+		// a refusal, or the fortress and Range the ground pick sends under.
+		readonly siegeArm?: import("@/engine/foundation/gameplay/siege-tablet").SiegeGroundPlan;
 	}
+	// Port-only, not native: cancel a Magic POP summon flower's placement
+	// mode (right-click, Escape, or the slot changing or emptying).
+	| { readonly kind: "summon-flower-cancel"; }
 	| {
 		readonly kind: "crest-register";
 		readonly slot: number;
@@ -502,11 +582,49 @@ export type GameplayCommand =
 	| { readonly kind: "cos-select"; readonly gid: number; }
 	| { readonly kind: "npc-talk"; }
 	| { readonly kind: "arena-dismiss"; }
-	| { readonly kind: "arena-decision"; readonly operation: 0 | 1 | 2; readonly id: string; }
+	// Port-only caravan hire window (caravan-hire.ts): refresh, hire or lead, and close.
+	| {
+		readonly kind: "caravan-hire";
+		readonly operation: 0 | 1 | 2 | 3;
+		readonly stars: number;
+		readonly name: string;
+	}
+	| { readonly kind: "caravan-hire-close"; }
+	// Port-only attendance calendar request (#3255, attendance.ts): operation
+	// 0 checks in today, 1 claims a continuity tier, 2 an accumulation tier.
+	| { readonly kind: "attendance"; readonly operation: 0 | 1 | 2; readonly tier: number; }
+	// Port-only Unique History ask (#4961, unique-history.ts): the window
+	// opened; the worker sends 0x7FDA and the answer is the latest kills.
+	| { readonly kind: "unique-history"; }
+	// Port-only Dynamic Ranking ask (#4960, dynamic-ranking.ts): the
+	// window opened, picked a board, or is re-asking while open; the
+	// worker sends 0x7FDC and the answer is that board's top fifty.
+	| { readonly kind: "dynamic-ranking"; readonly board: import("./dynamic-ranking").DynamicRankingBoard; }
+	// The Title window's ask (#3502, title-window.ts): the window
+	// opened; the worker sends 0x7FDB and the answer is the owned set.
+	| { readonly kind: "title-window"; }
+	// The Title window's choice (#3502): wear this owned title id
+	// (0x7FDD), 0 to untitle; the wearer's own 0x3FC3 echo answers.
+	| { readonly kind: "title-choose"; readonly id: number; }
+	| { readonly kind: "arena-decision"; readonly operation: 0 | 1 | 2 | 5; readonly id: string; }
+	| {
+		readonly kind: "arena-decision";
+		readonly operation: 4;
+		readonly id: string;
+		readonly source: number;
+		readonly destination: number;
+	}
 	| { readonly kind: "npc-withdraw"; }
 	| { readonly kind: "npc-event-exchange"; }
 	| { readonly kind: "npc-choice"; readonly choice: number; }
 	| { readonly kind: "npc-close"; }
+	// The Forgotten World attendants (party-recall.ts): the exit row's
+	// 0x751D, the recall roster's 0x7519, a row's 0x751B and the member's
+	// 0x751C answer.
+	| { readonly kind: "temple-exit"; readonly gid: number; }
+	| { readonly kind: "party-recall-roster"; readonly gid: number; }
+	| { readonly kind: "party-recall-pick"; readonly gid: number; }
+	| { readonly kind: "party-recall-answer"; readonly accept: boolean; }
 	| import("@/engine/foundation/gameplay/withdrawal").WithdrawalCommand
 	| import("@/engine/foundation/gameplay/exchange").ExchangeCommand
 	| import("@/engine/foundation/gameplay/stall").StallCommand;
@@ -541,11 +659,31 @@ export interface InventoryItem {
 		}[];
 	};
 	readonly transformRefObjId?: number;
+	// A rented row's deletion deadline in unix milliseconds (native
+	// _RentItemInfo PeriodEndTime, #4240); absent on every other row.
+	// The tooltip's Time Remains counts down from it.
+	readonly rentExpiresUnixMs?: number;
+	// A Magic Pop result card's recorded prize (3.3.14.2, params key 0 =
+	// RefObjID, key 1 = quantity), resolved for its tooltip line. Only
+	// while the server publishes the v1.696 pool (gachaPool); absent on
+	// every other row and on the v1.150 machine.
+	readonly gachaPrize?: { readonly name: string; readonly quantity: number; };
 	readonly name?: string;
+	// The reference's codename, as the server's reference rows name it;
+	// the port-only scrolls that are build-staged items (their RefObjID is
+	// the build's) are known by it (weapon-switch.ts, race-switch.ts).
+	readonly codename?: string;
 	// The reference row's authored itemdata fields (the same record
 	// the tooltip reference carries), so activation rules can read
 	// them - the mall-use gate reads canUse (token 24).
-	readonly nativeFields?: Readonly<Record<string, number>>;
+	readonly nativeFields?: ItemFieldValues;
+	// Port-only (#3906): a Magic Cube's linked elixir rows. Absent on
+	// every other item. Quantity on the cube itself is StoredItemCount
+	// (not the bag stack); merchant sale uses merchantSaleQuantity.
+	readonly linkedStorage?: {
+		readonly capacity: number;
+		readonly rows: readonly InventoryItem[];
+	};
 	readonly slot: number;
 	readonly refObjId: number;
 	readonly typeFlags: number;
@@ -654,6 +792,8 @@ export interface CosRecord {
 	readonly level?: number;
 	readonly satiety?: number;
 	readonly commandMode?: number;
+	// The GID the owner last ordered this attack pet onto (0x769E tag 2; #4222).
+	readonly assistTarget?: number;
 	readonly name?: string;
 	readonly inventorySlot?: number;
 }
@@ -817,18 +957,64 @@ export interface GameplayState extends MoverPublication {
 	// Port-only, not native (SRO_CONSIGNMENT, #3529): the consignment market's view.
 	readonly market?: import("./market").MarketState;
 	readonly betaPlayers?: readonly BetaMapPlayer[];
+	// Job war (port-only, not native): the caravan Behemoth's map position.
+	readonly jobWar?: readonly BetaMapPlayer[];
 	// Port-only (#2958): the 5-star caravan transport gids (caravan-stars.ts).
 	readonly caravanStars?: readonly number[];
 	// Port-only (#3358): the shown Contributor character names
 	// (contributor-titles.ts), under SRO_CONTRIBUTOR_TITLES.
 	readonly contributorTitles?: readonly string[];
+	// Port-only (staff-roster.ts): the staff roster and this character's
+	// capability bits; absent or empty on a shard without staff.
+	readonly staffRoster?: readonly import("@/engine/foundation/gameplay/staff-roster").StaffRosterEntry[];
+	readonly staffCapabilities?: number;
 	// Port-only damage ranking of the latest unique kill (unique-rank.ts).
 	readonly uniqueDamageRank?: import("./unique-rank").UniqueDamageRank | null;
+	// Port-only job honor board and own standing (job-honor.ts), under SRO_JOB_HONOR.
+	readonly jobHonor?: import("./job-honor").JobHonorFeed | null;
+	// Port-only (#3255): the attendance month and its reward tiers
+	// (attendance.ts), under SRO_ATTENDANCE.
+	readonly attendance?: import("./attendance").AttendanceFeed | null;
+	// Port-only (#3648): the Styria Clash standing (styria.ts) and its
+	// latched result, under SRO_STYRIA_CLASH.
+	readonly styria?: import("./styria").StyriaFeed | null;
+	readonly styriaResult?: import("./styria").StyriaFeed | null;
+	// Port-only (#3910): the Battle Arena feed (battle-arena.ts), null
+	// while the Experimental row is off.
+	readonly battleArena?: import("./battle-arena").BattleArenaFeed | null;
+	// The v1.188 Collection Book (#4898): the character's registered slots,
+	// published as the port's own snapshot (0x3FD4) at enter-world and after
+	// each registration. Absent means the shard does not run the book
+	// (SRO_CAP110_TEMPLE off), and no window is offered.
+	readonly collectionBook?: import("./collection-book").CollectionBookFeed;
+	// Port-only (#3530): the tier titles' roster (job-honor-tiers.ts) -
+	// the held tier (1 Silver, 2 Gold, 3 King) by character name, under
+	// SRO_JOB_HONOR.
+	readonly jobHonorTiers?: ReadonlyMap<string, number>;
+	readonly uniqueStatus?: import("./unique-status").UniqueStatusFeed | null;
+	// Port-only (#4961): the Unique History answer (unique-history.ts),
+	// under SRO_UNIQUE_HISTORY.
+	readonly uniqueHistory?: import("./unique-history").UniqueHistoryFeed | null;
+	// Port-only (#4960): the Dynamic Ranking answer (dynamic-ranking.ts),
+	// under SRO_DYNAMIC_RANKING.
+	readonly dynamicRanking?: import("./dynamic-ranking").DynamicRankingFeed | null;
+	// The owned titles and the one worn (title-window.ts, #3502),
+	// answered on the Title window's ask.
+	readonly titleWindow?: import("./title-window").TitleWindowFeed | null;
 	// Port-only most-wanted state of the local player (most-wanted.ts).
 	readonly mostWanted?: import("./most-wanted").MostWantedState;
+	// Port-only Blue Berserk level of the local player (hwan-level.ts); absent at 0.
+	readonly hwanLevel?: number;
+	// Port-only Blue Berserk level of every player told (hwan-level.ts), by object id.
+	readonly hwanLevels?: Readonly<Record<number, number>>;
 	// Port-only wolf skill tree of the pet window's wolf (pet-training.ts).
 	readonly petTraining?: PetTraining;
 	readonly arenaChest?: ArenaChest;
+	readonly caravanHire?: CaravanHire;
+	// Who leads the hirer's hired Traders (port-only, caravan-hire.ts).
+	readonly caravanLead?: CaravanLead;
+	// The NPC whose menu lists the caravan hire row first (caravan-hire.ts).
+	readonly caravanHireNpc?: CaravanHireNpc;
 	readonly petTailwind?: PetTraining["tailwind"];
 	readonly petGuidance?: PetTraining["guidance"];
 	readonly petHowl?: PetTraining["howl"];
@@ -854,14 +1040,25 @@ export interface GameplayState extends MoverPublication {
 	// Port-only (#3163): the cargo's stars and the gold short of the
 	// next star, published with the star answer under SRO_TRADE_TIERS.
 	readonly tradeProgress?: { readonly stars: number; readonly gap: number; };
+	// The Server Mission the v1.696 client's CNIFServerEvent shows (native:
+	// a later native client's window), set by 0x34F2 (server-event.ts).
+	readonly serverEventGauge?: { readonly id: number; readonly count: number; readonly goal: number; };
 	readonly eventGroups?: Readonly<Record<number, number>>;
 	readonly eligibility?: { readonly gm: boolean; readonly pcRoomEvent: boolean; };
 	// Port-only: a GM's compact console catalogues, resent until the UI
 	// acknowledges them so no first-publication race can lose the list.
 	readonly gmCatalog?: import("@/engine/foundation/gameplay/gm-command").GmCatalog;
 	readonly autoPotion?: import("@/engine/foundation/gameplay/auto-potion").AutoPotionSettings;
+	// Port-only (#3907): the SRO Macro settings the server replayed under
+	// SRO_AUTO_MACRO (sro-macro.ts); absent on a shard without it.
+	readonly sroMacro?: import("@/engine/foundation/gameplay/sro-macro").MacroSettings;
 	readonly storage?: import("@/engine/foundation/gameplay/storage-room").StorageRoom | null;
 	readonly playerModels?: readonly import("@/engine/foundation/gameplay/skin-change").PlayerModel[];
+	// The local player's sex selector (its model reference's +0x1AC):
+	// the wearer value the native 789C60 compares an item's ReqGender
+	// against, read off the live actor's model. Undefined until the
+	// local actor and its model are known.
+	readonly localSex?: number;
 	readonly job?: import("@/engine/foundation/gameplay/job-guild").LocalJob;
 	// The cached job rank lists and the one whose window last opened.
 	readonly jobRanks?: import("@/engine/foundation/gameplay/job-guild").JobRanks;
@@ -897,6 +1094,10 @@ export interface GameplayState extends MoverPublication {
 	// The server's port-only SRO_CONSIGNMENT market, published at world entry:
 	// the storage keeper's menu offers it (market-window.ts); absent is off.
 	readonly consignment?: boolean;
+	// The server's port-only SRO_MAIN_MENU, published at world entry: the
+	// System menu offers Event Schedule, Achievements and Changelog
+	// (with the Experimental Main Menu row); absent is off (#4962).
+	readonly mainMenu?: boolean;
 	// The server's port-only SRO_JOB_SUIT_HIDES_ARMOR rule, published at world
 	// entry: trader and hunter suits hide worn armour (equipment-visuals.ts).
 	readonly jobSuitHidesArmor?: boolean;
@@ -906,14 +1107,45 @@ export interface GameplayState extends MoverPublication {
 	// Port-only, not native: the shard runs Alexandria (SRO_ALEXANDRIA), so
 	// the M window uses the published wider overview and town pages.
 	readonly alexandria?: boolean;
+	// Port-only, not native (#3910): the shard runs the Battle Arena
+	// (SRO_BATTLE_ARENA), published at world entry. The server switch alone
+	// decides it: on, the client reads the arena notices and shows the
+	// manager's rows, the arena windows and the coin store.
+	readonly battleArenaOn?: boolean;
 	// Port-only SRO_RAISED_GOLD_CAPS: the stall and warehouse deposit caps are raised.
 	readonly raisedGoldCaps?: boolean;
+	// Port-only SRO_WIDE_TRADE_GOLD (#4264): the trade window's gold may pass
+	// 4,294,967,295; absent keeps the native u32 bound.
+	readonly wideTradeGold?: boolean;
+	// Port-only SRO_RAISED_GOLD_CAPS: the shard's chosen warehouse deposit
+	// cap, published at world entry; absent keeps the native deposit cap.
+	readonly storageGoldDepositLimit?: number;
+	// Port-only SRO_INVENTORY_SORT, published at world entry: the bag, the
+	// warehouses and companion bags carry a sort button (inventory-sort-run.ts).
+	readonly inventorySort?: boolean;
+	// Port-only SRO_SHIPWRECK_FROM_90, published at world entry: the
+	// 91-100 Shipwreck Holes print their level band from 90
+	// (item-tooltip-hole.ts); absent is native.
+	readonly shipwreckFrom90?: boolean;
+	// Port-only SRO_ACTIVITY_HONOR, published at world entry: the buy confirm
+	// lists one price row per currency (merchantPriceRows); absent is native.
+	readonly activityHonor?: boolean;
+
+	// Port-only SRO_JOB_WAR, published at world entry: the H guide lists the
+	// Job War articles (job-war-guide.ts); absent is native.
+	readonly jobWarGuide?: boolean;
+	// Port-only SRO_V1696_SOCIAL, published in the world references: the
+	// v1.696 interface's party, guild and community actions answer; absent is native.
+	readonly v1696Social?: boolean;
 	// The Experimental "Homing projectiles" row (port-only, default off):
 	// target-bone projectiles re-read the victim's socket in flight instead of
 	// flying to the launch-captured endpoint (effects.ts).
 	readonly homingProjectiles?: boolean;
 	// The server's port-only SRO_REVERSE_RETURN_MAP option is on (reverse-return-map.ts).
 	readonly reverseMapPoints?: readonly import("@/engine/foundation/gameplay/reverse-return-map").ReverseMapPoint[];
+	// The owner's enrolled reverse return location, told on the port-only
+	// 0x3FCE frame (reverse-user-point.ts); absent while none is enrolled.
+	readonly reverseUserPoint?: import("@/engine/foundation/gameplay/reverse-user-point").ReverseUserPoint;
 	// The shard's configured character level cap, published at world entry
 	// (level-cap.ts): the party form and the quest guide bound their level
 	// windows by it. Absent means the native cap (foundation/gameplay/level-cap.ts).
@@ -922,6 +1154,15 @@ export interface GameplayState extends MoverPublication {
 	readonly equipmentSets?: readonly import("@/engine/foundation/gameplay/equipment-sets").EquipmentSet[];
 	readonly abnormalRecords?: readonly import("@/engine/foundation/gameplay/abnormal-snapshot").AbnormalRecord[];
 	readonly selectionDecal?: SelectionDecal | null;
+	// Port-only, not native: the bag row of a Magic POP summon flower
+	// waiting for its ground click (summon-flower placement mode). The
+	// worker owns the arm; the main thread draws the placement cursor and
+	// routes the ground click through it. Cleared by the placement, the
+	// explicit cancel, or the row leaving or changing.
+	readonly summonFlowerPlacement?: {
+		readonly slot: number;
+		readonly refObjId: number;
+	} | null;
 	readonly notices?: readonly import("@/engine/foundation/gameplay/system-notices").SystemNotice[];
 	readonly partyMatching?: import("@/engine/foundation/gameplay/party-matching").PartyMatching;
 	readonly academy?: import("@/engine/foundation/gameplay/academy").AcademyState;
@@ -938,9 +1179,20 @@ export interface GameplayState extends MoverPublication {
 	readonly targetCapabilities?: number;
 	// The selected NPC's flag-war row mode (1 sign-up, 2 cancel).
 	readonly targetFlagWarMode?: number;
+	// Port-only (#3910): the selected Battle Arena manager's word (the
+	// v1.188 server's 669DD0: 0x8000 registered, else open mode | rule
+	// mask); absent for every other NPC.
+	readonly targetArenaManager?: number;
+	// The selected gate pulley's requested-state latch: the select
+	// grant's tail seeds it and each pulley click overwrites it, so the
+	// talk row offers the opposite of the last request (targeting.ts).
+	readonly targetGateState?: number;
 	// The flag-war timer and carrier, owned by the gameplay worker.
 	readonly flagWar?: { readonly timerEndsAt: number; readonly carrierGid: number; };
 	readonly targetTaxRate?: number;
+	// The fortress whose ratio targetTaxRate is (a bound merchant's or
+	// gate's); absent for an unbound target. It names the tax line.
+	readonly targetTaxFortress?: number;
 	// targetGateRows is a quest exit gate's rows (talk bit 0x8000000):
 	// each a row of action 0x2A whose click sends 0x7495 type 3.
 	readonly targetGateRows?: readonly GateRow[];
@@ -969,6 +1221,8 @@ export interface GameplayState extends MoverPublication {
 	readonly skillIndex?: ReadonlyMap<number, import("@/engine/foundation/gameplay/skill-catalog").SkillMetadata>;
 	readonly progression?: import("@/engine/foundation/gameplay/progression").Progression;
 	readonly skills?: readonly number[];
+	// Port-only (SRO_NASRUN, #4384): the worn Devil's Spirit's lent skills.
+	readonly spiritSkills?: readonly number[];
 	readonly quickSlots?: readonly import("@/engine/foundation/gameplay/quickslots").QuickSlot[];
 	readonly cosRecords?: readonly CosRecord[];
 	readonly selectedCosGid?: number;
@@ -981,6 +1235,9 @@ export interface GameplayState extends MoverPublication {
 	readonly quests?: readonly QuestRecord[];
 	readonly questProgress?: readonly QuestProgressEvent[];
 	readonly questPending?: number;
+	// The last refused reward claim (result 2, with the server's reason
+	// byte); the HUD answers it with the reward error line.
+	readonly questRefusal?: { readonly refId: number; readonly reason: number; };
 	readonly questGathering?: QuestGathering;
 	readonly inventorySlotCount?: number;
 	readonly equipmentSlotCount?: number;
@@ -1050,6 +1307,9 @@ export interface GameplayState extends MoverPublication {
 	readonly avatarInventory?: readonly InventoryItem[];
 	readonly inventory: readonly InventoryItem[];
 	readonly inventoryPending: boolean;
+	// Port-only, not native: the container a sort is rearranging
+	// (inventory-sort-run.ts), absent when none is.
+	readonly inventorySorting?: InventorySortContainer;
 	// Port-only diagnostics: the bag slots each inventory answer changed,
 	// flattened rows (foundation/gameplay/inventory-journal.ts).
 	readonly inventoryJournal?: readonly number[];
@@ -1078,6 +1338,10 @@ export interface GameplayState extends MoverPublication {
 	// The local press's predicted cast, animated until the server's cast
 	// adopts it or it blends out (cast-prediction.ts).
 	readonly castPrediction?: CastState;
+	// Port-only diagnostics (#4745): the session's prediction tally —
+	// adopted by the server's cast, and missed (refused, queued away,
+	// replaced or unanswered), so a report counts the wrong guesses.
+	readonly predictionOutcomes?: { readonly adopted: number; readonly missed: number; };
 	readonly casts: readonly CastState[];
 	readonly error: string | null;
 }

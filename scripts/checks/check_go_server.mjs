@@ -74,11 +74,14 @@ makes the race step independent of how the gate was launched.
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { publicAssetsRoot, retailTextdataRoot } from "../build/world/paths.mjs";
+import { serverGameDataRoot } from "../build/world/paths.mjs";
+import { retailTextdataDir } from "../build/shared/textDataIo.mjs";
+import { checkoutStatePath } from "../lib/generatedRoot.mjs";
+import { packManifestFile } from "../lib/publishedAsset.mjs";
 import { sharedCacheEnvironment } from "../lib/goEnvironment.mjs";
 import { findPass, fingerprintOf, recordPass, snapshotAsync } from "./checkStamps.mjs";
 import {
@@ -90,6 +93,7 @@ import {
 	soloVerdicts
 } from "./goTestBudget.mjs";
 import { failureSummary, persistFailureReports, printFailureReports } from "./failureReport.mjs";
+import { readSourceRevision, staleReason } from "./gameDataFreshness.mjs";
 
 const scriptDirectory = path.dirname( fileURLToPath( import.meta.url ) );
 const rebuildRoot = path.resolve( scriptDirectory, "..", ".." );
@@ -130,9 +134,18 @@ const VULNERABILITY_DATABASE_INDEX = "https://vuln.go.dev/index/db.json";
 // A database update is noticed within this long; govulncheck itself always
 // scans against the live database. The key is kept under .state.
 const VULNERABILITY_DATABASE_KEY_MS = 15 * 60 * 1000;
-const vulnerabilityDatabaseKeyPath = path.join( rebuildRoot, ".state", "check-stamps", "vulndb-index.json" );
+const vulnerabilityDatabaseKeyPath = checkoutStatePath( rebuildRoot, "check-stamps", "vulndb-index.json" );
 // Built on first use by goEnvironment().
 let goEnvironmentValue;
+// toolModules are the Go modules nested under the server module that carry
+// code and tests of their own (the lint tool module only pins a tool). A
+// `./...` pattern stops at a module boundary, so the module's own steps
+// never reach them: each gets a vet and a test step run inside it. Without
+// them the tick budget tool's tests ran in no gate, and a branch that
+// touched it failed the changed scope on "main module does not contain
+// package".
+const toolModules = [ "tools/tickbudget" ];
+const SERVER_MODULE = "apps/server";
 const racePackages = [
 	"./internal/agent/api",
 	"./internal/agent/server",
@@ -152,6 +165,13 @@ const [moduleFiles, goVersion, vulnerabilityDatabase] = await Promise.all( [
 	vulnerabilityDatabaseModified()
 ] );
 const gameIdentity = gameDataIdentity();
+// A projection older than its producers skips its tests with this reason
+// (SRO_GAME_DATA_STALE, clientdata.RequireGameData) instead of failing them
+// on missing content (#4759).
+const gameDataStale = staleReason( readSourceRevision( serverGameDataRoot ), repositoryGit );
+if ( gameDataStale.length > 0 ) {
+	console.log( `server: game data is older than its producers (${gameDataStale}); its tests skip until a rebuild` );
+}
 const toolchain = `=${goVersion}`;
 // Environment that changes what a step checks: a pass under one setting is
 // no evidence for another (SRO_REQUIRE_GAME_DATA=1 turns skips into failures).
@@ -161,6 +181,7 @@ const stepEnvironment = "=env " +
 // Step file selections, as repository-relative paths.
 const isModuleGo = ( file ) => file.endsWith( ".go" ) || file === "apps/server/go.mod" || file === "apps/server/go.sum";
 const isLintTool = ( file ) => file.startsWith( "apps/server/tools/golangci-lint/" );
+const isToolModuleFile = ( module ) => ( file ) => file.startsWith( `${SERVER_MODULE}/${module}/` );
 const isFormatted = ( file ) =>
 	file.endsWith( ".go" ) && (file.startsWith( "apps/server/cmd/" ) || file.startsWith( "apps/server/internal/" ));
 const isScannedGo = ( file ) =>
@@ -169,6 +190,7 @@ const isScannedGo = ( file ) =>
 const testKeys = [
 	"!apps/server/.generated/game-data/1.150/server/manifest.json",
 	`=game-data ${gameIdentity}`,
+	`=stale ${gameDataStale}`,
 	`=cache ${testCache} p ${packageParallelism}`,
 	toolchain,
 	stepEnvironment
@@ -263,7 +285,8 @@ const steps = selectSteps(
 			accept: matchesDeclaredServerContract,
 			select: ( file ) => isModuleGo( file ) || file === "apps/server/config/compatibility.json",
 			keys: [ toolchain, stepEnvironment ]
-		}
+		},
+		...toolModules.flatMap( toolModuleSteps )
 	] )
 );
 
@@ -467,11 +490,56 @@ function readBudgetLedger() {
 
 /*
 ================
+toolModuleSteps
+
+One nested tool module's own steps, run inside it. toolModule marks them
+for the changed scope, which keeps them only when that module changed.
+================
+*/
+function toolModuleSteps( module ) {
+	const step = ( label, args ) => ({
+		label: `${label} (${module})`,
+		command: "go",
+		args: [ "-C", module, ...args ],
+		select: isToolModuleFile( module ),
+		keys: [ toolchain, stepEnvironment ],
+		toolModule: module
+	});
+	return [
+		step( "tool vet", [ "vet", "./..." ] ),
+		step( "tool tests", [ "test", ...(testCache ? [] : [ "-count=1" ]), "./..." ] )
+	];
+}
+
+/*
+================
+nestedModuleOf
+
+The module nested under the server module that holds a repository-relative
+file, as a path relative to the server module; "" when the file is the
+server module's own. The nearest go.mod above the file decides.
+================
+*/
+function nestedModuleOf( file ) {
+	let directory = path.posix.dirname( file );
+	while ( directory.startsWith( `${SERVER_MODULE}/` ) ) {
+		if ( existsSync( path.join( rebuildRoot, directory, "go.mod" ) ) ) {
+			return directory.slice( SERVER_MODULE.length + 1 );
+		}
+		directory = path.posix.dirname( directory );
+	}
+	return "";
+}
+
+/*
+================
 changedGoPackages
 
 The module's packages (as ./dir) that hold a .go file changed since the
-merge base with origin/main, committed, staged, unstaged or untracked, and
-whether go.mod, go.sum or the lint tool module changed.
+merge base with origin/main, committed, staged, unstaged or untracked;
+the tool modules that hold one; and whether go.mod, go.sum or the lint
+tool module changed. A file of a nested module is never a package of the
+server module.
 ================
 */
 function changedGoPackages() {
@@ -486,18 +554,19 @@ function changedGoPackages() {
 		...git( [ "ls-files", "--others", "--exclude-standard", "--", "apps/server" ] )
 	] );
 	const packages = new Set();
+	const tools = new Set();
 	for ( const file of files ) {
-		if ( !file.endsWith( ".go" ) ) continue;
-		try {
-			statSync( path.join( rebuildRoot, file ) );
-		} catch {
-			continue; // deleted: its package's other files still count if changed
-		}
-		packages.add( "./" + path.posix.dirname( file.slice( "apps/server/".length ) ) );
+		// A deleted file is skipped: its package's other files still count
+		// if they changed.
+		if ( !file.endsWith( ".go" ) || !existsSync( path.join( rebuildRoot, file ) ) ) continue;
+		const nested = nestedModuleOf( file );
+		if ( nested === "" ) packages.add( "./" + path.posix.dirname( file.slice( `${SERVER_MODULE}/`.length ) ) );
+		if ( toolModules.includes( nested ) ) tools.add( nested );
 	}
 	return {
 		base,
 		packages: [ ...packages ].sort(),
+		tools: [ ...tools ].sort(),
 		goMod: files.has( "apps/server/go.mod" ) || files.has( "apps/server/go.sum" ),
 		lintTool: [ ...files ].some( isLintTool )
 	};
@@ -516,9 +585,11 @@ function scopeSteps( steps ) {
 	if ( !changedScope ) return steps;
 	const changed = changedGoPackages();
 	console.log(
-		`server gates: changed scope since ${changed.base.slice( 0, 9 )}: ${changed.packages.length} packages`
+		`server gates: changed scope since ${changed.base.slice( 0, 9 )}: ${changed.packages.length} packages` +
+			(changed.tools.length ? `, tool modules ${changed.tools.join( ", " )}` : "")
 	);
-	if ( changed.packages.length === 0 ) return [];
+	const toolSteps = steps.filter( ( step ) => changed.tools.includes( step.toolModule ) );
+	if ( changed.packages.length === 0 ) return toolSteps;
 	const testPackages = [ ...new Set( [ ...changed.packages, "./internal/gates" ] ) ];
 	const raced = racePackages.filter( ( pkg ) => changed.packages.includes( pkg ) );
 	const scoped = [ { label: "build", command: "go", args: [ "build", "./..." ], select: () => true, keys: [] } ];
@@ -555,7 +626,7 @@ function scopeSteps( steps ) {
 				break; // govulncheck and the release contract: the full gate's
 		}
 	}
-	return scoped;
+	return [ ...scoped, ...toolSteps ];
 }
 
 /*
@@ -603,7 +674,7 @@ async function wave( name, steps ) {
 	if ( failed.length > 0 ) {
 		// Persisted before anything can lose them: a captured log that
 		// truncates keeps no step name to attribute, the artifact does.
-		const artifactDir = path.join( rebuildRoot, ".state", "gate-failures", name );
+		const artifactDir = checkoutStatePath( rebuildRoot, "gate-failures", name );
 		const written = await persistFailureReports( failed, artifactDir );
 		// Drained before the throw, or a pipe keeps only the report's head.
 		await printFailureReports( failed );
@@ -716,7 +787,8 @@ checkout of the same sources already put in the build cache.
 function goEnvironment() {
 	goEnvironmentValue ??= {
 		...sharedCacheEnvironment( compilerFirstEnvironment() ),
-		SRO_GAME_DATA_IDENTITY: gameIdentity
+		SRO_GAME_DATA_IDENTITY: gameIdentity,
+		SRO_GAME_DATA_STALE: gameDataStale
 	};
 	return goEnvironmentValue;
 }
@@ -839,6 +911,18 @@ function compilerFirstEnvironment() {
 
 /*
 ================
+repositoryGit
+
+git in the repository, for staleReason: { status, stdout }.
+================
+*/
+function repositoryGit( args ) {
+	const result = spawnSync( "git", args, { windowsHide: true, cwd: rebuildRoot, encoding: "utf8" } );
+	return { status: result.status, stdout: result.stdout ?? "" };
+}
+
+/*
+================
 gameDataIdentity
 
 A digest of the game data the server's tests read from outside the
@@ -850,15 +934,13 @@ contributes its absence, so building it later changes the identity.
 function gameDataIdentity() {
 	const hash = createHash( "sha256" );
 	try {
-		for ( const name of readdirSync( retailTextdataRoot ).sort() ) {
-			const info = statSync( path.join( retailTextdataRoot, name ) );
-			hash.update( `${name}|${info.size}|${info.mtimeMs}\n` );
-		}
+		// The laid folder is named by its content's digest.
+		hash.update( `textdata|${path.basename( retailTextdataDir() )}\n` );
 	} catch ( error ) {
 		hash.update( `textdata ${error.code ?? error}\n` );
 	}
 	try {
-		hash.update( readFileSync( path.join( publicAssetsRoot, "packs", "manifest.json" ) ) );
+		hash.update( readFileSync( packManifestFile() ) );
 	} catch ( error ) {
 		hash.update( `packs ${error.code ?? error}\n` );
 	}

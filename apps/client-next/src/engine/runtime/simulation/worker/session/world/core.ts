@@ -17,9 +17,13 @@ import {
 	type NameColorContext
 } from "@/engine/foundation/gameplay/name-color";
 import { fortressActive } from "@/engine/foundation/gameplay/fortress";
+import { OP_STAFF_ROSTER } from "@/engine/foundation/gameplay/staff-roster";
 import type { EntityState, WorldEvent } from "@/engine/contracts/world";
+import type { ItemFieldValues } from "@/engine/contracts/item-wire-fields";
 import { travelMode, resetTravelRegion, gateRequest, isReturnScroll } from "@/engine/foundation/gameplay/travel";
 import { commerceReferences } from "@/engine/foundation/gameplay/commerce";
+import { SKILL_RECALL_CONTROL } from "@/engine/foundation/gameplay/commerce-controls";
+import { skillRecallFrame } from "@/engine/foundation/gameplay/skill-recall";
 import {
 	capturedMonsterCos,
 	cosInteraction,
@@ -44,11 +48,13 @@ import {
 	GUILD_WAR_SEED_OPCODE,
 	ITEM_USE_RESPONSE_OPCODE,
 	MOVEMENT_SPEED_OPCODE,
+	OBJECT_SELECT_RESULT_OPCODE,
 	OBJECT_SOURCE_CORRECTION_OPCODE,
 	OBJECT_SOURCE_MOVE_OPCODE,
 	OBJECT_STATE_REFRESH_OPCODE,
 	PARTY_INFO_OPCODE,
 	PARTY_UPDATE_OPCODE,
+	PEER_FORTRESS_ROLE_OPCODE,
 	PET_BOND_OPCODE,
 	PICKUP_ANIM_OPCODE,
 	SERVER_CLOCK_GID_LATCH_OPCODE,
@@ -80,7 +86,9 @@ export function createWorldCore( send: ( frame: WireFrame ) => void ) {
 			( handle, at ) => entities.publish( { kind: "ui-sound", handle, at } ),
 			event => entities.publish( event ),
 			gid => entities.read( gid ),
-			( cue, at ) => entities.publish( { kind: "item-sound", cue, at } )
+			( cue, at ) => entities.publish( { kind: "item-sound", cue, at } ),
+			() => entities.monsters(),
+			() => entities.groundItems()
 		);
 	gameplay.bindReferences( {
 		country: refObjId => entities.characterCountry( refObjId ),
@@ -88,7 +96,10 @@ export function createWorldCore( send: ( frame: WireFrame ) => void ) {
 		item: refObjId => entities.itemReference( refObjId ),
 		structure: refObjId => entities.structureReference( refObjId ),
 		monster: codename => entities.monsterReference( codename ),
-		npcs: () => entities.npcs()
+		monsterCodename: refObjId => entities.monsterCodename( refObjId ),
+		npcs: () => entities.npcs(),
+		placePreview: ( gid, refObjId, at ) => entities.placePreview( gid, refObjId, at ),
+		removePreview: gid => entities.removePreview( gid )
 	} );
 
 	const capeTeams = new Map<number, number>();
@@ -368,6 +379,10 @@ cross-owner follow-ups (name colours, displacements, cancellations).
 			for ( const row of refs ) admitCape( row.refObjId, row.typeFlags, row.tooltip?.fields.itemParam2_2a0 );
 			return;
 		}
+		if ( frame.opcode === SKILL_RECALL_CONTROL ) {
+			gameplay.skillRecall( skillRecallFrame( frame.payload ) );
+			return;
+		}
 		const region = resetTravelRegion( frame );
 		if ( region !== null ) {
 			nameTimer = undefined;
@@ -396,11 +411,18 @@ cross-owner follow-ups (name colours, displacements, cancellations).
 			{} :
 			undefined;
 		const leftMount = localRideEnd( frame, localGid );
-		// Port-only Bond carries both paid damage feedback and an entity animation cue.
-		if ( !gameplay.receive( frame, now, chatSender, stallReceipt ) || frame.opcode === PET_BOND_OPCODE ) {
+		// Port-only Bond carries both paid damage feedback and an entity animation cue;
+		// 0x37D4 updates the own guild list row and the named in-view player.
+		if (
+			!gameplay.receive( frame, now, chatSender, stallReceipt ) || frame.opcode === PET_BOND_OPCODE ||
+			frame.opcode === PEER_FORTRESS_ROLE_OPCODE
+		) {
 			entities.receive( frame, now );
 		}
 		if ( leftMount ) entities.placeMount( leftMount, gameplay.localPose() );
+		// A granted selection is the target window's new subject: a COS
+		// becomes the anti-bot monster's look (automob.ts, 0x581851).
+		if ( frame.opcode === OBJECT_SELECT_RESULT_OPCODE ) entities.noteTarget( gameplay.selectedTarget() );
 		// The owner's edit receipt carries no title; gameplay resolves the
 		// accepted request before the entity journal publishes it.
 		if ( stallReceipt?.title !== undefined ) entities.renameStall( localGid, stallReceipt.title );
@@ -426,6 +448,10 @@ cross-owner follow-ups (name colours, displacements, cancellations).
 			frame.opcode === GUILD_WAR_SEED_OPCODE ||
 			frame.opcode === GUILD_UPDATE_PUSH_OPCODE && (frame.payload[0] === 0x19 || frame.payload[0] === 0x1c)
 		) entities.recolor( e => e.kind === "player" || e.kind === "local-player" );
+		// Port-only (staff-roster.ts): a grant or revoke recolours every player.
+		if ( frame.opcode === OP_STAFF_ROSTER ) {
+			entities.recolor( e => e.kind === "player" || e.kind === "local-player" );
+		}
 		if ( frame.opcode === MOVEMENT_SPEED_OPCODE ) {
 			const local = entities.read( localGid ),
 				effective = local?.mountedOn ? entities.read( local.mountedOn ) : local;
@@ -467,18 +493,21 @@ cross-owner follow-ups (name colours, displacements, cancellations).
 		for ( const displacement of gameplay.takeDisplacements() ) {
 			const entity = entities.read( displacement.gid );
 			if ( !entity ) continue;
-			const resolved = gameplay.constrainDisplacement( displacement, {
-				regionId: entity.regionId,
-				x: entity.x,
-				y: entity.y,
-				z: entity.z,
-				angle: entity.heading
-			}, now );
-			entities.displace( resolved, now );
-			const localArrival = gameplay.displace( resolved, now );
-			if ( resolved.kind === 8 ) {
-				const arrival = localArrival ?? entities.castArrival( resolved.token );
-				if ( arrival !== undefined ) gameplay.guidedArrival( resolved.token, arrival );
+			// The published destination is authoritative: the server resolved
+			// it against its own navigation and already seats the actor
+			// there. Re-clipping it on the client navigation substituted a
+			// different endpoint (stopped or slid at the first edge the two
+			// navigations disagree on) and nothing reconciled the presented
+			// rest pose with the server's position afterwards, so the next
+			// ground move snapped and a follow-up cast presented from the
+			// wrong origin (#4154). The native client's guided trajectory
+			// likewise steps toward the packet point itself. Kind 2 already
+			// landed on the published point; every kind does now.
+			entities.displace( displacement, now );
+			const localArrival = gameplay.displace( displacement, now );
+			if ( displacement.kind === 8 ) {
+				const arrival = localArrival ?? entities.castArrival( displacement.token );
+				if ( arrival !== undefined ) gameplay.guidedArrival( displacement.token, arrival );
 			}
 		}
 		for ( const token of gameplay.takeCancellations() ) {
@@ -489,7 +518,7 @@ cross-owner follow-ups (name colours, displacements, cancellations).
 		if ( selectedMode !== null ) loadingMode = selectedMode;
 		if ( frame.opcode === OBJECT_SOURCE_MOVE_OPCODE || frame.opcode === OBJECT_SOURCE_CORRECTION_OPCODE ) {
 			const v = viewOf( frame.payload );
-			const gid = v.getUint32( frame.opcode === OBJECT_SOURCE_MOVE_OPCODE ? 16 : 0, true ),
+			const gid = v.getUint32( frame.opcode === OBJECT_SOURCE_CORRECTION_OPCODE ? 0 : 16, true ),
 				e = entities.read( gid );
 			// 775B50 halts the named object's active mover, so a correction
 			// naming the mount the local player rides (a stunned transport,
@@ -552,7 +581,7 @@ the entry continues it like the one after a world transfer.
 					refItemSnapshot?: {
 						refObjId: number;
 						typeFlags: number;
-						nativeFields?: Record<string, number>;
+						nativeFields?: ItemFieldValues;
 					}[];
 				}).refItemSnapshot ?? []
 			) admitCape( row.refObjId, row.typeFlags, row.nativeFields?.itemParam2_2a0 );
@@ -583,6 +612,7 @@ the entry continues it like the one after a world transfer.
 		noteInput: gameplay.noteInput,
 		notice: gameplay.notice,
 		chatBlocks: gameplay.chatBlocks,
+		chatHistory: gameplay.chatHistory,
 		options: gameplay.options,
 		experimental( value: import("@/engine/foundation/ui/experimental-options").ExperimentalGameplay ) {
 			gameplay.experimental( value );
@@ -602,6 +632,11 @@ UI and quickslot commands. A skill aims at the newest selection intent
 				if ( !entities.read( command.gid ) ) throw Error( "Travel source is not admitted" );
 				loadingMode = 2;
 				send( frame );
+				// Port-only, not native (#4136, #3541): note the clicked
+				// link's level band for the refusal that may answer it.
+				if ( command.kind === "travel-gate" && command.type === 2 ) {
+					gameplay.noteGateTravel( command.minLevel ?? 0, command.maxLevel ?? 0 );
+				}
 				return;
 			}
 			// The worker chooses the shortcut's item: its table already holds every

@@ -65,6 +65,29 @@ export const FORTRESS_REQUEST_ALLY = 1;
 // 754A40 shows an official refusal as native notice category 0x1E.
 export const FORTRESS_NOTICE_CATEGORY = 0x1e;
 
+// The gate pulley's talk-word bit (option 0x1F): 5D8FF0 appends action
+// 0x35 for it, and the select grant ends with the gate's state word
+// (764E82) that the operate row offers from.
+export const FORTRESS_GATE_PULLEY_CAPABILITY = 0x40000000;
+
+// 0x3887 case 7 (76D28E): a fortress's new tax ratio, [7][u32][i16].
+const FORTRESS_TAX_RATE_SUBTYPE = 0x07;
+const FORTRESS_TAX_RATE_BYTES = 7;
+
+/*
+================
+fortressGateOperator
+
+5D7AD0 case 0x35 draws the pulley row in the ordinary color only when
+GuildMember_IsFortressRole1/2/4 (827DB0, 827DE0, 827E10) answers, and
+5D8E45 sends only then: the commander, sub-commander or battle
+commander of the holding guild.
+================
+*/
+export function fortressGateOperator( role: number ): boolean {
+	return role === FORTRESS_ROLE_COMMANDER || role === ROLE_SUB_COMMANDER || role === ROLE_BATTLE_COMMANDER;
+}
+
 /*
 ================
 FortressRow
@@ -85,6 +108,27 @@ export interface FortressRow {
 	// Column 10 (+0x96): bits 0..6 tick the tax management window's target
 	// boxes (CIFTaxManagement_Refresh 665470).
 	readonly taxTargets?: number;
+	// Column 6 (+0x90, client CSiegeFortressData_ParseRow 64B2E4): 0 for a
+	// big fortress, non-zero for a small one (the world map tooltip's scale).
+	readonly scale?: number;
+}
+
+/*
+================
+FortressCrests
+
+The holder's crest identity a list or conquest row carries after its
+name: the guild id and crest revision, the union id and its crest
+revision. The v1.150 client hands them to its crest manager under the
+fortress id (client 76C870 -> 688EE0 -> 833D40), which re-skins the
+fortress's crest objects; a zero revision clears that crest.
+================
+*/
+export interface FortressCrests {
+	readonly guildId: number;
+	readonly guildCrest: number;
+	readonly allianceId: number;
+	readonly allianceCrest: number;
 }
 
 /*
@@ -98,7 +142,9 @@ export interface FortressState {
 	readonly staffFlags?: number;
 	readonly staffFortress?: number;
 	readonly worldId: number;
-	readonly worlds: readonly { id: number; code: string; }[];
+	// gameworlddata rows: the id, the war name a fortress row matches and
+	// the world codename its event zones name (eventzonedata).
+	readonly worlds: readonly { id: number; code: string; world?: string; }[];
 	readonly fortresses: readonly FortressRow[];
 	// The smith's and trainer's producible items (fortress-production.ts).
 	readonly forge?: readonly FortressForgeItem[];
@@ -107,6 +153,7 @@ export interface FortressState {
 		id: number;
 		name: string;
 		flags: number;
+		crests?: FortressCrests;
 		captureWait?: number;
 		stoneWait?: number;
 	}[];
@@ -155,7 +202,7 @@ fortressBootstrap
 export function fortressBootstrap( value: unknown ): FortressState {
 	const b = value as {
 		localPlayerEntry?: { fortressWorld?: number; };
-		gameWorldData?: { gameWorldId: number; warName: string; }[];
+		gameWorldData?: { gameWorldId: number; codeName?: string; warName: string; }[];
 		siegeFortressData?: {
 			fortressId: number;
 			codeName: string;
@@ -165,10 +212,11 @@ export function fortressBootstrap( value: unknown ): FortressState {
 			requestFee?: number;
 			officialRefObjId?: number;
 			taxTargets?: number;
+			scale?: number;
 		}[];
 		siegeStructureUpgrades?: { ref: number; targets: number[]; }[];
 	};
-	const worlds = (b.gameWorldData ?? []).map( r => ({ id: r.gameWorldId, code: r.warName }) ),
+	const worlds = (b.gameWorldData ?? []).map( r => ({ id: r.gameWorldId, code: r.warName, world: r.codeName }) ),
 		fortresses = (b.siegeFortressData ?? []).map( r => ({
 			id: r.fortressId,
 			code: r.codeName,
@@ -177,7 +225,8 @@ export function fortressBootstrap( value: unknown ): FortressState {
 			official: r.officialNpcCode,
 			requestFee: r.requestFee,
 			officialRefObjId: r.officialRefObjId,
-			taxTargets: r.taxTargets
+			taxTargets: r.taxTargets,
+			scale: r.scale
 		}) );
 	for ( const rows of [ worlds, fortresses ] ) {
 		if (
@@ -233,6 +282,15 @@ export function fortressPacket( state: FortressState, frame: WireFrame, now = 0 
 				zones = foldZone( zones ?? [], row.reference, { minutes: row.remainingMinutes } );
 			}
 		}
+		// 754A40: a repair (0x0C, client 75551A) writes the repaired hit points
+		// into the zone record (+0xC) and a demolition (0x17, client 7557F0)
+		// zeroes them, keeping the record; neither makes a record that is missing.
+		if ( service?.result === 1 && (service.action === 0x0c || service.action === 0x17) ) {
+			const zone = service.reference;
+			if ( zone !== undefined && zones?.some( row => row.zone === zone ) ) {
+				zones = foldZone( zones, zone, { hp: service.action === 0x0c ? service.hp ?? 0 : 0 } );
+			}
+		}
 		return service ?
 			{
 				...state,
@@ -267,15 +325,21 @@ export function fortressPacket( state: FortressState, frame: WireFrame, now = 0 
 		const n = u16(), at = take( n );
 		return new TextDecoder( "utf-8", { fatal: true } ).decode( p.subarray( at, at + n ) );
 	}
+	const crests = (): FortressCrests => ({
+		guildId: u32(),
+		guildCrest: u32(),
+		allianceId: u32(),
+		allianceCrest: u32()
+	});
 	const subtype = u8();
 	let next = state;
 	if ( subtype === 0 ) {
 		const count = u8(), wars: FortressState["wars"][number][] = [];
 		for ( let i = 0; i < count; i++ ) {
-			const id = u32(), name = str();
-			for ( let j = 0; j < 4; j++ ) u32();
+			const id = u32(), name = str(), holder = crests();
 			const captureWait = u8() === 1 ? u32() : 0, stoneWait = u8() === 1 ? u32() : 0;
-			const at = wars.findIndex( r => r.id === id ), row = { id, name, flags: 0, captureWait, stoneWait };
+			const at = wars.findIndex( r => r.id === id ),
+				row = { id, name, flags: 0, crests: holder, captureWait, stoneWait };
 			if ( at < 0 ) wars.push( row );
 			else wars[at] = row;
 		}
@@ -287,9 +351,8 @@ export function fortressPacket( state: FortressState, frame: WireFrame, now = 0 
 			countdownAtMs: state.countdownAtMs ?? now
 		};
 	} else if ( subtype === 8 ) {
-		const id = u32(), name = str();
-		for ( let j = 0; j < 4; j++ ) u32();
-		next = { ...state, wars: state.wars.map( r => r.id === id ? { ...r, name } : r ) };
+		const id = u32(), name = str(), holder = crests();
+		next = { ...state, wars: state.wars.map( r => r.id === id ? { ...r, name, crests: holder } : r ) };
 	} else if ( subtype === 0x0a ) {
 		const id = u32();
 		next = {
@@ -297,6 +360,11 @@ export function fortressPacket( state: FortressState, frame: WireFrame, now = 0 
 			countdownAtMs: state.countdownAtMs ?? now,
 			wars: state.wars.map( row => row.id === id ? { ...row, stoneWait: FORTRESS_STONE_WAIT_SECONDS } : row )
 		};
+	} else if ( subtype === FORTRESS_TAX_RATE_SUBTYPE ) {
+		// 76D28E: the fortress list keeps no ratio; the talk context takes
+		// it (fortressTaxRateRefresh).
+		u32();
+		u16();
 	} else if ( subtype === 0x0c || subtype === 0x0d ) {
 		const id = u32();
 		u8();
@@ -351,6 +419,24 @@ export function fortressPacket( state: FortressState, frame: WireFrame, now = 0 
 	} else if ( ![ 1, 3, 4, 5, 9 ].includes( subtype ) ) return null;
 	if ( o !== p.length ) throw Error( "Trailing fortress frame bytes" );
 	return next;
+}
+
+/*
+================
+fortressTaxRateRefresh
+
+76C870 case 7 (76D28E): [u32 fortress][i16 ratio], sent to everyone
+after the holder changes the rate. The client rebuilds an open talk
+pane whose context names that fortress, so its tax line reads the new
+ratio. Null for any other frame.
+================
+*/
+export function fortressTaxRateRefresh( frame: WireFrame ): { fortress: number; rate: number; } | null {
+	const p = frame.payload;
+	if ( frame.opcode !== OP_FORTRESS_WAR_STATE || p[0] !== FORTRESS_TAX_RATE_SUBTYPE ) return null;
+	if ( p.length !== FORTRESS_TAX_RATE_BYTES ) throw Error( "Invalid fortress tax rate" );
+	const v = viewOf( p );
+	return { fortress: v.getUint32( 1, true ), rate: v.getInt16( 5, true ) };
 }
 
 /*
@@ -503,12 +589,26 @@ export function fortressCaptureNotice(
 
 /*
 ================
+localFortress
+
+CICPlayer_GetFortressWarParticipationRecord (8645E0): the player's packed
+world (+0x18E4) names its gameworlddata row, whose war name is a fortress.
+The fortress id and the world codename, or undefined outside one.
+================
+*/
+export function localFortress( state: FortressState ): { readonly id: number; readonly world?: string; } | undefined {
+	const world = state.worlds.find( r => r.id === (state.worldId & 65535) ),
+		id = state.fortresses.find( r => r.code === world?.code )?.id;
+	return id === undefined ? undefined : { id, world: world?.world };
+}
+
+/*
+================
 fortressActive
 ================
 */
 export function fortressActive( state: FortressState ): boolean {
-	const code = state.worlds.find( r => r.id === (state.worldId & 65535) )?.code,
-		id = state.fortresses.find( r => r.code === code )?.id;
+	const id = localFortress( state )?.id;
 	return id !== undefined && ((state.wars.find( r => r.id === id )?.flags ?? 0) & 1) !== 0;
 }
 

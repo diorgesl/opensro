@@ -41,6 +41,16 @@ func IsEtcBand(typeFlags uint16) bool {
 	return isItemClass(typeFlags) && typeFlags&0x60 == 0x60
 }
 
+// IsDevilSpirit is a Devil's Spirit wearable (TID 3/1/14, any TID4;
+// port-only behind SRO_NASRUN, game/nasrun). Its body's durability field
+// carries the record's data word, its awakening clock (durabilityWord).
+func IsDevilSpirit(typeFlags uint16) bool {
+	return typeFlags&devilSpiritKindMask == PackTypeFlags(3, 1, 14, 0)&devilSpiritKindMask
+}
+
+// devilSpiritKindMask keeps TID1..TID3 of a packed type word.
+const devilSpiritKindMask uint16 = 0x7fe
+
 // IsMonsterCapsule tests TID 3.2.2, the monster mask. Its CSOItem body
 // is the RefObjID and the captured monster (client CSOItem_Deserialize).
 func IsMonsterCapsule(typeFlags uint16) bool {
@@ -54,6 +64,15 @@ func IsMonsterCapsule(typeFlags uint16) bool {
 // RefObj, name and timers, which this server does not keep per item.
 func IsCosSummoner(typeFlags uint16) bool {
 	return isItemClass(typeFlags) && typeFlags&0x60 == 0x40 && typeFlags&0x780 == 0x80
+}
+
+// IsMagicCube is TID 3.2.3, the mall Magic Cube (v1.696 ITEM_PRE_MALL_MAGIC_CUBE_*,
+// v1.188 CGMagicCubeStorageOP). Its CSOItem body is the RefObjID and a u32
+// StoredItemCount (DaxterSoul CHARACTER_DATA MAGIC_CUBE Quantity; client
+// CSOItem_Deserialize band 0x40 group 0x180). The count is the number of
+// elixirs held in the cube's linked storage, not a stack.
+func IsMagicCube(typeFlags uint16) bool {
+	return isItemClass(typeFlags) && typeFlags&0x60 == 0x40 && typeFlags&0x780 == 0x180
 }
 
 // cosSummonerNoRecord is the native byte for a summoner without a pet.

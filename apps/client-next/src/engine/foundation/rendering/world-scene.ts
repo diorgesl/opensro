@@ -17,6 +17,7 @@ import type { Geometry } from "@/engine/contracts/geometry";
 import { finiteGeometryValues, finiteNumbers, geometryIndicesInRange, numbersWithin } from "./geometry-validation";
 import { PICK_BLOCK_INDICES } from "./picking";
 import { packGeometryVertices } from "./geometry-vertices";
+import { EFFECT_PROGRAM_PREFIX } from "@/engine/foundation/assets/effect-programs";
 // Frontend stage manifests intentionally retain the complete scripted route.
 // Constantinople reference measurement: 406 MiB scene, 731 MiB decode scratch.
 export const FRONTEND_SCENE_BYTES = 536870912;
@@ -37,6 +38,9 @@ worldSceneBytes
 
 Validate before copying. Count owned arrays, selection scratch and retained
 interleaved vertices; caller-owned metadata is never retained by admission.
+A dungeon block light's optional quadratic attenuation term, when present,
+must be finite (absent reads as 0: a fallback for region JSON built before
+the field existed, not a native default).
 ================
 */
 export function worldSceneBytes( scene: WorldScene | null ): number {
@@ -82,7 +86,9 @@ export function worldSceneBytes( scene: WorldScene | null ): number {
 					) ||
 					!Number.isFinite( light.range ) ||
 					!Array.isArray( light.attenuation ) || light.attenuation.length !== 2 ||
-					!Number.isFinite( light.attenuation[0] ) || !Number.isFinite( light.attenuation[1] )
+					!Number.isFinite( light.attenuation[0] ) || !Number.isFinite( light.attenuation[1] ) ||
+					(light.attenuationQuadratic !== undefined &&
+						!Number.isFinite( light.attenuationQuadratic ))
 				)
 			))
 	) throw Error( "Invalid dungeon lights" );
@@ -94,7 +100,7 @@ export function worldSceneBytes( scene: WorldScene | null ): number {
 		const scenery: NonNullable<WorldScene["scenery"]> = scene.scenery;
 		for ( const e of scenery ) {
 			if (
-				!e.id || keys.has( e.id ) || !e.placement || !e.model.startsWith( "/assets/effects/programs.json#" ) ||
+				!e.id || keys.has( e.id ) || !e.placement || !e.model.startsWith( EFFECT_PROGRAM_PREFIX ) ||
 				e.basis.length !== 9 || !e.basis.every( Number.isFinite ) ||
 				!Object.values( e.pose ).every( Number.isFinite ) || typeof e.nightOnly !== "boolean" ||
 				!Number.isInteger( e.renderPriority ) || e.renderPriority < 0 || e.renderPriority > 255 ||
@@ -484,6 +490,8 @@ export function prepareWorldScene( scene: WorldScene ): PreparedWorldScene {
 			dynamicMaterial: undefined,
 			// World draws carry no equipment glow: one material a draw.
 			rowStates: undefined,
+			// Only the weather owner draws from the drop pool.
+			weather: undefined,
 			// World cloth keeps its CPU vertex stream (renderer/world/world.ts).
 			clothStream: undefined,
 			vertices: undefined as Float32Array | undefined

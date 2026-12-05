@@ -18,11 +18,30 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/google/pprof/profile"
 )
+
+const (
+	// tickOwner is the owner every tick goroutine's samples are filed
+	// under, and noStackOwner the owner of a sample with no frames.
+	tickOwner    = "the tick goroutines"
+	noStackOwner = "(no stack)"
+	// noZoneFrame is outermostMatch's answer for a stack no frame of
+	// which is named for the zone.
+	noZoneFrame = -1
+)
+
+// goroutineLaunchers are the frames a goroutine's stack starts with
+// whatever work it does. A sample is filed under the first frame past
+// them, the function that says what the goroutine is for.
+var goroutineLaunchers = []string{
+	"runtime.goexit", "runtime.main", "runtime.systemstack", "runtime.mstart", "runtime.mcall",
+	"golang.org/x/sync/errgroup.(*Group).Go.func1", "sync.(*Once).Do", "sync.(*Once).doSlow",
+}
 
 /*
 ================
@@ -44,6 +63,9 @@ A parsed CPU profile reduced to exact totals.
 ================
 */
 type cpuProfile struct {
+	// labelled: the samples carry the server's zone labels (labels.go),
+	// so tick membership is read off each sample, not its stack.
+	labelled  bool
 	totalNs   float64
 	samples   int
 	perFuncNs map[string]float64
@@ -161,7 +183,7 @@ func loadCPUProfile(path string) (*cpuProfile, error) {
 	if idx < 0 {
 		return nil, fmt.Errorf("%s: no cpu or samples sample type - not a CPU profile", path)
 	}
-	out := &cpuProfile{prof: prof, cpuIndex: idx, perFuncNs: make(map[string]float64)}
+	out := &cpuProfile{prof: prof, cpuIndex: idx, perFuncNs: make(map[string]float64), labelled: profileLabelled(prof)}
 	for _, sample := range prof.Sample {
 		ns := out.sampleCPU(sample)
 		out.totalNs += ns
@@ -193,9 +215,9 @@ func (p *cpuProfile) totalMs() float64 {
 ================
 tickMs
 
-The CPU of the samples taken on the tick goroutines: a stack through
-one of the tick entries (tickStackMarkers), the same membership the
-trace reduction uses. The process also runs the session read and write
+The CPU of the samples taken on the tick: those that carry a zone
+label (labels.go), or for a profile from before the labels, a stack
+through one of the tick entries (tickStackMarkers). The process also runs the session read and write
 loops, the store's lanes and the collector; comparing their CPU with
 the tick goroutines' running time reported a blind spot on every
 healthy capture (live read of 2026-11-11: 68.9 ms/tick whole process,
@@ -205,7 +227,7 @@ healthy capture (live read of 2026-11-11: 68.9 ms/tick whole process,
 func (p *cpuProfile) tickMs() float64 {
 	ns := 0.0
 	for _, sample := range p.prof.Sample {
-		if onTickStack(stackFuncs(sample)) {
+		if p.onTick(sample) {
 			ns += p.sampleCPU(sample)
 		}
 	}
@@ -251,34 +273,114 @@ func stackFuncs(sample *profile.Sample) []string {
 
 /*
 ================
+funcBaseName
+
+A function's name without its package path: the part a zone's name can
+appear in. "opensro.online/server/internal/game/action.(*Runtime).advancePets"
+reads "(*Runtime).advancePets", so a zone called "action" does not match
+every function of package action.
+================
+*/
+func funcBaseName(name string) string {
+	if slash := strings.LastIndex(name, "/"); slash >= 0 {
+		name = name[slash+1:]
+	}
+	if dot := strings.Index(name, "."); dot >= 0 {
+		return name[dot+1:]
+	}
+	return name
+}
+
+/*
+================
 topFuncsUnder
 
-The top cumulative functions among the samples whose stack matches
-the pattern - the "frames under a zone" read. A sample counts once
-per distinct function on its stack, matched or not; the pattern only
-chooses which samples belong to the zone.
+The top cumulative functions under a zone - the "frames under a zone"
+read. A sample belongs to the zone when a function on its stack is
+named for it (pattern, against the name without its package path). It
+then counts once for that function and once for each function it
+called, down to the leaf: the frames above the zone's own (the tick
+entry, the goroutine's start) are on every tick sample and say nothing
+about the zone. They were what this read printed for every zone.
 ================
 */
 func (p *cpuProfile) topFuncsUnder(pattern *regexp.Regexp, limit int) []funcTime {
 	perFunc := make(map[string]float64)
 	for _, sample := range p.prof.Sample {
 		names := stackFuncs(sample)
-		matched := false
-		for _, name := range names {
-			if pattern.MatchString(name) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
 		ns := p.sampleCPU(sample)
-		for _, name := range names {
+		for _, name := range names[:outermostMatch(names, pattern)+1] {
 			perFunc[name] += ns
 		}
 	}
 	return topFuncTimes(perFunc, limit)
+}
+
+/*
+================
+outermostMatch
+
+The index of the outermost frame named for the zone on a leaf-first
+stack: the last match. noZoneFrame when none is.
+================
+*/
+func outermostMatch(names []string, pattern *regexp.Regexp) int {
+	zone := noZoneFrame
+	for i, name := range names {
+		if pattern.MatchString(funcBaseName(name)) {
+			zone = i
+		}
+	}
+	return zone
+}
+
+/*
+================
+launchedOwner
+
+The outermost frame of a stack that is not a goroutine launcher.
+================
+*/
+func launchedOwner(names []string) string {
+	for i := len(names) - 1; i >= 0; i-- {
+		if !slices.Contains(goroutineLaunchers, names[i]) {
+			return names[i]
+		}
+	}
+	if len(names) == 0 {
+		return noStackOwner
+	}
+	return names[len(names)-1]
+}
+
+/*
+================
+byOwner
+
+The whole process's CPU by what each goroutine is for, heaviest first.
+Every sample is filed under exactly one owner, so the rows and the rest
+sum to the profile's total: the read that says what "the rest of the
+process" is (the collector, the session read and write loops, the
+store).
+================
+*/
+func (p *cpuProfile) byOwner(limit int) (top []funcTime, restMs float64) {
+	perOwner := make(map[string]float64)
+	for _, sample := range p.prof.Sample {
+		owner := tickOwner
+		if !p.onTick(sample) {
+			owner = launchedOwner(stackFuncs(sample))
+		}
+		perOwner[owner] += p.sampleCPU(sample)
+	}
+	all := topFuncTimes(perOwner, len(perOwner))
+	if len(all) <= limit {
+		return all, 0
+	}
+	for _, row := range all[limit:] {
+		restMs += row.Ms
+	}
+	return all[:limit], restMs
 }
 
 /*

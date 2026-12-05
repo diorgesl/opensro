@@ -13,6 +13,7 @@ that order, for every actor every frame.
 
 ===========================================================================
 */
+import { actorQueryRows } from "@/engine/foundation/animation/actor-query-rows";
 import { movementEntryRate, transitionActionStates } from "@/engine/foundation/animation/action-refresh";
 import { selectAvatarOverride } from "@/engine/foundation/animation/avatar-override";
 import { castAnimating } from "@/engine/foundation/animation/auxiliary-motion";
@@ -32,6 +33,7 @@ import type {
 	ActorFrame,
 	ActorOwner,
 	ActorPass,
+	KeptRecord,
 	MotionDecision,
 	MotionRetained,
 	MotionStamp,
@@ -39,6 +41,7 @@ import type {
 } from "./internal/presentation-contract";
 import { createActorAdvance } from "./actor-advance";
 import { STALL_TITLE_MODE } from "@/engine/foundation/gameplay/interaction-approach";
+import { jobWarStrideRate } from "@/engine/foundation/gameplay/jobwar";
 
 const STALL_ACTION_MASK = 0x8000;
 const STALL_MOTION = 80;
@@ -364,6 +367,10 @@ export function createActorMotion( owner: ActorOwner ) {
 		if ( poseFrozen && (mask & 0x200) ) commands.push( { kind: "leave", state: 9 } );
 		if ( overrideChanged && state.actionMask !== undefined ) commands.push( { kind: "refresh" } );
 		const refresh = transitionActionStates( mask, moving, commands );
+		// Port-only (SRO_JOB_WAR): a caravan's cycles follow its speed and
+		// its drawn scale, so its feet keep to the ground (jobWarStrideRate).
+		const strideRate = ( role: string ) =>
+			role === "run" || role === "walk" ? jobWarStrideRate( entity, role === "run" ) : 1;
 		const entryRate = movementEntryRate(
 			renderPose,
 			nativePose,
@@ -540,7 +547,12 @@ export function createActorMotion( owner: ActorOwner ) {
 				if ( url ) steady = false;
 			}
 		}
-		if ( baseRole !== "stand" || state.clip !== clip ) steady = false;
+		// The role is read from stamped inputs alone (entity, stance,
+		// poseMoving, weapon set); while the clip it selects holds, a walk,
+		// run, sit or death loop advances only its locomotion clock, which
+		// reuse takes again at the frame's time. A clip change is the
+		// state change (started, below) and stays unsteady.
+		if ( state.clip !== clip ) steady = false;
 		if ( state.clip !== clip ) {
 			state.clip = clip;
 			state.started = seconds;
@@ -584,7 +596,7 @@ export function createActorMotion( owner: ActorOwner ) {
 						for ( const right of [ false, true ] ) {
 							footContact(
 								entity,
-								[ ...output.displayed.values() ],
+								actorQueryRows( output.displayed, [ actor ], output.displayedClocks ),
 								actor,
 								nativePose,
 								right,
@@ -669,7 +681,7 @@ export function createActorMotion( owner: ActorOwner ) {
 							role === "run" ?
 							.1 :
 							.2;
-						state.locomotion.rate = effect.state === 9 ? entryRate : 1;
+						state.locomotion.rate = (effect.state === 9 ? entryRate : 1) * strideRate( role );
 					}
 				}
 			}
@@ -683,7 +695,7 @@ export function createActorMotion( owner: ActorOwner ) {
 		if ( !waiting && previousLocomotion?.clip === "" ) state.locomotion.enter = .2;
 		if ( previousLocomotion !== state.locomotion ) {
 			if ( stallClip && clip === stallClip ) state.locomotion.enter = .2;
-			state.locomotion.rate = baseRole === "run" || baseRole === "walk" ? entryRate : 1;
+			state.locomotion.rate = baseRole === "run" || baseRole === "walk" ? entryRate * strideRate( baseRole ) : 1;
 			// 777F60 mounts and 85E930 dismounts with PlayAnimation(0,0,0,0,1,1):
 			// no blend, so the rider snaps into and out of the ride pose.
 			if ( (previousLocomotion?.clip === "ride") !== (clip === "ride") ) {
@@ -809,16 +821,17 @@ export function createActorMotion( owner: ActorOwner ) {
 		if ( !stall && idle?.clip && clips.has( idle.clip ) ) {
 			steady = false;
 			const idleClip = idle.clip, age = Math.max( 0, seconds - idle.started );
+			// 8EADF0 installs the fidget as a one-shot (ADECF0 grows only the
+			// one-shot list) and its exit (8E5CB0 -> 8EA820) fades only that
+			// one-shot: the stand loop under it keeps its installation and
+			// its clock. Add the event layer; never rebind the base (#4147).
 			const idleLayers = bindLayers(
-				oneShotLayers( idleClip, clip, age, resources.duration( resource.glb, idleClip ), .2 ),
+				oneShotLayers( idleClip, clip, age, resources.duration( resource.glb, idleClip ), .2 )
+					.filter( layer => layer.lane === "event" ),
 				"idle",
 				idle.started
-			).map( layer =>
-				layer.lane === "event" ?
-					{ ...layer, weight: Math.max( 0, Math.min( layer.weight, age / .4 ) ) } :
-					layer
-			);
-			layers.splice( 0, layers.length, ...idleLayers );
+			).map( layer => ({ ...layer, weight: Math.max( 0, Math.min( layer.weight, age / .4 ) ) }) );
+			layers.unshift( ...idleLayers );
 		}
 		if (
 			!dead && !entity.mountedOn && state.pickupStarted !== undefined &&
@@ -981,8 +994,11 @@ export function createActorMotion( owner: ActorOwner ) {
 			// last retained frame behind, and the next frame decides.
 			if ( reused ) previous!.frame = frameIndex;
 			else decision.state.motion = retain && { decision, stamp: retain, frame: frameIndex };
-			const motion = decision.state.motion;
-			decision.state.record = record && motion && { ...record, retained: motion };
+			// The record advance returned is this frame's own: it takes the
+			// decision it was published under in place, not as a copy.
+			const motion = decision.state.motion, own = record && motion ? record as KeptRecord : undefined;
+			if ( own ) own.retained = motion!;
+			decision.state.record = own;
 		}
 	};
 }

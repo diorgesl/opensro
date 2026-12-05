@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 )
 
 /*
@@ -65,10 +66,13 @@ func TestExpandedPetFramesDoNotReuseReleasedProtocols(t *testing.T) {
 	if !ok || releasedPet.Chat != 1 || releasedPet.Companions != 3 {
 		t.Fatalf("released protocol 15 changed: %+v", releasedPet)
 	}
-	if Current <= 15 || WantedContract != 2 || ChatContract != 2 || CompanionsContract != 3 {
+	if released, ok := ContractsOf(25); !ok || released.Companions != 3 {
+		t.Fatalf("released protocol 25 changed: %+v", released)
+	}
+	if Current <= 25 || WantedContract != 2 || ChatContract != 2 || CompanionsContract < 4 {
 		t.Fatal("named pet links need a new protocol while retaining main's wanted contract")
 	}
-	for _, declared := range []string{"13", "14", "15"} {
+	for _, declared := range []string{"13", "14", "15", "25"} {
 		if reached, recorder := serve(t, http.MethodPost, declared); reached || recorder.Code != http.StatusUpgradeRequired {
 			t.Fatalf("a protocol-%s browser would receive incompatible pet frames", declared)
 		}
@@ -98,6 +102,79 @@ func TestLayeredRegionPlacementsReloadProtocol16Tabs(t *testing.T) {
 
 /*
 ================
+TestEveryServedProtocolPasses
+
+Every protocol from Oldest to Current reaches the handler: a release that
+keeps an older client served must not turn it away (r204k locked every
+protocol-19 client out although 20 changed nothing it reads).
+================
+*/
+func TestEveryServedProtocolPasses(t *testing.T) {
+	if Oldest > Current {
+		t.Fatalf("Oldest %d is newer than Current %d", Oldest, Current)
+	}
+	for protocol := Oldest; protocol <= Current; protocol++ {
+		if reached, recorder := serve(t, http.MethodPost, strconv.Itoa(protocol)); !reached {
+			t.Fatalf("served protocol %d refused with %d", protocol, recorder.Code)
+		}
+	}
+}
+
+/*
+================
+TestPreRentLegClientsAreRefused
+
+Protocol 21 writes the rent leg on every row of a rental reference; a
+protocol-19 or 20 tab has no such decode and would be refused entry
+(S2) on a permanent rental-kind avatar, so it gets the 426 that reloads it.
+================
+*/
+func TestPreRentLegClientsAreRefused(t *testing.T) {
+	for _, protocol := range []string{"19", "20"} {
+		if reached, recorder := serve(t, http.MethodPost, protocol); reached || recorder.Code != http.StatusUpgradeRequired {
+			t.Fatalf("protocol %s served; it cannot read the rent leg", protocol)
+		}
+	}
+}
+
+/*
+================
+TestRefusalsAreSummarisedByDeclaredValue
+
+One summary per interval names each refused declaration, and the
+counts start again after it.
+================
+*/
+func TestRefusalsAreSummarisedByDeclaredValue(t *testing.T) {
+	var l refusalLog
+	start := time.Unix(1000, 0)
+	l.note("19", start)
+	l.note("19", start.Add(time.Second))
+	l.note("", start.Add(2*time.Second))
+	if l.counts["19"] != 2 || l.counts["none"] != 1 {
+		t.Fatalf("counts %v, want 19:2 none:1", l.counts)
+	}
+	l.note("19", start.Add(refusalLogInterval))
+	if len(l.counts) != 0 {
+		t.Fatalf("counts %v after the summary, want empty", l.counts)
+	}
+	// Client text that is not a number never becomes a field key.
+	for _, forged := range []string{"19 x=1", "1\nfake", "abc"} {
+		l.note(forged, start.Add(refusalLogInterval+time.Second))
+	}
+	if len(l.counts) != 1 || l.counts["other"] != 3 {
+		t.Fatalf("counts %v, want other:3", l.counts)
+	}
+	for i := 0; i < maxRefusalKinds+3; i++ {
+		l.note(strconv.Itoa(i), start.Add(refusalLogInterval+time.Second))
+	}
+	if len(l.counts) > maxRefusalKinds {
+		t.Fatalf("%d declared kinds counted, want at most %d", len(l.counts), maxRefusalKinds)
+	}
+}
+
+/*
+================
 TestAnyOtherDeclarationIsRefusedAsOutdated
 
 Browsers older than the handshake declare nothing; a stale or garbled
@@ -105,7 +182,7 @@ declaration is no better. Each is told which protocol the server speaks.
 ================
 */
 func TestAnyOtherDeclarationIsRefusedAsOutdated(t *testing.T) {
-	for _, declared := range []string{"", strconv.Itoa(Current - 1), strconv.Itoa(Current + 1), "three"} {
+	for _, declared := range []string{"", strconv.Itoa(Oldest - 1), strconv.Itoa(Current + 1), "three"} {
 		reached, recorder := serve(t, http.MethodGet, declared)
 		if reached || recorder.Code != http.StatusUpgradeRequired {
 			t.Fatalf("declared %q: reached %v, status %d; want refused with 426", declared, reached, recorder.Code)
@@ -146,7 +223,7 @@ func TestEveryReleasedProtocolNamesDistinctContracts(t *testing.T) {
 	current, ok := ContractsOf(Current)
 	if !ok || current != (Contracts{Bootstrap: BootstrapContract, Roster: RosterContract, References: ReferencesContract, Companions: CompanionsContract,
 		Effects: EffectsContract, Friends: FriendsContract, Notices: NoticesContract, Movement: MovementContract, Wanted: WantedContract, Chat: ChatContract,
-		World: WorldContract, Market: MarketContract}) {
+		World: WorldContract, Market: MarketContract, Arena: ArenaContract}) {
 		t.Fatalf("protocol %d names %+v, want the current contract constants", Current, current)
 	}
 	seen := map[Contracts]int{}
@@ -396,5 +473,46 @@ func TestAClientWithoutTheMarketControlIsRefused(t *testing.T) {
 	}
 	if MarketContract < admitsTheMarket || Current < 18 {
 		t.Fatalf("MarketContract = %d, Current = %d; this build pushes the market control since protocol 18", MarketContract, Current)
+	}
+}
+
+/*
+================
+TestALaterOldestRefusesTheOlderTabs
+
+RequireFrom serves only from its oldest (a shard with SRO_BATTLE_ARENA
+on serves only 26, #3910): an older served protocol gets the 426 that
+reloads it, and Current passes. An oldest outside the served range is
+clamped, so it never refuses Current or admits a retired protocol.
+================
+*/
+func TestALaterOldestRefusesTheOlderTabs(t *testing.T) {
+	through := func(oldest int, declared int) int {
+		handler := RequireFrom(oldest, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		request := httptest.NewRequest(http.MethodPost, "/auth/enterworld-token", nil)
+		request.Header.Set(Header, strconv.Itoa(declared))
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	if Oldest == Current {
+		t.Skip("only one protocol is served")
+	}
+	if code := through(Current, Current-1); code != http.StatusUpgradeRequired {
+		t.Fatalf("protocol %d under oldest %d answered %d, want 426", Current-1, Current, code)
+	}
+	if code := through(Current, Current); code != http.StatusNoContent {
+		t.Fatalf("current protocol under oldest %d answered %d", Current, code)
+	}
+	if code := through(Oldest, Oldest); code != http.StatusNoContent {
+		t.Fatalf("oldest protocol under oldest %d answered %d", Oldest, code)
+	}
+	if code := through(Current+5, Current); code != http.StatusNoContent {
+		t.Fatalf("an oldest past Current refused Current with %d", code)
+	}
+	if code := through(Oldest-5, Oldest-1); code != http.StatusUpgradeRequired {
+		t.Fatalf("an oldest below Oldest admitted retired protocol %d (%d)", Oldest-1, code)
 	}
 }

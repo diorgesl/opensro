@@ -8,7 +8,8 @@ CICATStruct (TypeID band 0x2C6):
 
   - outside a fortress war never: 0x3041
   - with anything but the weapon's basic attack: 0x3006
-  - a headquarters (TID4 5) of the attacker's own guild: 0x303E
+  - a headquarters (TID4 5) of the attacker's own guild or union: 0x303E
+    (its camp row names the guild or union, #5328)
   - another structure of the guild that holds its fortress: 0x303F
 
 The reference server also refuses an open gate, 0x3042: past the headquarters branch,
@@ -80,16 +81,20 @@ func (rt *Runtime) structureAttackRefusal(division string, attacker *enterworld.
 		return structureRefusedOpenGate
 	}
 	// The siege structure's +0x24: the fortress's structures belong to its
-	// holder; headquarters are placed by an attacking guild and carry their
-	// own (none are placed yet).
+	// holder; a headquarters belongs to the attacking guild whose camp
+	// manual placed it (siege_manual.go).
+	if target.Ref.TypeID4 == structureKindHeadquarters {
+		camp := rt.fortressCamps.owner(fortressCampKey{division, record.ID, target.Nest.EventStructID})
+		if attacker.GuildID != nil && rt.sameGuildOrUnion(division, camp, *attacker.GuildID) {
+			return structureRefusedOwnHQ
+		}
+		return 0
+	}
 	owner := record.Holder()
-	if target.Ref.TypeID4 == structureKindHeadquarters || owner == 0 ||
-		attacker.GuildID == nil || !rt.fortressDefender(division, record, *attacker.GuildID) {
+	if owner == 0 || attacker.GuildID == nil || !rt.fortressDefender(division, record, *attacker.GuildID) {
 		return 0
 	}
 	switch target.Ref.TypeID4 {
-	case structureKindHeadquarters:
-		return structureRefusedOwnHQ
 	case structureKindGate:
 		return 0
 	}

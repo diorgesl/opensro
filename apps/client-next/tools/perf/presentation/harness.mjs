@@ -27,11 +27,13 @@ after their request, in request order, from the loose published files
 
 ===========================================================================
 */
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// assets.ts REQUEST_CAPACITY: the asset owner's foreground slots.
+// The stream lane's slots (ASSET_STREAM_SLOTS, foundation/assets/asset-slots.ts),
+// which character loads use. Kept here, not imported: the harness replays
+// older trees too, and they have no asset-slots.ts.
 const REQUEST_CAPACITY = 4;
 // assets.ts request()'s default byte limit.
 const DEFAULT_REQUEST_LIMIT = 16 << 20;
@@ -45,16 +47,12 @@ const VIEW_ASPECT = 16 / 9;
 // explicit false turns these off, vHidesCompanions only an explicit true on.
 const EXPERIMENTAL_DEFAULTS = {
 	enchantSparks: true,
-	sharedActorRoom: true,
-	vHidesCompanions: false,
-	dungeonCharacterPvs: true,
-	silentWingFlight: true
+	vHidesCompanions: false
 };
 // The renderer port calls that leave the presentation, and how each is
 // recorded. A model or clip is recorded by what the presentation chose
 // (its id, clip names and durations), not by the bytes this harness served.
 const RENDERER_SINKS = {
-	setCharacterActors: ( actors, portraits = [] ) => [ actors, portraits ],
 	setCharacterAssembly: ( id, base, parts ) => [ id, base, parts ],
 	setCharacterModel: ( id, model, images ) => [
 		id,
@@ -154,15 +152,15 @@ function imageStandIn( image, decodeNativeTexture ) {
 ================
 publishedFiles
 
-The default source: a published path's bytes from the loose files under
-publicRoot, null when no file is there.
+The default source: a published path's bytes through the tree's own
+reader (publishedAsset.mjs, loose or packed), null when it publishes none.
 ================
 */
-function publishedFiles( publicRoot ) {
-	return pathname => {
-		const file = path.join( publicRoot, pathname );
-		return existsSync( file ) && statSync( file ).isFile() ? new Uint8Array( readFileSync( file ) ) : null;
-	};
+function publishedFiles( reader ) {
+	return pathname =>
+		reader.publishedAssetExistsSync( pathname ) ?
+			new Uint8Array( reader.readPublishedAssetBytesSync( pathname ) ) :
+			null;
 }
 
 /*
@@ -179,7 +177,7 @@ delivery, as the worker decodes them.
 */
 function createPublishedAssets( source, decoders, record ) {
 	const jobs = new Map(), files = new Map();
-	let nextId = 0, frame = 0, programsParsed = false;
+	let nextId = 0, frame = 0;
 	/*
 	================
 	read
@@ -215,7 +213,11 @@ function createPublishedAssets( source, decoders, record ) {
 	================
 	*/
 	function resolve( job ) {
-		const url = new URL( job.url ), pathname = decodeURIComponent( url.pathname );
+		const url = new URL( job.url ), effect = decodeURIComponent( url.hash.slice( 1 ) );
+		// An effect's bytes are its own published file, as the worker reads them.
+		const pathname = job.decode === "effect" ?
+			decoders.effectFiles.program( effect ) :
+			decodeURIComponent( url.pathname );
 		if ( !pathname.startsWith( "/assets/" ) || pathname.includes( ".." ) ) {
 			return { kind: "error", error: "Invalid asset URL" };
 		}
@@ -229,16 +231,24 @@ function createPublishedAssets( source, decoders, record ) {
 				return character( decoders.models.character( decoders.models.decode( bytes.slice() ) ) );
 			}
 			if ( job.decode === "effect" ) {
-				// The worker parses the program catalog once and keeps it.
-				const decoded = decoders.effects.model(
-					programsParsed ? new Uint8Array( 0 ) : bytes,
-					decodeURIComponent( url.hash.slice( 1 ) )
+				const program = decoders.effects.program( bytes );
+				const meshes = decoders.effects.meshes(
+					program,
+					program.meshes.map( key => {
+						const data = read( decoders.effectFiles.mesh( key ) );
+						if ( !data ) throw Error( `Effect mesh absent: ${key}` );
+						return data;
+					} )
 				);
-				programsParsed = true;
+				const decoded = decoders.effects.model( program, meshes, effect );
 				const raw = decoded.imagePaths.map( image => {
 					const pixels = read( image );
 					if ( !pixels ) throw Error( `Effect image absent: ${image}` );
-					return { bytes: pixels, mime: "image/png" };
+					// The worker loader's rule: an archive image is a native container.
+					return {
+						bytes: pixels,
+						mime: decoders.isNativeImageUrl( image ) ? NATIVE_TEXTURE_MIME : "image/png"
+					};
 				} );
 				return character( { ...decoded.model, images: raw } );
 			}
@@ -319,8 +329,10 @@ every entity in full or count the rules' answers; options.actors, when
 given, sees every published actor list as the renderer receives it.
 options.source, when given, serves the published bytes in place of the
 built tree (pathname, as "/assets/...", to a Uint8Array or null for an
-absent file): a scene of its own needs no built assets. The harness owns
-Math.random until dispose.
+absent file): a scene of its own needs no built assets. options.gpuBones
+adds a GPU skeleton pass that takes every sample (prepareGpuBones true),
+so the CPU side defers poses as it does in a browser with WebGPU; its
+palettes are not computed. The harness owns Math.random until dispose.
 ================
 */
 export async function createPresentationHarness( root, session, options = {} ) {
@@ -331,14 +343,29 @@ export async function createPresentationHarness( root, session, options = {} ) {
 	await rootModule( root, client + "tests/helpers/native-source-loader.mjs" );
 	const { presentationRig } = await rootModule( root, client + "tests/helpers/presentation-fixture.mjs" );
 	const { encodeCrowdValue } = await rootModule( root, client + "tools/perf/core/crowd-capture.mjs" );
-	const { CLIENT_PUBLIC_ROOT } = await rootModule( root, "scripts/lib/generatedRoot.mjs" );
+	const reader = await rootModule( root, "scripts/lib/publishedAsset.mjs" );
 	const { createPresentation } = await rootModule( root, src + "runtime/presentation/presentation.ts" );
 	const { createPresentationRandom } = await rootModule( root, src + "runtime/random/random.ts" );
 	const { createModelDecoder } = await rootModule( root, src + "runtime/assets/worker/model/model.ts" );
 	const { createEffectDecoder } = await rootModule( root, src + "runtime/assets/worker/effects/effects.ts" );
 	const { decodeNativeTexture } = await rootModule( root, src + "foundation/assets/native-texture.ts" );
+	const { isNativeImageUrl } = await rootModule( root, src + "foundation/assets/native-image-path.ts" );
+	const { effectMeshFile, effectProgramFile } = await rootModule(
+		root,
+		src + "foundation/assets/effect-programs.ts"
+	);
 	const { worldAudioPosition } = await rootModule( root, src + "foundation/world/world-space.ts" );
 	const { viewProjection } = await rootModule( root, src + "foundation/rendering/world-math.ts" );
+	const { clocked } = await rootModule( root, src + "foundation/animation/actor-clock.ts" );
+	// A republished actor's clocks travel in the call's table: the record
+	// holds what the renderer is asked to draw, its clocks written in.
+	const sinks = {
+		...RENDERER_SINKS,
+		setCharacterActors: ( actors, portraits = [], clocks ) => [
+			actors.map( actor => clocked( actor, clocks ) ),
+			portraits
+		]
+	};
 	const settings = session.settings ?? {};
 	const experimental = { ...EXPERIMENTAL_DEFAULTS, ...settings.experimental };
 	const mathRandom = Math.random;
@@ -355,8 +382,14 @@ export async function createPresentationHarness( root, session, options = {} ) {
 	}
 	const random = createPresentationRandom( session.seed >>> 0 );
 	const world = createPresentation();
-	const decoders = { models: createModelDecoder(), effects: createEffectDecoder(), decodeNativeTexture };
-	const assets = createPublishedAssets( options.source ?? publishedFiles( CLIENT_PUBLIC_ROOT ), decoders, record );
+	const decoders = {
+		models: createModelDecoder(),
+		effects: createEffectDecoder(),
+		effectFiles: { program: effectProgramFile, mesh: effectMeshFile },
+		decodeNativeTexture,
+		isNativeImageUrl
+	};
+	const assets = createPublishedAssets( options.source ?? publishedFiles( reader ), decoders, record );
 	// What the renderer's last frame left for the presentation to read.
 	const view = { camera: null, listener: null };
 	const missing = new Set();
@@ -413,10 +446,7 @@ export async function createPresentationHarness( root, session, options = {} ) {
 			presentationCamera: () => view.camera,
 			audioListener: () => view.listener,
 			enchantSparks: () => experimental.enchantSparks,
-			sharedActorRoom: () => experimental.sharedActorRoom,
 			vHidesCompanions: () => experimental.vHidesCompanions,
-			silentWingFlight: () => experimental.silentWingFlight,
-			dungeonCharacterPvs: () => experimental.dungeonCharacterPvs,
 			dungeonBlockHides: () => false,
 			scenery: () => null,
 			setFootprints() {},
@@ -428,7 +458,7 @@ export async function createPresentationHarness( root, session, options = {} ) {
 					const value = target[key];
 					if ( typeof key !== "string" ) return value;
 					if ( value === undefined ) missing.add( key );
-					const sink = RENDERER_SINKS[key];
+					const sink = sinks[key];
 					if ( !sink || typeof value !== "function" ) return value;
 					return ( ...args ) => {
 						if ( key !== "retainCharacterModels" || retainedSet( args[0] ) ) record( key, sink( ...args ) );
@@ -439,11 +469,22 @@ export async function createPresentationHarness( root, session, options = {} ) {
 			} )
 	} );
 	const characters = rig.presentation;
+	const geometry = options.gpuBones ? { ...GEOMETRY, prepareGpuBones: () => true } : GEOMETRY;
 	const frameWork = { level: () => 0, remaining: () => 2, spend() {} };
 	let sequence = 0, camera = null, pitch, blindHeld = false;
 	return {
 		frames: session.frames.length,
 		missing,
+		/*
+		================
+		renderStats
+
+		The renderer CPU module's detailed stats after the last step: why
+		each pose stayed on the CPU (cpuSampleReasons, cpuModels), for a
+		census across a session.
+		================
+		*/
+		renderStats: () => rig.characters.stats( true ),
 		/*
 		================
 		step
@@ -507,7 +548,7 @@ export async function createPresentationHarness( root, session, options = {} ) {
 				drawnPose: characters.drawnPose( localGid )
 			};
 			rig.characters.prepare(
-				GEOMETRY,
+				geometry,
 				IMAGES,
 				camera?.regionId ?? 0,
 				camera ?
@@ -533,7 +574,7 @@ export async function createPresentationHarness( root, session, options = {} ) {
 		dispose() {
 			try {
 				characters.dispose();
-				rig.characters.dispose( GEOMETRY, IMAGES );
+				rig.characters.dispose( geometry, IMAGES );
 				world.dispose();
 				assets.dispose();
 			} finally {

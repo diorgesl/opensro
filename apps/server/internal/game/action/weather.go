@@ -25,15 +25,22 @@ A crossing into a region without a climate sends the zero weather (kind
 word starts at zero (the v1.188 region constructor) and every crossing
 sends the new region's word (the PR's native-claims table cites both). A scene that
 starts in one sends nothing, since the client already reset its weather.
-The Christmas snow needs no
-case here: while event group 1 is on, the client draws its own snow
-whatever 0x3BDE says.
+A GM's /WEATHER (SetWeatherGM; port-only, not native) puts a spell on the
+GM's climate; its fade reaches players through the same tick delivery.
+The seasonal skies (seasonal_sky.go: the decoration's snowfalls and the
+town snow) are laid over the climate's weather at every delivery, and a
+snowfall's start or end sends every player its sky again. The winter
+event's snow needs no case here: while event group 1 is on, the client
+draws its own snow whatever 0x3BDE says.
 
 ===========================================================================
 */
 package action
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"opensro.online/server/internal/game/enterworld"
@@ -73,6 +80,9 @@ type weatherState struct {
 	mu               sync.Mutex
 	world            *climate.World
 	crossings, spare []weatherCrossing
+	// snowfall is the decoration snowfall the tick last delivered
+	// (Runtime.snowfallKey); the tick goroutine alone touches it.
+	snowfall int64
 }
 
 /*
@@ -117,7 +127,7 @@ func (rt *Runtime) SceneWeatherFrames(divisionID string, character *enterworld.C
 	if rt.weather.world == nil {
 		return nil
 	}
-	weather, ok := rt.weather.world.RegionWeather(region)
+	weather, ok := rt.skyWeather(rt.weather.world, region, rt.snowfallKey(rt.Now()), rt.weather.world.GMSpells())
 	if !ok {
 		return nil
 	}
@@ -158,21 +168,26 @@ Runtime.stepWeather
 
 The locked half of a weather tick: every climate's update, and the
 crossings noted since the last tick swapped out for delivery (two
-buffers trade places, so a quiet tick allocates nothing). The world is
-written only here, on the tick goroutine, so the tick reads it unlocked
-afterwards; handlers read it under the lock.
+buffers trade places, so a quiet tick allocates nothing). The weather
+words are written only here, on the tick goroutine, so the tick reads
+them unlocked afterwards; handlers read them under the lock. A GM's
+Force writes the spell state under the lock from a handler, so the
+spells mask the delivery decides by is read here too.
 ================
 */
-func (rt *Runtime) stepWeather(nowMs int64) (*climate.World, uint32, []weatherCrossing) {
+func (rt *Runtime) stepWeather(nowMs int64) (*climate.World, uint32, uint32, []weatherCrossing) {
 	rt.weather.mu.Lock()
 	defer rt.weather.mu.Unlock()
 	world := rt.weather.world
 	if world == nil {
-		return nil, 0, nil
+		return nil, 0, 0, nil
 	}
 	crossings := rt.weather.crossings
 	rt.weather.crossings, rt.weather.spare = rt.weather.spare[:0], crossings
-	return world, world.Update(nowMs), crossings
+	changed := world.Update(nowMs)
+	// The GM spells are read here, under the lock SetWeatherGM's Force
+	// takes: the delivery after the unlock decides each sky from them.
+	return world, changed, world.GMSpells(), crossings
 }
 
 /*
@@ -187,29 +202,40 @@ crossed it allocates nothing.
 ================
 */
 func (rt *Runtime) advanceWeather(nowMs int64) []simulation.DivisionFrames {
-	world, changed, crossings := rt.stepWeather(nowMs)
-	if world == nil || changed == 0 && len(crossings) == 0 {
+	world, changed, spells, crossings := rt.stepWeather(nowMs)
+	if world == nil {
+		return nil
+	}
+	// A snowfall starting or ending changes every player's sky.
+	snowfall := rt.snowfallKey(rt.Now())
+	skyTurned := snowfall != rt.weather.snowfall
+	rt.weather.snowfall = snowfall
+	if changed == 0 && len(crossings) == 0 && !skyTurned {
 		return nil
 	}
 	var out []simulation.DivisionFrames
-	if changed != 0 {
+	if changed != 0 || skyTurned {
 		rt.characterAdmissions.Range(func(_, value any) bool {
 			owner := value.(populationAdmission)
 			if !owner.regionBound {
 				return true
 			}
 			index, ok := climate.RegionClimate(owner.region)
-			if !ok || changed&(1<<index) == 0 {
+			if !skyTurned && (!ok || changed&(1<<index) == 0) {
 				return true
 			}
-			out = rt.appendWeatherFrame(out, owner.division, owner.name, world.Current(index))
+			weather, ok := rt.skyWeather(world, owner.region, snowfall, spells)
+			if !ok {
+				weather = climate.Weather{}
+			}
+			out = rt.appendWeatherFrame(out, owner.division, owner.name, weather)
 			return true
 		})
 	}
 	for _, crossing := range crossings {
 		// A region without a climate keeps the zero weather word (see the
 		// file banner), so the crossing still sends it.
-		weather, ok := world.RegionWeather(crossing.region)
+		weather, ok := rt.skyWeather(world, crossing.region, snowfall, spells)
 		if !ok {
 			weather = climate.Weather{}
 		}
@@ -235,4 +261,77 @@ func (rt *Runtime) appendWeatherFrame(out []simulation.DivisionFrames, division,
 	}
 	return append(out, simulation.DivisionFrames{DivisionID: division, OnlyCharacterID: c.ID,
 		Frames: []simulation.Frame{{Opcode: weatherOpcode, Payload: WeatherPayload(weather)}}})
+}
+
+//============================================================================
+
+// EnvGMWeather admits a GM's /WEATHER (port-only, not native; owner
+// 2026-11-26: off by default, on for the shard): "on", "1" or "true".
+// Off, the command answers why and sets nothing, as natively there is no
+// such command.
+const EnvGMWeather = "SRO_GM_WEATHER"
+
+/*
+================
+GMWeatherFromEnv
+================
+*/
+func GMWeatherFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvGMWeather))) {
+	case "on", "1", "true":
+		return true
+	}
+	return false
+}
+
+// gmWeatherDefaultMinutes is a /WEATHER spell's length when none was typed.
+const gmWeatherDefaultMinutes = 10
+
+// gmWeatherNames are /WEATHER's kinds as the GM's reply prints them.
+var gmWeatherNames = map[uint8]string{climate.Clear: "clear", climate.Rain: "rain", climate.Snow: "snow"}
+
+/*
+================
+Runtime.SetWeatherGM
+
+A GM's /WEATHER (port-only, not native; gmcommand SubWeather): a weather
+spell on the climate of the region the GM stands in, for minutes. The
+climate fades to it the native way and its players are told on each
+step by advanceWeather, as for a rolled spell; when the spell ends the
+climate goes back to its own cycle. The reply text says what was set,
+or why nothing was: the command is off (SRO_GM_WEATHER), the cycle is
+off (SRO_WEATHER), the GM's region has no climate, or the kind is not one
+the client draws.
+================
+*/
+func (rt *Runtime) SetWeatherGM(division, name string, kind, amount uint8, minutes uint16) (string, bool) {
+	if rt == nil || !rt.GMWeather {
+		return "/WEATHER is off on this shard (" + EnvGMWeather + ")", false
+	}
+	kindName, known := gmWeatherNames[kind]
+	if !known {
+		return "type /WEATHER clear|rain|snow [amount] [minutes]", false
+	}
+	c := rt.findCharacter(division, name)
+	if c == nil {
+		return "GM not in the world", false
+	}
+	region := rt.LiveRegionFor(division, c)
+	index, ok := climate.RegionClimate(region)
+	if !ok {
+		return fmt.Sprintf("region 0x%04X has no weather", region), false
+	}
+	rt.weather.mu.Lock()
+	defer rt.weather.mu.Unlock()
+	if rt.weather.world == nil {
+		return "the weather cycle is off (SRO_WEATHER)", false
+	}
+	if minutes == 0 {
+		minutes = gmWeatherDefaultMinutes
+	}
+	// Clamp here, in whole minutes, so the reply prints the length the
+	// climate will actually hold (Force clamps the same bounds).
+	durationMs := min(max(int64(minutes)*msPerMinute, climate.MinForceDurationMs), climate.MaxForceDurationMs)
+	set := rt.weather.world.Force(index, rt.Now().UnixMilli(), climate.Weather{Kind: kind, Amount: amount}, durationMs)
+	return fmt.Sprintf("%s %d for %d min on climate %d", kindName, set.Amount, durationMs/msPerMinute, climate.RowAt(index).ID), true
 }

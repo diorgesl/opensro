@@ -281,7 +281,7 @@ func TestNomadJobsShareOneMaintenanceMessage(t *testing.T) {
 		if got := deployment.agentVariables()["maintenance_message"]; got != want {
 			t.Fatalf("SRO_MAINTENANCE_MESSAGE=%q: Agent maintenance_message = %#v, want %q", value, got, want)
 		}
-		if got := deployment.gameVariables(shardDeployment{})["maintenance_message"]; got != want {
+		if got := jobSetting(deployment.gameVariables(shardDeployment{}), "maintenance_message"); got != want {
 			t.Fatalf("SRO_MAINTENANCE_MESSAGE=%q: GameWorld maintenance_message = %#v, want %q", value, got, want)
 		}
 		// The Agent may name the maintenance only while a window is
@@ -290,6 +290,30 @@ func TestNomadJobsShareOneMaintenanceMessage(t *testing.T) {
 		gameGate := deployment.gameVariables(shardDeployment{})["maintenance_gate_path"]
 		if agentGate == nil || agentGate != gameGate {
 			t.Fatalf("maintenance_gate_path: Agent = %#v, GameWorld = %#v, want the same path", agentGate, gameGate)
+		}
+	}
+}
+
+/*
+================
+TestNomadAgentComingSoonShards
+
+Port-only (#3925): the one shard setting fills the Agent job's
+coming_soon_shards variable - the Agent lists announced-but-unopened
+shards as coming soon - at its native default when the deployer names
+nothing. Only the Agent reads it; the GameWorld has no list to mark.
+================
+*/
+func TestNomadAgentComingSoonShards(t *testing.T) {
+	for _, value := range []string{"on", ""} {
+		t.Setenv("SRO_COMING_SOON_SHARDS", value)
+		want := value
+		if want == "" {
+			want = "off"
+		}
+		deployment := &deployment{PortOnly: portOnlySettingsFromEnv()}
+		if got := deployment.agentVariables()["coming_soon_shards"]; got != want {
+			t.Fatalf("SRO_COMING_SOON_SHARDS=%q: Agent coming_soon_shards = %#v, want %q", value, got, want)
 		}
 	}
 }

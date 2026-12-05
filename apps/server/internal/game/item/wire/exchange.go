@@ -53,9 +53,17 @@ const (
 
 // Category 1 notice codes the exchange answers with.
 const (
-	ExchangeErrInvalidTarget   uint8 = 0x03
-	ExchangeErrTooFar          uint8 = 0x04
-	ExchangeErrBusy            uint8 = 0x1E
+	ExchangeErrInvalidTarget uint8 = 0x03
+	ExchangeErrTooFar        uint8 = 0x04
+	// ExchangeErrAskerBusy refuses the asker for their own
+	// interaction state (dead, or a window the port tracks as a
+	// stall kept of their own); the asked side answers
+	// ExchangeErrBusy instead.
+	ExchangeErrAskerBusy uint8 = 0x1D
+	ExchangeErrBusy      uint8 = 0x1E
+	// ExchangeErrStallVisit refuses an asker who is visiting
+	// another player's stall.
+	ExchangeErrStallVisit      uint8 = 0x33
 	ExchangeErrBayFull         uint8 = 0x21
 	ExchangeErrInventoryFull   uint8 = 0x22
 	ExchangeErrDenied          uint8 = 0x28
@@ -63,6 +71,12 @@ const (
 	ExchangeErrCancelledByPeer uint8 = 0x2C
 	ExchangeErrPartnerSpace    uint8 = 0x36
 	ExchangeErrCannotTrade     uint8 = 0x3A
+	// #4490 U18-01: the refusal for a summoned pet's item, whose
+	// native word form is 0x18B6; the exchange's one-byte result
+	// space carries its low byte. A pet and what it carries never
+	// change hands, and the refusal names the pet instead of the
+	// generic cannot-trade byte.
+	ExchangeErrSummonedPet uint8 = 0xB6
 )
 
 /*
@@ -99,10 +113,15 @@ func EncodeExchangeOffer3569(ownerGid uint32, rows []ExchangeOfferRow, toOwner b
 /*
 ================
 EncodeExchangePartnerGold30BB
+
+[kind][u32 gold], or the port's wide [u64] above the u32 range
+(WideGoldMove), which only a SRO_WIDE_TRADE_GOLD shard admits.
 ================
 */
-func EncodeExchangePartnerGold30BB(gold uint32) []byte {
-	return NewWriter(5).U8(exchangePartnerGoldKind).U32(gold).Payload()
+func EncodeExchangePartnerGold30BB(gold uint64) []byte {
+	w := NewWriter(9).U8(exchangePartnerGoldKind)
+	writeGoldAmount(w, MoveTypeExchangeGold, uint32(gold), gold)
+	return w.Payload()
 }
 
 /*
@@ -149,8 +168,12 @@ func EncodeExchangeTakeResult(exchangeSlot uint8) []byte {
 /*
 ================
 EncodeExchangeGoldResult
+
+[1][0x0D][u32 gold], or the wide [u64] above the u32 range (WideGoldMove).
 ================
 */
-func EncodeExchangeGoldResult(gold uint32) []byte {
-	return NewWriter(6).U8(ResultSuccess).U8(MoveTypeExchangeGold).U32(gold).Payload()
+func EncodeExchangeGoldResult(gold uint64) []byte {
+	w := NewWriter(10).U8(ResultSuccess).U8(MoveTypeExchangeGold)
+	writeGoldAmount(w, MoveTypeExchangeGold, uint32(gold), gold)
+	return w.Payload()
 }

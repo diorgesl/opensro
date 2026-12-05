@@ -11,6 +11,7 @@ import { test } from "node:test";
 const { createItemMall } = await import( "../../src/engine/runtime/ui/hud/item-mall.ts" );
 const {
 	mallCurrencyRows,
+	mallPurchaseTradable,
 	mallPageLayout,
 	mallPageNumberPresentation,
 	compactMallBagLayout,
@@ -51,6 +52,8 @@ function catalogue() {
 		tabs: [ { shop: 2, tab: 0, category: "MALL_CONSUME", label: "Consumables" } ],
 		offers,
 		silk: 100,
+		earnedSilk: 0,
+		earnedTradable: false,
 		giftSilk: 0,
 		points: 15,
 		pending: false,
@@ -257,12 +260,22 @@ test("completion and session reset clear confirmation without retrying it", () =
 	assert.equal( mall.read().visible, false );
 });
 
-test("native currency rows retain zero-priced currencies and their distinct window growth", () => {
+test("native currency rows retain zero-priced currencies, their distinct window growth, and the notice row", () => {
 	const offer = catalogue().offers[0];
 	const layout = mallCurrencyRows( offer, 2, 7 );
-	assert.equal( layout.height, 219 );
+	assert.equal( layout.height, 241 );
 	assert.deepEqual( layout.rows.map( row => [ row.y, row.amount ] ), [ [ 102, 33 ], [ 124, 0 ], [ 146, 7 ] ] );
-	assert.equal( mallCurrencyRows( { ...offer, currencyMask: 2 }, 1, 0 ).height, 177 );
+	assert.equal( mallCurrencyRows( { ...offer, currencyMask: 2 }, 1, 0 ).height, 199 );
+	// The port-only outcome line (#4133) takes the row under the last
+	// currency row, inside the window the layout grew for it, clear of
+	// the buttons the native build sets at height - 40 (#4424).
+	assert.equal( layout.noticeY, 168 );
+	for ( const mask of [ 2, 4, 6, 16, 18, 20, 22 ] ) {
+		const grown = mallCurrencyRows( { ...offer, currencyMask: mask }, 1, 0 );
+		const last = grown.rows.at( -1 );
+		assert.ok( grown.noticeY > (last?.y ?? 80), `mask ${mask}: the notice sits under the last row` );
+		assert.ok( grown.noticeY + 14 < grown.height - 40, `mask ${mask}: the notice clears the buttons` );
+	}
 });
 
 test("point editor cancels without applying and bounds applied contribution", () => {
@@ -435,6 +448,8 @@ function laterCatalogue() {
 			offer( 5, 1, 0, 90004, "Halloween Dress", "hot" )
 		],
 		silk: 100,
+		earnedSilk: 0,
+		earnedTradable: false,
 		giftSilk: 0,
 		points: 0,
 		pending: false,
@@ -455,8 +470,9 @@ test("the later rail orders Expendables first and the HOT shop before the basket
 	assert.equal( mallTabCaptionLater( "MALL_HOT", 0 ), "Halloween Exclusive" );
 	assert.equal( mallTabCaptionLater( "MALL_HOT", 1 ), "Halloween Models" );
 	assert.equal( mallTabCaptionLater( "MALL_HOT", 2 ), "Recommended" );
-	assert.equal( mallTabCaptionLater( "MALL_PREMIUM", 1 ), "Gears" );
 	assert.equal( mallTabCaptionLater( "MALL_PREMIUM", 0 ), undefined );
+	assert.equal( mallTabCaptionLater( "MALL_PREMIUM", 1 ), undefined );
+	assert.equal( mallTabCaptionLater( "MALL_PREMIUM", 2 ), undefined );
 	assert.equal( mallTabCaptionLater( "MALL_ARCHEMY", 2 ), "Others" );
 	assert.equal( mallBadgeMark( "new" )?.letter, "N" );
 	assert.equal( mallBadgeMark( "hot" )?.letter, "H" );
@@ -539,6 +555,7 @@ test("the catalogue decoder keeps a known badge and drops an unknown one", () =>
 		tabs: [ { shop: 0, tab: 0, category: "MALL_ARCHEMY", label: "Astral" } ],
 		offers: [ offer( 0, "new" ), offer( 1, "bogus" ), offer( 2, null ) ],
 		silk: 0,
+		earnedSilk: 0,
 		giftSilk: 0,
 		points: 0
 	} ) );
@@ -546,6 +563,71 @@ test("the catalogue decoder keeps a known badge and drops an unknown one", () =>
 	assert.equal( state.offers[0]?.badge, "new" );
 	assert.equal( state.offers[1]?.badge, undefined );
 	assert.equal( state.offers[2]?.badge, undefined );
+});
+
+test("the catalogue decoder keeps a known package gender and drops an unknown one (#4480)", () => {
+	const offer = ( slot, gender ) => ({
+		group: 852,
+		shop: 0,
+		tab: 0,
+		slot,
+		currencyMask: 2,
+		packageId: 90000 + slot,
+		name: "Package " + slot,
+		description: "Description",
+		icon: "item/example.ddj",
+		silk: 5,
+		giftSilk: 0,
+		allowsPoints: false,
+		purchaseLimit: 5,
+		itemIds: [ 42 ],
+		...(gender === null ? {} : { gender })
+	});
+	const payload = new TextEncoder().encode( JSON.stringify( {
+		version: 1,
+		tabs: [ { shop: 0, tab: 0, category: "MALL_ARCHEMY", label: "Astral" } ],
+		offers: [ offer( 0, "male" ), offer( 1, "female" ), offer( 2, "bogus" ), offer( 3, null ) ],
+		silk: 0,
+		earnedSilk: 0,
+		giftSilk: 0,
+		points: 0
+	} ) );
+	const { state } = mallProjection( payload );
+	assert.equal( state.offers[0]?.gender, "male" );
+	assert.equal( state.offers[1]?.gender, "female" );
+	assert.equal( state.offers[2]?.gender, undefined );
+	assert.equal( state.offers[3]?.gender, undefined );
+});
+
+test("the catalogue decoder keeps a pack's count and drops a single's or a malformed one", () => {
+	const offer = ( slot, count ) => ({
+		group: 852,
+		shop: 0,
+		tab: 0,
+		slot,
+		currencyMask: 2,
+		packageId: 90100 + slot,
+		name: "Scroll " + slot,
+		description: "Description",
+		icon: "item/example.ddj",
+		silk: 15,
+		giftSilk: 0,
+		allowsPoints: false,
+		purchaseLimit: 5,
+		itemIds: [ 42 ],
+		...(count === null ? {} : { count })
+	});
+	const payload = new TextEncoder().encode( JSON.stringify( {
+		version: 1,
+		tabs: [ { shop: 0, tab: 0, category: "MALL_CONSUME_SCROLL", label: "Scroll" } ],
+		offers: [ offer( 0, 11 ), offer( 1, 1 ), offer( 2, "11" ), offer( 3, null ), offer( 4, 2.5 ) ],
+		silk: 0,
+		earnedSilk: 0,
+		giftSilk: 0,
+		points: 0
+	} ) );
+	const { state } = mallProjection( payload );
+	assert.deepEqual( state.offers.map( offer => offer.count ), [ 11, undefined, undefined, undefined, undefined ] );
 });
 
 test("the lump-buy boxes caption their total row with the total-price line", () => {
@@ -562,4 +644,34 @@ test("the lump-buy boxes caption their total row with the total-price line", () 
 	// The reservation and removal boxes draw no total row.
 	assert.equal( mallQuestionLayout( "reserve", 1 ).totalCaption, undefined );
 	assert.equal( mallQuestionLayout( "remove", 1 ).totalCaption, undefined );
+});
+
+test("the lump-buy boxes grow one band for the outcome line, the other boxes do not (#4424)", () => {
+	for ( const kind of /** @type {const} */ ([ "basket", "worn" ]) ) {
+		const layout = mallQuestionLayout( kind, 3 );
+		assert.equal( layout.noticeY, layout.pointY + 22, `${kind}: the notice takes the row under the points row` );
+		assert.ok( layout.noticeY + 14 < layout.buttonY, `${kind}: the notice clears the buttons` );
+		assert.ok( layout.buttonY + 22 <= layout.height, `${kind}: the buttons stay inside the window` );
+	}
+	// No outcome line prints on the reservation and removal boxes; their
+	// native heights stand.
+	assert.equal( mallQuestionLayout( "reserve", 1 ).height, 203 );
+	assert.equal( mallQuestionLayout( "remove", 1 ).height, 183 );
+	assert.equal( mallQuestionLayout( "reserve", 1 ).noticeY, 0 );
+	assert.equal( mallQuestionLayout( "remove", 1 ).noticeY, 0 );
+});
+
+test("the purchase outcome follows what pays (#4133)", () => {
+	const state = { ...catalogue(), earnedSilk: 100, earnedTradable: true };
+	// Silk only, earned covers it: tradable.
+	assert.equal( mallPurchaseTradable( state, 60, 0, 0 ), true );
+	// Past the earned balance the granted half pays too: bound.
+	assert.equal( mallPurchaseTradable( state, 160, 0, 0 ), false );
+	// Gift silk or points in the price: bound.
+	assert.equal( mallPurchaseTradable( state, 60, 5, 0 ), false );
+	assert.equal( mallPurchaseTradable( state, 60, 0, 5 ), false );
+	// A free package has no earned payment behind it: bound.
+	assert.equal( mallPurchaseTradable( state, 0, 0, 0 ), false );
+	// The shard rule off: everything bound, as native.
+	assert.equal( mallPurchaseTradable( { ...state, earnedTradable: false }, 60, 0, 0 ), false );
 });

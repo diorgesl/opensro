@@ -17,6 +17,12 @@ const ACTION_EXCHANGE = 1006;
 // CIFJobAlias_OpenSubmitConfirm (646470): changing an alias costs the
 // character's level (player +0x820) times this much gold.
 const JOB_ALIAS_MODIFY_GOLD_PER_LEVEL = 50000;
+// The native trade table holds a u32 of gold (0x706D move 0x0D).
+const NATIVE_TRADE_GOLD_MAX = 0xffffffffn;
+// The native ceiling on the gold one item move carries (0x5f5e100): a
+// ground drop past it lands at the ceiling whatever the draft says, and
+// no raised-cap setting widens a drop the way it widens a deposit.
+const NATIVE_GOLD_DROP_MAX = 100000000n;
 // GDR_COS_INFO_NAME_BTN in ifcosinfo.txt: the pet's Name button.
 const COS_INFO_NAME_BUTTON = 26;
 // The Friends list (iffriend.txt id 30, 328 x 256): eleven 23-pixel
@@ -29,6 +35,26 @@ const SPEECH_BOARD_WIDTH = 200;
 // the one multiline letter control.
 const LETTER_VISIBLE_ROWS = 11;
 const LETTER_BODY_EDIT = "letter-body";
+// Port-only, not native (v1.696 interface, #5118): the community window's
+// block tab draws inside the guild shell; the note tab draws the v1.696
+// mailbox list over the v1.150 letter wire (its item mail, group letters and
+// multi-select need wire 0x70de, BACKLOG).
+const V1696_BLOCK_TAB = 4;
+const V1696_NOTE_TAB = 5;
+// v1.696's typed whisper command (UIIT_STT_CHAT_COMMAND_SECRET_TALK "/Whisper"), any case.
+const V1696_WHISPER_COMMAND = /^\/whisper\s+/i;
+// v1.696's academy matching title (UIIT_STT_TC_MACHING_TITLE "Guardian
+// Matching"); its text data has no UIIT_PAG_TC_MACHING.
+const ACADEMY_V1696_TITLE = "UIIT_STT_TC_MACHING_TITLE";
+// Port-only, not native (v1.696 interface, #5118): the skin's Academy
+// window's own placement frame (mainPopupStart).
+const ACADEMY_V1696_PLACEMENT = "academy-v1696";
+// The exchange's note lines (exchange-hud.ts owns the list;
+// exchange-window.ts draws it under the later skin, #5118).
+const EXCHANGE_START = "UIIT_MSG_EXCHANGE_START";
+const EXCHANGE_DISTRUST = "UIIT_MSG_EXCHANGE_DECEPTION_COMPARE";
+const EXCHANGE_REAFFIRM = "UIIT_MSG_EXCHANGE_DECEPTION_REAFFIRM";
+const EXCHANGE_WAIT = "UIIT_MSG_EXCHANGE_AGREEMENT_WAIT";
 // The read and write windows (ifletter.txt ids 55 and 51): 439 x 271
 // popups framed by LETTER_CHILD_FRAME.
 const LETTER_CHILD_WIDTH = 439;
@@ -44,9 +70,15 @@ const GUILD_MEMBER_SCROLL_TRACK = 107;
 // stall network window (CGInterface_ToggleStallNetworkWindow 69DB80).
 const ACTION_STALL = 1009;
 const ACTION_STALL_NETWORK = 1013;
+// Key slot 25, UIIT_STT_WARENETWORK_TITLE (F by default, 679E60): the stall network.
+const STALL_NETWORK_BINDING = 25;
 // 5A2890: a title CStringCheck_IsTextAllowed refuses raises 0x0A/0x38.
 const STALL_TITLE_REFUSED = "UIIT_MSG_FLEAMARKET_ERR_NOT_ALLOWED_FMARKETNAME";
 const STALL_PROMPT_TEXT = "stall-prompt-text";
+// The one "Close" caption the shipped textuisystem holds (the letter
+// window's). The table has no generic UIIT_CTL_CLOSE row, so every
+// port-drawn Close button reads this key (#5281).
+const CLOSE_CAPTION = "UIIT_CTL_LETTER_WINDOWSCLOSE";
 // pk.DeathTeam, the 0x37CE mode that labels the death box "standing" (52FF33).
 const TEAM_DEATH_MODE = 2;
 // Port-only, not native (#2406): the widest band the small-viewport party
@@ -59,6 +91,15 @@ const CHAT_STRIP_FRAME = 62;
 const CHAT_STRIP_ROW = 56;
 const CHAT_STRIP_INPUT = 20;
 const PARTY_CHAT_GAP = 4;
+// The quest detail page's default body color (the native quest texts' own 255,44,15,1 as ARGB).
+const QUEST_DETAIL_TEXT: UiQuad["color"] = [ 44 / 255, 15 / 255, 1 / 255, 1 ];
+// The selection reward layout on the contents plate (#3920): the body
+// band, then the value rows, then one row per pickable choice.
+const REWARD_BODY_HEIGHT = 84;
+const REWARD_CHOICE_ROW = 36;
+// A Berserk body that returns within this long of vanishing, with the minute not yet spent, is the same Berserk.
+const BERSERK_RESUME_WINDOW_MS = 30000;
+const BERSERK_RESUME_ELAPSED_MS = 59000;
 // The overhead job mark sits 4 px past the name board, which reaches 1.5 px
 // past the text (the beginner mark mirrors it at -21.5 = -20 - 1.5).
 const JOB_MARK_GAP = 5.5;
@@ -74,10 +115,26 @@ const EDIT_CARET_WIDTH = 2;
 import {
 	AVATAR_STORAGE_SLOTS,
 	avatarSocket,
+	BALLOON_SLOT,
+	BALLOON_SOCKET,
+	BALLOON_SOCKET_RECT,
 	isAvatarItem,
+	isBalloonItem,
+	isDormantSpirit,
+	isSpiritItem,
 	SPIRIT_SLOT,
 	SPIRIT_SOCKET
 } from "@/engine/foundation/gameplay/avatar-socket";
+import {
+	SPIRIT_SKILL_SLOT_BG_SIZE,
+	SPIRIT_SKILL_SLOT_BG_X,
+	SPIRIT_SKILL_SLOT_BG_Y,
+	SPIRIT_SKILL_SLOT_SIZE,
+	SPIRIT_SKILL_SLOT_X,
+	SPIRIT_SKILL_SLOT_Y,
+	SPIRIT_SKILL_STRIP_RECT,
+	SPIRIT_SOCKET_RECT
+} from "@/engine/foundation/gameplay/spirit-skills";
 import { ACTION_FORTRESS_RETURN } from "@/engine/foundation/gameplay/fortress-return";
 import {
 	FRIEND_LIST_LIMIT,
@@ -98,8 +155,11 @@ import {
 import {
 	companionItemTargetCommand,
 	armsItemTargetCursor,
-	isReverseReturnScroll
+	isReverseReturnScroll,
+	spiritExtensionWornNotice
 } from "@/engine/foundation/gameplay/cos-item-use";
+import { siegeManualKind, siegeManualPlan } from "@/engine/foundation/gameplay/siege-manual";
+import { siegeGroundKind, siegeGroundPlan } from "@/engine/foundation/gameplay/siege-tablet";
 import {
 	createStoragePanel,
 	firstFreeSlot,
@@ -118,27 +178,26 @@ import {
 	STORAGE_PAGE_SLOTS,
 	type StorageMove
 } from "@/engine/foundation/gameplay/storage-room";
-import { berserkHud, berserkEntryFlash } from "@/engine/foundation/ui/berserk-hud";
+import { berserkEntryFlash } from "@/engine/foundation/ui/berserk-hud";
+import { partyMatchColumnCell } from "@/engine/foundation/ui/party-match-columns";
 import { resolveTextOverlaps } from "@/engine/foundation/rendering/ui-glyphs";
 import { portalMenu } from "@/engine/foundation/gameplay/portal";
 import { restoreSlotEntry } from "@/engine/foundation/gameplay/commerce";
 import { equipmentDropSlot } from "@/engine/foundation/gameplay/equipment-drop";
-import { flagWarTimerDigitTexture, flagWarTimerReading } from "@/engine/foundation/ui/flagwar-timer-plate";
-import { returnScrollBar } from "@/engine/foundation/ui/return-scroll";
-import { nameColorRgba } from "@/engine/foundation/gameplay/name-color";
-import { containsPoint, topmostControlAt } from "@/engine/foundation/ui/hit-test";
-import { minimapZoomTarget, advanceMinimapZoom } from "@/engine/foundation/ui/minimap-zoom";
-import { minimapTiles } from "@/engine/foundation/ui/minimap-tiles";
-import { minimapFloorQueries, minimapPoseKey, minimapSameFloor } from "@/engine/foundation/ui/minimap-floor";
 import {
-	minimapMarkers,
-	minimapOffset,
-	minimapEdge,
-	minimapHunting,
-	questMarkerTargets
-} from "@/engine/foundation/ui/minimap-markers";
+	flagWarTimerDigitTexture,
+	flagWarTimerReading,
+	timerPlateOrigin
+} from "@/engine/foundation/ui/flagwar-timer-plate";
+import { returnScrollBar } from "@/engine/foundation/ui/return-scroll";
+import { portShopTabCopy } from "@/engine/foundation/ui/port-shop-copy";
+import { nameColorRgba } from "@/engine/foundation/gameplay/name-color";
+import { isStaffNameplate, staffNameplateAura, staffNameplateSparks } from "@/engine/foundation/ui/staff-nameplate";
+import { containsPoint, topmostControlAt } from "@/engine/foundation/ui/hit-test";
+import { minimapFloorQueries, minimapPoseKey } from "@/engine/foundation/ui/minimap-floor";
+import { questMarkerTargets } from "@/engine/foundation/ui/minimap-markers";
 import { createMinimapResources } from "./hud/minimap";
-import { createWorldMapHud } from "./hud/world-map";
+import { JOB_WAR_MAP_ID, createWorldMapHud } from "./hud/world-map";
 import { createSkillTrainingCache } from "./hud/skill-training";
 import {
 	createWithdrawalDialog,
@@ -163,11 +222,23 @@ import {
 import { jobContributionSelf, jobRankPage, jobRankPages } from "@/engine/foundation/gameplay/job-rank";
 import { columnHeadKey, columnHeadLayout } from "@/engine/foundation/ui/column-heads";
 import { createMapTeleport } from "./hud/map-teleport";
+import {
+	REVERSE_MAP_FLOOR,
+	REVERSE_MAP_POINT,
+	reverseMapDestination
+} from "@/engine/foundation/gameplay/reverse-return-map";
 import { createGmHelper, GM_HELPER_HEIGHT, GM_HELPER_ROWS, GM_HELPER_ROW_HEIGHT } from "./hud/gm-helper";
 import type { GmCatalog } from "@/engine/foundation/gameplay/gm-command";
 import { gmLocalCommand } from "@/engine/foundation/gameplay/gm-local-commands";
 import { SkillSlot_Resolve } from "./hud/skill-slot";
-import { ACADEMY_OPEN_LEVEL, academyJoinLabel, academyRank } from "@/engine/foundation/gameplay/academy";
+import {
+	ACADEMY_DETAIL_MAX_LENGTH,
+	ACADEMY_KIND_GUARDIAN,
+	ACADEMY_KIND_STUDENT,
+	ACADEMY_OPEN_LEVEL,
+	academyJoinLabel,
+	academyRank
+} from "@/engine/foundation/gameplay/academy";
 import { createWindowPlacement } from "./hud/window-placement";
 import { createItemMall } from "./hud/item-mall";
 import {
@@ -184,40 +255,57 @@ import {
 	mallPageNumberPresentation,
 	pageManagerLayout,
 	mallCurrencyRows,
+	mallPurchaseOutcomeText,
 	mallQuestionLayout,
 	mallSilkPeriodTexts,
 	mallSilkHistoryDate,
 	MALL_ROWS_PER_PAGE
 } from "@/engine/foundation/ui/item-mall-layout";
 import {
+	RENEWAL_GOODS_PER_PAGE,
+	RENEWAL_MALL_HEIGHT,
+	RENEWAL_MALL_WIDTH,
+	renewalMallOrigin,
+	renewalNameLayout
+} from "@/engine/foundation/ui/renewal-mall";
+import { renewalMallPictures, renewalMallView } from "./hud/renewal-mall-view";
+import { EARNED_SILK_CAPTION, silkWalletHelp } from "@/engine/foundation/ui/mall-wallet";
+import {
 	quickslotCooldownQuads,
-	quickslotItemCooldownQuads,
 	inventoryItemCooldownQuads,
 	quickslotTimerPaths
 } from "@/engine/foundation/ui/quickslot-cooldown";
 import { extendedQuickslotOptions, type ExtendedQuickslotOptions } from "@/engine/foundation/ui/extended-quickslot";
-import { skillCooldown } from "@/engine/foundation/gameplay/skill-cooldowns";
-import {
-	skillPressFeedback,
-	skillPressFeedbackActive,
-	skillQueueChip
-} from "@/engine/foundation/ui/skill-press-feedback";
+import { skillPressFeedbackActive } from "@/engine/foundation/ui/skill-press-feedback";
 import {
 	masteryTrainingReason,
 	skillMetadataById,
 	skillTrainingReason
 } from "@/engine/foundation/gameplay/skill-catalog";
 import { alchemySelection, alchemySlotCapacity } from "@/engine/foundation/ui/alchemy-selection";
-import { EVENT_EXCHANGE_FUNCTION, npcTalkLayout, npcChoiceColor } from "@/engine/foundation/ui/npc-talk";
+import {
+	EVENT_EXCHANGE_FUNCTION,
+	FORTRESS_SMITH_REPAIR_ROW,
+	fortressShopTaxLine,
+	npcTalkLayout,
+	npcChoiceColor
+} from "@/engine/foundation/ui/npc-talk";
 import {
 	merchantBinding,
 	merchantSelection,
+	merchantDropRefusal,
+	MERCHANT_NOTICE_CATEGORY,
 	merchantCommand,
 	merchantQuote,
+	merchantPriceRows,
+	merchantPriceLabel,
+	MERCHANT_PRICE_ROW_STEP,
+	merchantSaleQuantity,
 	merchantPage,
 	merchantDialogPage,
 	type MerchantSelection
 } from "@/engine/foundation/ui/merchant";
+import { constantNativeNotice } from "@/engine/foundation/gameplay/native-notice";
 import { createNpcPanel } from "./hud/npc-panel";
 import {
 	createUniqueBanner,
@@ -225,27 +313,133 @@ import {
 	createNoticeBanner,
 	noticeTiming,
 	notificationBannerPaths,
+	centreBannerPaths,
 	noticeBannerRow
 } from "./hud/unique-banner";
 import { createQuestBanner, questBannerPaths } from "./hud/quest-banner";
 import { createQuestTimers } from "./hud/quest-timers";
+import { createQuestList, QUEST_LIST_SLOTS } from "./hud/quest-list";
+import { createResLayoutResources } from "./res-layout/res-layout-resources";
+import { createInterfaceSkin } from "./hud/interface-skin";
+import { createV1696Resources } from "./hud/v1696-resources";
+import { createStallNetworkV1696Views, STALL_V1696_COMBO_LABELS } from "./hud/stall-network-v1696";
+import type { ResLayout } from "@/engine/foundation/ui/res-layout";
+import { createPartySummonV1696Views } from "./hud/party-summon-v1696";
+import { createReversePartyV1696Views } from "./hud/reverse-party-v1696";
+import { createOptionWindowV1696, inputScrollMaxV1696, videoScrollMaxV1696 } from "./hud/option-window-v1696";
 import { createCompanionPotions } from "./hud/companion-potions";
+import { drawV1696AutoPotion, type V1696PotionCombo } from "./hud/v1696-auto-potion-window";
 import { createAutoPotionInput } from "./hud/auto-potion-input";
+import { createV1696Windows } from "./hud/v1696-windows";
+import {
+	drawV1696Guild,
+	V1696_GRANT_VISIBLE_ROWS,
+	V1696_GUILD_SCROLL_TRACK,
+	V1696_GUILD_VISIBLE_ROWS
+} from "./hud/v1696-guild-window";
+import { v1696WarScroll } from "./hud/v1696-guild-relations";
+import {
+	V1696_BLOCK_SCROLL_TRACK,
+	V1696_BLOCK_VISIBLE_ROWS,
+	V1696_FRIEND_SCROLL_TRACK,
+	V1696_FRIEND_VISIBLE_ROWS,
+	V1696_MAIL_VISIBLE_ROWS
+} from "./hud/v1696-community-window";
 import { createCosHud } from "./hud/cos-hud";
 import { createMallUseHud } from "./hud/mall-use-hud";
 import { isMallUseConfirmItem } from "@/engine/foundation/gameplay/mall-use";
+import { caravanHireLeadRequest, caravanHireOpenRequest, createCaravanHireHud } from "./hud/caravan-hire-hud";
+import { type CaravanHirePaint, drawCaravanHire } from "./hud/caravan-hire-window";
+import { createMagicCubeHud } from "./hud/magic-cube-hud";
+import {
+	isMagicCube,
+	MAGIC_CUBE_COPY,
+	MAGIC_CUBE_USE_CONFIRM_KEY,
+	magicCubeMatchesFilter
+} from "@/engine/foundation/gameplay/magic-cube";
 import {
 	createCompactHud,
 	compactHudLayout,
 	compactWindowDrag,
 	compactCloseControl,
-	DESKTOP_HEIGHT,
 	DESKTOP_WIDTH,
 	UNDERBAR_HEIGHT,
 	UNDERBAR_WIDTH
 } from "./hud/compact-hud";
 import { fitUiGroup } from "@/engine/foundation/ui/layout";
-import { createExperimentalHud, experimentalRows, experimentalTabs } from "./hud/experimental-hud";
+import { createExperimentalHud, experimentalTabs, installStatusText } from "./hud/experimental-hud";
+import { experimentalRows } from "@/engine/foundation/ui/experimental-tabs";
+import { createEventCalendarHud } from "./hud/event-calendar-hud";
+// Port-only, not native (#4962): the Changelog window's catalogue state.
+import { createChangelogHud } from "./hud/changelog-hud";
+import { createMaintenanceNoticeHud } from "./hud/maintenance-notice-hud";
+import { createAttendanceHud } from "./hud/attendance-hud";
+import { ATTENDANCE_HEIGHT, ATTENDANCE_WIDTH, attendancePictures, attendanceView } from "./hud/attendance-view";
+import { drawV1696Attendance } from "./hud/v1696-attendance-window";
+import { createJobHonorHud } from "./hud/job-honor-hud";
+import {
+	JOB_HONOR_HEIGHT,
+	JOB_HONOR_ROWS,
+	JOB_HONOR_WIDTH,
+	jobHonorPictures,
+	jobHonorView
+} from "./hud/job-honor-view";
+import type { JobHonorPeriod, JobHonorTab } from "@/engine/foundation/ui/job-honor";
+import { honorRows } from "@/engine/foundation/ui/job-honor";
+import { createStyriaHud } from "./hud/styria-hud";
+import { createBattleArenaHud } from "./hud/battle-arena-hud";
+import { createCollectionBookHud } from "./hud/collection-book-hud";
+import {
+	collectionBookPictures,
+	collectionBookStorySize,
+	collectionBookView,
+	collectionBookWindowSize,
+	type CollectionBookOp
+} from "./hud/collection-book-view";
+import {
+	type BattleArenaOp,
+	battleArenaConfirmLine,
+	battleArenaGauge,
+	battleArenaHudOps,
+	battleArenaButtonTexture,
+	battleArenaPictures,
+	battleArenaView,
+	battleArenaGuildMembers,
+	battleArenaRosterLastTop,
+	battleArenaRosterLists,
+	battleArenaWindowOrigin,
+	battleArenaWindowSize
+} from "./hud/battle-arena-view";
+import {
+	ARENA_MANAGER_GREETING,
+	arenaManagerPage,
+	arenaManagerRow,
+	BATTLE_ARENA_COPY,
+	battleArenaCopy
+} from "@/engine/foundation/gameplay/battle-arena";
+import {
+	STYRIA_HEIGHT,
+	STYRIA_STRIP_HEIGHT,
+	STYRIA_STRIP_WIDTH,
+	STYRIA_WIDTH,
+	styriaPictures,
+	styriaStripOps,
+	styriaView
+} from "./hud/styria-view";
+import { styriaConversationChoices } from "@/engine/foundation/ui/styria";
+import {
+	EVENT_CALENDAR_HEIGHT,
+	EVENT_CALENDAR_WIDTH,
+	eventCalendarPictures,
+	eventCalendarView
+} from "./hud/event-calendar-view";
+import { CHANGELOG_HEIGHT, CHANGELOG_WIDTH, changelogPictures, changelogView } from "./hud/changelog-view";
+import {
+	ACHIEVEMENTS_HEIGHT,
+	ACHIEVEMENTS_WIDTH,
+	achievementsPictures,
+	achievementsView
+} from "./hud/achievements-view";
 import {
 	EXPERIMENTAL_DESCRIPTION_WIDTH,
 	EXPERIMENTAL_HEAD_HEIGHT,
@@ -264,6 +458,7 @@ import {
 	UI_SCALE_MAX,
 	UI_SCALE_MIN
 } from "@/engine/foundation/ui/experimental-options";
+import { OTHER_PLAYER_EFFECT_LABELS, OTHER_PLAYER_EFFECTS_STEPS } from "@/engine/foundation/animation/effect-owner";
 import {
 	PET_GEAR_SLOTS,
 	PET_TRAINING_OP,
@@ -337,6 +532,8 @@ import {
 	NAME_CHANGE_MAX_LENGTH
 } from "@/engine/foundation/gameplay/name-change";
 import { crestDeleteKeys, crestDeleteKind, type CrestDeleteKind } from "@/engine/foundation/gameplay/crest-delete";
+import { isCollectionBookTalisman } from "@/engine/foundation/gameplay/collection-book";
+import { collectionBookImagePath } from "@/engine/foundation/ui/collection-book";
 import {
 	CREST_IMAGE_MAX_BYTES,
 	crestRegisterKeys,
@@ -344,7 +541,6 @@ import {
 	type CrestRegisterKind
 } from "@/engine/foundation/gameplay/crest-register";
 import { createJobHud } from "./hud/job-hud";
-import { fortressMiniIndicators } from "@/engine/foundation/ui/fortress-mini-info";
 import {
 	createFortressStaffHud,
 	createFortressWarHud,
@@ -352,7 +548,8 @@ import {
 	FORTRESS_SCHEDULE_ROWS
 } from "./hud/fortress-war-hud";
 import { createFortressTaxHud, FORTRESS_TAX_MAX, FORTRESS_TAX_MIN } from "./hud/fortress-tax-hud";
-import { createFortressMapHud, fortressMapLayout, fortressMarkerAt } from "./hud/fortress-map-hud";
+import { createFortressMapHud, fortressMapLayout } from "./hud/fortress-map-hud";
+import { fortressAideHolder, fortressMarkerAt, fortressZoneTooltip } from "@/engine/foundation/ui/world-map-fortress";
 import {
 	FORTRESS_AIDE_CAPABILITY,
 	FORTRESS_STRUCTURE_LIST,
@@ -374,7 +571,10 @@ import {
 	FORTRESS_PRODUCTION_START,
 	FORTRESS_ROLE_COMMANDER,
 	type FortressStaff,
+	fortressForgeItems,
+	fortressHireRows,
 	fortressProductionAction,
+	fortressGrantChoices,
 	fortressGrantRole,
 	fortressProductionFactor,
 	fortressProductionMayOperate,
@@ -395,9 +595,12 @@ import { guildWarRequest, warScoreLimits, WAR_UNLIMITED } from "@/engine/foundat
 import { guildMemberTextColor, guildRankSymbol, guildSelf } from "@/engine/foundation/gameplay/social-roster";
 import { targetPlayer } from "@/engine/foundation/gameplay/target-player";
 import { createExchangeHud } from "./hud/exchange-hud";
+import { drawExchangeWindow, type ExchangePaint } from "./hud/exchange-window";
 import {
 	createStallHud,
 	stallNetworkOrder,
+	stallListingLevel,
+	stallNetworkCombos,
 	stallPriceDigits,
 	stallPriceLimit,
 	stallPromptCommand,
@@ -405,10 +608,7 @@ import {
 	STALL_CELL_INSET,
 	STALL_CELL_PITCH_X,
 	STALL_CELL_PITCH_Y,
-	STALL_COMBO_DEGREE,
-	STALL_COMBO_LARGE,
 	STALL_COMBO_ROWS,
-	STALL_COMBO_MEDIUM,
 	STALL_CHAT_LIMIT,
 	STALL_PROMPT_SIZE,
 	STALL_TEXT_LIMIT,
@@ -419,14 +619,43 @@ import {
 	type StallPrompt
 } from "./hud/stall-hud";
 import { createStallNetworkCategories } from "./hud/stall-network-categories";
-import { STALL_CHAT_CHANNEL, STALL_SLOTS, type StallListing } from "@/engine/foundation/gameplay/stall";
+import {
+	STALL_CHAT_CHANNEL,
+	STALL_NETWORK_PAGE_ROWS,
+	STALL_SLOTS,
+	type StallListing,
+	type StallOffer,
+	type StallState
+} from "@/engine/foundation/gameplay/stall";
 import { textAllowed } from "@/engine/foundation/ui/character-create";
 import { createGrantPowerHud, GRANT_RIGHTS } from "./hud/grant-power-hud";
 import { compositeItemCaption, compositeItemLayout, createCompositeItemHud } from "./hud/composite-item-hud";
 import { createUniqueRankHud } from "./hud/unique-rank-hud";
+import { createUniqueStatusHud, notifyBrowserUnique } from "./hud/unique-status-hud";
+import { UNIQUE_STATUS_HEIGHT, UNIQUE_STATUS_WIDTH, uniqueStatusView } from "./hud/unique-status-view";
+import { createUniqueHistoryHud } from "./hud/unique-history-hud";
+import { UNIQUE_HISTORY_HEIGHT, UNIQUE_HISTORY_WIDTH, uniqueHistoryView } from "./hud/unique-history-view";
+import { createDynamicRankingHud } from "./hud/dynamic-ranking-hud";
+import { DYNAMIC_RANKING_HEIGHT, DYNAMIC_RANKING_WIDTH, dynamicRankingView } from "./hud/dynamic-ranking-view";
+import { createTitleWindowHud } from "./hud/title-window-hud";
+import { TITLE_WINDOW_HEIGHT, TITLE_WINDOW_WIDTH, titleWindowView } from "./hud/title-window-view";
+import { MAIN_MENU_WIDTH, mainMenuEntries, mainMenuHeight, mainMenuView } from "./hud/main-menu-view";
+import {
+	createServerEventHud,
+	gaugeRatio,
+	gaugeText,
+	SERVER_EVENT_ART,
+	SERVER_EVENT_TEXT_COLOR,
+	serverEventLayout
+} from "./hud/server-event-hud";
+import { createSroMacroHud, MACRO_ID, macroAcquiredSkills } from "./hud/sro-macro-hud";
+import { drawSroMacro, type MacroPaint, macroPotionStock } from "./hud/sro-macro-window";
+import { drawV1696Macro } from "./hud/v1696-macro-window";
 import { createMarketHud, MARKET_BAG_FIRST_SLOT, MARKET_HOTKEY_VK } from "./hud/market-hud";
 import { drawMarketWindow, type MarketPaint } from "./hud/market-window";
 import { uniqueRankLines } from "@/engine/foundation/gameplay/unique-rank";
+import { uniqueStatusAlertText } from "@/engine/foundation/gameplay/unique-status";
+import type { UniqueStatusFlip, UniqueStatusTab } from "@/engine/foundation/gameplay/unique-status";
 import {
 	allianceButtons,
 	allianceGuildCountText,
@@ -463,6 +692,7 @@ import {
 } from "@/engine/foundation/gameplay/avatar-magic-option";
 import {
 	guildBanRefused,
+	GUILD_CAPABILITY,
 	guildLevelUpPrice,
 	guildManagerRows,
 	guildTransferRefusal,
@@ -471,11 +701,13 @@ import {
 	guildSoldierPrompt,
 	MASTER_RELEASE_VOTE
 } from "@/engine/foundation/gameplay/guild-manager";
+import { GUILD_INTRODUCE_MAX_CHARS, introduceCharCount } from "@/engine/foundation/gameplay/guild-introduce";
 import { noticeText } from "@/engine/foundation/ui/notice-text";
 import {
 	ACADEMY_HONOR_PANEL,
 	ACADEMY_JUDGE_OPTIONS,
 	academyHonorBadge,
+	academyHonorHeadText,
 	academyHonorPage,
 	academyHonorPages,
 	academyIsLeader,
@@ -503,7 +735,9 @@ import {
 	equipmentSlotMirror,
 	itemIsMallItem,
 	itemIsRare,
-	itemSlotBlockedOverlay
+	itemSlotBlockedOverlay,
+	slotGlowOverlay,
+	slotSeed
 } from "@/engine/foundation/ui/item-slot-effects";
 import {
 	COS_CLASS_ATTACK,
@@ -540,7 +774,9 @@ import {
 	COS_STATUS_OUTLINE_MARGIN,
 	HUD_TOOLS_HEIGHT
 } from "@/engine/foundation/ui/cos-command";
+import { cosSaleVerdict } from "@/engine/foundation/ui/cos-sale";
 import { questObjectivePresentation } from "@/engine/foundation/ui/quest-presentation";
+import { questTrackerPlacement, questTrackerSize } from "@/engine/foundation/ui/quest-list";
 import { uniqueBannerQuads } from "@/engine/foundation/ui/unique-banner";
 import { nearestGroundItem } from "@/engine/foundation/gameplay/ground-item";
 import {
@@ -565,10 +801,8 @@ import {
 } from "@/engine/foundation/gameplay/party-matching";
 import { EXPANSION_LEVEL_CAP, NATIVE_LEVEL_CAP } from "@/engine/foundation/gameplay/level-cap";
 import { createSkillGauge, createGaugePresentation } from "./hud/progression-bars";
-import { experienceBar, EXPERIENCE_BAR, gaugeFill } from "@/engine/foundation/ui/progression-bars";
 import { shieldGauge, shieldGaugeFill } from "@/engine/foundation/ui/shield-gauge";
 import { createRegionBanner } from "./hud/region-banner";
-import { regionBannerQuads } from "@/engine/foundation/ui/region-banner";
 import { buffTooltip } from "@/engine/foundation/ui/buff-tooltip";
 import {
 	masteryPractice,
@@ -578,40 +812,32 @@ import {
 } from "@/engine/foundation/ui/practice-box";
 import { masteryTooltip } from "@/engine/foundation/ui/mastery-tooltip";
 import { petMiniInfo } from "@/engine/foundation/ui/pet-mini-info";
-import { pkStatusTooltip } from "@/engine/foundation/gameplay/pk-status";
 import { mouseModeLabel } from "@/engine/foundation/ui/mouse-modes";
 import { tooltipDescription } from "@/engine/foundation/ui/tooltip-description";
-import { tooltipItems, actionTooltipKey } from "@/engine/foundation/ui/tooltip-target";
+import { tooltipItems, actionTooltipKey, fortressPortalTooltipLine } from "@/engine/foundation/ui/tooltip-target";
 import { AUTO_SELECT_ACTION_ID, offeredActions } from "@/engine/foundation/ui/action-layout";
-import { itemTooltip } from "@/engine/foundation/ui/item-tooltip";
+import { itemTooltip, weaponTypeSymbol } from "@/engine/foundation/ui/item-tooltip";
+import { fortressItemViewer } from "@/engine/foundation/ui/item-tooltip-fortress";
+import { wearerSex } from "@/engine/foundation/ui/item-equipment-overlay";
 import { itemTooltipSet, tooltipSetViewer } from "@/engine/foundation/ui/item-tooltip-set";
-import { commerceTooltip, mallTooltipRows } from "@/engine/foundation/ui/commerce-tooltip";
+import { holeClockSecond, HOLE_CLOCK_STILL } from "@/engine/foundation/ui/item-tooltip-hole";
+import { isWeaponSwitchScroll, weaponRaceName } from "@/engine/foundation/gameplay/weapon-switch";
+import { raceSwitchKindOf } from "@/engine/foundation/gameplay/race-switch";
+import { commerceTooltip, mallTitle, mallTooltipRows } from "@/engine/foundation/ui/commerce-tooltip";
 import { effectivePartyOptions } from "@/engine/foundation/ui/party-options";
 import { monsterPartyNameplate } from "@/engine/foundation/ui/monster-nameplate";
 import { skillTooltip } from "@/engine/foundation/ui/skill-tooltip";
 import { tooltipColor, type TooltipRow } from "@/engine/foundation/ui/tooltip-rows";
 import { uiPublication } from "@/engine/foundation/ui/ui-equality";
 import { createRetainedLayout } from "@/engine/foundation/ui/retained-layout";
-import { targetPetBuffs, buffBoard, buffTimerRoot } from "@/engine/foundation/ui/buff-board";
+import { buffBoard } from "@/engine/foundation/ui/buff-board";
 import { entityCrestFiles, guildCrestUrl } from "@/engine/foundation/ui/guild-crest";
 import { checkedNameError } from "@/engine/foundation/ui/character-create";
-import { barChrome } from "@/engine/foundation/ui/bar";
-import {
-	partyColumns,
-	partyDistanceShade,
-	partyMembers,
-	partyLocalPose,
-	partyOverlay,
-	partyPortraitGid,
-	partyRosterPose,
-	partyShadeImage,
-	partyShadeImages
-} from "@/engine/foundation/ui/party-overlay";
+import { barChrome, barParts } from "@/engine/foundation/ui/bar";
+import { partyMembers, partyLocalPose, partyPortraitGid } from "@/engine/foundation/ui/party-overlay";
 import type { SkillMetadata } from "@/engine/foundation/gameplay/skill-catalog";
 import {
-	admittanceOverlay,
 	boardSuppression,
-	buffViewerIcons,
 	collectActiveBuffs,
 	createBuffViewer,
 	emptyBuffViewer,
@@ -625,6 +851,8 @@ import {
 } from "@/engine/foundation/ui/buff-viewer";
 import { matchingSlots } from "@/engine/foundation/ui/matching-slots";
 import {
+	BRIGHTNESS_STEP_DEFAULT,
+	brightnessStepKeys,
 	defaultVideoOptions,
 	DEFAULT_FRAME_LIMIT,
 	frameLimits,
@@ -672,10 +900,13 @@ import {
 	companionOwnerNameplate,
 	CONTRIBUTOR_TITLE_COLOR,
 	overheadLayout,
+	titledDisplayName,
 	titledNameRow,
+	TITLE_NAME_GAP,
+	visibleTitleFormat,
 	withoutBoardPass
 } from "@/engine/foundation/ui/overhead-layout";
-import { vitalWarning } from "@/engine/foundation/ui/vital-warning";
+import { staffBoardName } from "@/engine/foundation/gameplay/staff-roster";
 import {
 	beginnerMarkShown,
 	boardText,
@@ -720,30 +951,37 @@ import { createDebugConsole } from "./hud/debug-console";
 import { createMessageScroll } from "./hud/scroll";
 import { createHudMessages } from "./hud/messages";
 import { damageTextAssets } from "@/engine/foundation/ui/damage-text";
-import { targetStatus, compactTargetStatus, fortressTargetKind } from "@/engine/foundation/ui/target-status";
-import { fortressActive, fortressDeleteAction } from "@/engine/foundation/gameplay/fortress";
+import { fortressTargetKind } from "@/engine/foundation/ui/target-status";
+import {
+	fortressActive,
+	fortressDeleteAction,
+	fortressGateOperator,
+	FORTRESS_GATE_PULLEY_CAPABILITY
+} from "@/engine/foundation/gameplay/fortress";
 import {
 	loadingPresentation,
 	type LoadingPresentation,
 	type LoadingRequest
 } from "@/engine/foundation/ui/loading-presentation";
 import { feedbackLevels } from "@/engine/foundation/gameplay/feedback-levels";
-import { systemMessageLayout } from "@/engine/foundation/ui/system-message-layout";
+import type { systemMessageLayout } from "@/engine/foundation/ui/system-message-layout";
 import { verticalSpinChrome } from "@/engine/foundation/ui/vertical-spin";
-import { stretchRing } from "@/engine/foundation/ui/stretch-ring";
-import { comboListLayout } from "@/engine/foundation/ui/combo-box";
-import { chatLayout, sunDropChatColor } from "@/engine/foundation/ui/chat-layout";
-import { expandedWorldMapOn, worldMapFrame, worldMapImagePaths, worldMapQuads } from "@/engine/foundation/ui/world-map";
+import { stretchRing, stretchRingParts } from "@/engine/foundation/ui/stretch-ring";
 import {
-	experienceReadout,
-	minimapAreaName,
-	minimapCoordinates,
-	minimapRotation,
-	skillPointReadouts
-} from "@/engine/foundation/ui/hud-readouts";
+	comboListLayout,
+	POPUP_LIST_HOVER_BAR,
+	POPUP_LIST_HOVER_TEXT,
+	POPUP_LIST_PRESSED_TEXT,
+	popupListRowBar
+} from "@/engine/foundation/ui/combo-box";
+import type { chatLayout } from "@/engine/foundation/ui/chat-layout";
+import { sunDropChatColor } from "@/engine/foundation/ui/chat-layout";
+import { worldMapFrame, worldMapImagePaths, worldMapQuads } from "@/engine/foundation/ui/world-map";
+import { chosenWorldMap } from "@/engine/foundation/ui/world-map-arena";
+import { skillPointReadouts } from "@/engine/foundation/ui/hud-readouts";
 import { hudTooltipKey, sideBubble, tooltipBubble } from "@/engine/foundation/ui/helper-bubble";
 import { playerAbilityValues } from "@/engine/foundation/gameplay/player-stats";
-import { academyLayout } from "@/engine/foundation/ui/academy-layout";
+import { ACADEMY_SCROLL_TRAVEL_PX, academyLayout } from "@/engine/foundation/ui/academy-layout";
 import { createGuideResources } from "./guide/resources";
 import { createQuestInfo } from "./hud/quest-info";
 import {
@@ -767,12 +1005,27 @@ import { catalogMessage } from "@/engine/foundation/ui/catalog-message";
 import {
 	GACHA_FUNCTION,
 	GACHA_OPERATOR_FUNCTION,
+	GACHA_PRIZE_SLOT_FIRST,
 	gachaPrizeEntry,
 	gachaSheet,
 	gachaSheetFrameRect,
 	isGachaVoucher
 } from "@/engine/foundation/ui/gacha-window";
-import { createGachaHud } from "./hud/gacha-hud";
+import {
+	createGachaHud,
+	GACHA_SELECT_COMBO_CLASS,
+	GACHA_SELECT_COMBO_DEGREE,
+	GACHA_SELECT_COMBO_ROWS,
+	GACHA_SELECT_COMBO_TYPE
+} from "./hud/gacha-hud";
+import { gachaLastPage, gachaPageRows, gachaSelectBoxes } from "@/engine/foundation/gameplay/gacha-pool";
+import {
+	GACHA_SELECT_CAPTION_IDS,
+	GACHA_SELECT_START_ID,
+	GACHA_SPIN_PAGE_RECT,
+	gachaSelectLayout,
+	gachaSelectRoot
+} from "@/engine/foundation/ui/gacha-select-layout";
 import {
 	quickSlotCommand,
 	quickSlotItemSlot,
@@ -784,13 +1037,38 @@ import {
 	TRACE_ACTION_ID,
 	PET_SKILL_SHORTCUT_BASE
 } from "@/engine/foundation/gameplay/quickslots";
+import { extPageSlot } from "@/engine/foundation/ui/under-menu-bar";
 import { itemActivation } from "@/engine/foundation/gameplay/item-activation";
 import { createIconPaths } from "@/engine/foundation/ui/icon";
+import {
+	imageFace,
+	nativeImage,
+	nativeImageFile,
+	nativeImagePrefix,
+	nativeImageState
+} from "@/engine/foundation/assets/native-image-path";
 import { createLocalization } from "./localization/localization";
 import { createTitleUi } from "./title/title";
 import { serverListRefreshDue, titleStatusKey, titleStatusMessage } from "@/engine/foundation/ui/title-status";
 import { buttonAccess, buttonTextColor } from "@/engine/foundation/ui/button-state";
 import * as frameDraw from "./frame/frame";
+import { createHudView, ACTIVATION_NONE, ACTIVATION_CLEAN } from "./hud/hud-view";
+import type { HudActivation } from "./hud/hud-view";
+import { createHudDraw } from "./hud/hud-draw";
+import { createExtendedQuickslotHud } from "./hud/extended-quickslot-hud";
+import { createHotbarHud } from "./hud/hotbar-hud";
+import { createUnderBarHud } from "./hud/under-bar-hud";
+import { createBuffBoardHud } from "./hud/buff-board-hud";
+import { createPlayerGaugeHud } from "./hud/player-gauge-hud";
+import { createPartyBoardHud } from "./hud/party-board-hud";
+import { createTargetWindowHud } from "./hud/target-window-hud";
+import { createTargetMenuHud } from "./hud/target-menu-hud";
+import { createPartyWindowV1696 } from "./hud/party-window-v1696";
+import { createPartyMatchCardV1696 } from "./hud/v1696-party-match-card";
+import { createMinimapHud } from "./hud/minimap-hud";
+import { createChatHud } from "./hud/chat-hud";
+import { createGuideIconsHud } from "./hud/guide-icons-hud";
+import { createMainPopupHud } from "./hud/main-popup-hud";
 import { ITEM_SLOT_PREFIXES, type ItemSlotContext } from "./frame/frame";
 import type { CloseControlId, UiAuthoredFrame } from "./frame/frame-contract";
 import { createUiText } from "./text/text";
@@ -798,7 +1076,7 @@ import { createUiAssets } from "./resources/resources";
 import { frameParts, frameRing } from "@/engine/foundation/ui/frame-ring";
 import { normalTile } from "@/engine/foundation/ui/normal-tile";
 import { createHudResources } from "./hud/resources";
-import { createWindowWarm, skillWindowIcons } from "./warm/window-warm";
+import { createWindowWarm, skillWindowIcons, windowWarmArt } from "./warm/window-warm";
 import {
 	authoredRect,
 	authoredClientRect,
@@ -902,15 +1180,52 @@ import { resourceErrorLines } from "@/engine/foundation/ui/resource-error";
 import { disconnectDialog } from "@/engine/foundation/ui/disconnect-dialog";
 import { noticeDialog, noticeDialogLines } from "@/engine/foundation/ui/notice-dialog";
 import { rebirthDialog } from "@/engine/foundation/ui/rebirth-dialog";
+import { fortressReviveLines, fortressReviveNotice } from "@/engine/foundation/ui/fortress-revive";
 import {
 	createResurrectionPrompt,
 	resurrectionBoxLayout,
 	resurrectionNoteColor,
 	resurrectionQuestion
 } from "@/engine/foundation/ui/resurrection-proposal";
-import { createInstancePrompt, instanceBoxLayout, instanceQuestion } from "@/engine/foundation/ui/instance-proposal";
+import { createInstancePrompt, instanceQuestion } from "@/engine/foundation/ui/instance-proposal";
+import {
+	createPartySummonPrompt,
+	partySummonBoxLayout,
+	partySummonQuestion,
+	partySummonWindowLayout,
+	PARTY_SUMMON_POSSIBLE
+} from "@/engine/foundation/ui/party-summon";
+import { createPartySummonHud } from "./hud/party-summon-hud";
+import { createPartyRecallHud } from "./hud/party-recall-hud";
+import {
+	createPartyRecallViews,
+	PARTY_RECALL_LAYOUT,
+	PARTY_RECALL_ROW_ID,
+	PARTY_RECALL_SLOT_COUNT,
+	PARTY_RECALL_SUMMON_ID
+} from "./hud/party-recall-view";
+import {
+	attendantTalkRows,
+	godRecallStatusColor,
+	godRecallStatusHelp,
+	godRecallStatusLabel,
+	godRecallWaitLabel
+} from "@/engine/foundation/gameplay/party-recall";
+import type { SocialState } from "@/engine/foundation/gameplay/social";
 import { markupLines, messageBoxLines, textMessageBoxLayout } from "@/engine/foundation/ui/text-message-box";
-import { systemMenu, SYSTEM_MENU_HEIGHT, EXPERIMENTAL_MENU_ID } from "@/engine/foundation/ui/system-menu";
+import {
+	systemMenu,
+	systemMenuHeight,
+	EXPERIMENTAL_MENU_ID,
+	EVENT_CALENDAR_MENU_ID,
+	MARKET_MENU_ID,
+	UNIQUE_STATUS_MENU_ID,
+	JOB_HONOR_MENU_ID,
+	ATTENDANCE_CALENDAR_MENU_ID,
+	COLLECTION_BOOK_MENU_ID,
+	MAIN_MENU_MENU_ID,
+	TITLE_MENU_ID
+} from "@/engine/foundation/ui/system-menu";
 import {
 	bagTabRow,
 	GACHA_BAG_CELL_SHIFT,
@@ -920,6 +1235,7 @@ import {
 	inventorySlots
 } from "@/engine/foundation/ui/inventory-layout";
 import { fillMarkup, groupedNumber, guideTokens, hasSml2Markup } from "@/engine/foundation/ui/guide-content";
+import { withJobWarGuide } from "@/engine/foundation/ui/job-war-guide";
 import type { AssetOwner } from "@/engine/contracts/assets";
 import type { SessionCommand, ServerRecord, CharacterRecord } from "@/engine/contracts/session";
 import type {
@@ -977,21 +1293,102 @@ const EXPERIMENTAL_HEAD_TEXT_INSET = 12;
 // The ON / OFF word: gold when on, grey when off.
 const EXPERIMENTAL_ON_COLOR = [ 1, 0.85, 0.54, 1 ] as const;
 const EXPERIMENTAL_OFF_COLOR = [ 0.55, 0.55, 0.5, 1 ] as const;
-// No video option combo is open (slot -1 is the screen-size combo).
+// No video option combo is open (slot -1 is the screen-size combo;
+// slot -2 is the later client's brightness spin, #3908).
 const VIDEO_COMBO_CLOSED = -99;
+const VIDEO_BRIGHTNESS_SLOT = -2;
 const VIDEO_FRAME_LIMIT_SLOT = -3;
 const VIDEO_VISIBLE_ROWS = 6;
 const VIDEO_SCROLL_MAX = videoRows().length + 1 - VIDEO_VISIBLE_ROWS;
-const ROOT = "/assets/images/Media_extracted/",
-	PREPARE_SHEET = "/assets/images/Media_extracted/interface/alchemy/alcm_effect_prepare.png",
-	BUTTON = ROOT + "interface/ifcommon/com_button.png";
+// Port-only, not native (v1.696 interface, #5118): the later Input grid's row count.
+const INPUT_LABEL_COUNT = inputLabels().length;
+const ROOT = "Media/";
+// The com_button file and its faces (the BUTTON_FOCUS family below).
+const BUTTON_FILE = ROOT + "interface/ifcommon/com_button.ddj";
+const PREPARE_SHEET = nativeImage( "Media/interface/alchemy/alcm_effect_prepare.ddj" ),
+	BUTTON = nativeImage( BUTTON_FILE );
 // 683B40 assigns the notice root this texture after creating it.
-const MALL_NOTICE_FRAME = ROOT + "interface/mall/mall_communicate.png";
+const MALL_NOTICE_FRAME = nativeImage( ROOT + "interface/mall/mall_communicate.ddj" );
+// A disabled renewal mall button's picture: the later art has no disable
+// face for every button, so the base face is drawn dimmed.
+const RENEWAL_DISABLED = [ 0.5, 0.5, 0.5, 1 ] as const;
+// The classic My information rows as [caption, black box, unit] control ids
+// (ifitemmallmyinfo); earned silk rides the Point row's place. Captions and
+// hover help are foundation/ui/mall-wallet.ts's.
+const MALL_SILK_ROW = [ 20, 6, 13 ] as const;
+const MALL_BONUS_SILK_ROW = [ 21, 16, 15 ] as const;
+const MALL_EARNED_SILK_ROW = [ 22, 17, 19 ] as const;
+// How far below its box a card name's second line may draw: the font's
+// descenders (g, p, y) under a 13-pixel pitch. The price row starts 7
+// pixels below the box.
+const RENEWAL_NAME_DESCENT = 4;
 const PARTS = frameParts();
+// The message boxes' background tile URL (party-proposal owns the file).
+const MESSAGE_TILE_URL = nativeImage( MESSAGE_TILE );
+// A nativeFrame texture field carries a published part prefix, not a
+// file: the msgbox frame's, cut from its first part's owner URL (the
+// same derivation as the icon lane's root in runtime/ui/resources).
+const MESSAGE_FRAME_TEXTURE = nativeImagePrefix( MESSAGE_FRAME );
 // The Contributor login prompt's copy (port-only, not native; owner
 // 2026-11-14): the client has no text rows for it, so hudCopy serves
 // these keys. The account names stay off the wire, so the prompt names
 // no account.
+// The Styria Clash windows' copy (port-only, not native; #3648 slice
+// 5): the client has no text rows for the arena, so hudCopy serves
+// these keys. The wordings the later client's own tables evidence
+// are carried as they stand ("Styria Clash", "Join Styria Clash",
+// "Cancel Registration", "Registration completed.", "Styria Clash
+// Results", "Styria Clash Rewards", "Skill exp : %d"); the rest is
+// the port's English for the manager's rules.
+const STYRIA_COPY: Readonly<Record<string, string>> = {
+	UIIT_STT_ARENA_JOB_WAR: "Styria Clash",
+	UIIT_PORT_STYRIA_APPLY: "Join Styria Clash",
+	UIIT_PORT_STYRIA_CANCEL: "Cancel Registration",
+	UIIT_PORT_STYRIA_PROMPT:
+		"Hunters and Thieves fight over the treasure of Styria. The side holding more treasure when the clock ends wins.",
+	UIIT_PORT_STYRIA_WAITING: "Waiting for the arena...",
+	UIIT_PORT_STYRIA_DESC:
+		"Earn points by opening treasure boxes and\ndefeating the opposing team. The side with\nmore points when the clock ends wins.",
+	UIIT_PORT_STYRIA_OPENS_IN: "Registration opens in",
+	UIIT_PORT_STYRIA_STARTS_IN: "Starts in",
+	UIIT_PORT_STYRIA_APPLICANTS: "Applicants",
+	UIIT_PORT_STYRIA_YOUR_SIDE: "Your side",
+	UIIT_PORT_STYRIA_APPLIED: "Registration completed.",
+	UIIT_PORT_STYRIA_SUIT_HINT: "Wear a job suit to fight for its side.",
+	UIIT_PORT_STYRIA_TIME_LEFT: "Time left",
+	UIIT_PORT_STYRIA_RESULT: "Styria Clash Results",
+	UIIT_PORT_STYRIA_REWARDS: "Styria Clash Rewards",
+	UIIT_PORT_STYRIA_SKILL_EXP: "Skill exp : %d",
+	UIIT_PORT_STYRIA_JOB_EXP: "Job EXP : %d",
+	UIIT_PORT_STYRIA_WIN: "Victory",
+	UIIT_PORT_STYRIA_LOSE: "Defeat",
+	UIIT_PORT_STYRIA_DRAW: "Draw",
+	UIIT_PORT_STYRIA_CONFIRM: "Confirm"
+};
+// The About Guild and GP history copy (v1.696, #3917): the later
+// client's own rows, which neither the v1.150 catalogue nor the
+// skin's later table carries, so hudCopy serves them as they stand in
+// the later Media text. The one port-written row (the history page's
+// hint) is keyed UIIT_PORT_* like the other port copy.
+const GUILD_HISTORY_COPY: Readonly<Record<string, string>> = {
+	UIIT_PAG_GUILD_INTRODUCE: "About Guild",
+	UIIT_STT_GUILD_INTRODUCE_TIP:
+		"The content in About Guild will be displayed in the fortress tool tip in the world map upon occupying the fortress.",
+	UIIT_STT_GUILD_INTRODUCE_LIMIT: "Max. number of characters (%d/%d)",
+	UIIT_MSG_GUILD_INTRODUCE_CHANGE: "About Guild has been updated.",
+	UIIT_MSG_GUILD_INTRODUCE_ERR: "Cannot edit About Guild",
+	UIIT_STT_GUILD_GP_HISTORY: "GP Usage History",
+	UIIT_MSG_GUILD_GP_HISTORY: "[%s] has spent [%d] GP for [%s]. (%d/%d/%d %d:%d)",
+	UIIT_STT_FORTRESS_GP_HISTORY_STRUCTURE: "Fortress Structures",
+	UIIT_STT_FORTRESS_GP_HISTORY_NPC_EMPLOYMENT: "Fortress NPC Employment",
+	UIIT_STT_FORTRESS_GP_HISTORY_GUARD_EMPLOYMENT: "Fortress Guard Employment",
+	UIIT_STT_FORTRESS_GP_HISTORY_FORTRESS_ITEM_CREATE: "Fortress Items Production",
+	UIIT_STT_FORTRESS_GP_HISTORY_GROWTH: "Guild Growth",
+	UIIT_STT_FORTRESS_GP_HISTORY_DUNGEON: "Cave of Discipline (Fortress Instance Dungeon)",
+	UIIT_STT_FORTRESS_GP_HISTORY_GUILD_ITEM_BUY: "Guild Item Purchases",
+	UIIT_STT_FORTRESS_GP_HISTORY_ETC: "Misc.",
+	UIIT_PORT_GUILD_GP_HISTORY_HINT: "No GP usage history has been read yet. Read it at a guild manager."
+};
 const CONTRIBUTOR_PROMPT_COPY: Readonly<Record<string, string>> = {
 	UIIT_PORT_CONTRIBUTOR_TITLE: "Contributor title",
 	UIIT_PORT_CONTRIBUTOR_ELSEWHERE: "Your Contributor title is on another of your accounts.\nMove it to this account?",
@@ -1001,6 +1398,8 @@ const CONTRIBUTOR_PROMPT_COPY: Readonly<Record<string, string>> = {
 	UIIT_PORT_CONTRIBUTOR_KEEP: "Keep it there"
 };
 const FRAME = ROOT + "interface/frame/mframe_wnd_";
+// The frame ring's part files, spelled by the native-image owner.
+const framePart = ( prefix: string ) => ( p: string ) => nativeImage( prefix + p + ".ddj" );
 // msgbox2_window_ has no centre tile: the letter popups' own tiles and black
 // squares (ifletterread / ifletterwrite ids 1-6) fill them.
 const LETTER_CHILD_FRAME = ROOT + "interface/messagebox/msgbox2_window_";
@@ -1008,6 +1407,13 @@ const LETTER_CHILD_FRAME = ROOT + "interface/messagebox/msgbox2_window_";
 const ACADEMY_HONOR_HEADER_IDS = [ 20, 21, 22, 23, 24 ] as const;
 const PARTY_MATCH_RANGE_SEPARATOR_ID = 43;
 const PARTY_MATCH_VISIBLE_ROWS = 12;
+// GDR_PARTYMATCH_SLOTLIST_DUMY (gil_shape, id 68): the header's end above
+// the scrollbar; the original draws its art without the "L" placeholder.
+const PARTY_MATCH_HEADER_CAP_ID = 68;
+// GDR_PARTYMATCH_SCROLL (id 26, x 743) runs beside the twelve slots
+// (y 144-421) in the original (org_ss/party_matching.png): a 16-pixel arrow
+// at each end and the thumb's track between them.
+const PARTY_MATCH_SCROLL_X = 743, PARTY_MATCH_SCROLL_TOP = 160, PARTY_MATCH_SCROLL_TRACK = 230;
 // The properties dialog (ifsetpartymode) lists Auto Share above Distribution
 // in both radio groups: row 0 sets the share bit, row 1 clears it.
 const PARTY_SETTING_ROW_SHARE = 0;
@@ -1019,11 +1425,24 @@ const PARTY_MATCH_CURRENT_COLOR: UiQuad["color"] = [ 135 / 255, 233 / 255, 1, 1 
 const BUG_COMMAND = /^\/bug(?:\s+|$)/i;
 const BUG_REPORTS_DISABLED = "Bug reports are disabled on this server.";
 const BUG_REPORTS_UNAVAILABLE = "Connecting to the bug reporter; the report window opens as soon as it answers.";
+// Port-only (#3907): shown when the under-minimap CIFMacroSystemGuide click
+// cannot open (Experimental row off, or the shard never replayed SRO_AUTO_MACRO).
+const MACRO_UNAVAILABLE = "The SRO Macro is not available on this server.";
 // The skin change scroll's window (CIFChangePlayerModel).
 const SKIN_PANEL = "Skin change";
 // CIFWholeChat, the Global Chatting item's window, and its line's edit box.
 const GLOBAL_CHAT_PANEL = "Global chat";
 const GLOBAL_CHAT_TEXT = "wholechat-text";
+// The weapon switch box (port-only, weapon-switch.ts): its race and kind
+// rows' control prefixes, the kind step's Back, and its English lines.
+const WEAPON_SWITCH_RACE_PREFIX = "weapon-switch-race:";
+const WEAPON_SWITCH_KIND_PREFIX = "weapon-switch:";
+// The race switch confirmation's question (port-only, race-switch.ts).
+const RACE_SWITCH_QUESTION = "Switch this item to the other race?";
+const WEAPON_SWITCH_BACK = "Back";
+const WEAPON_SWITCH_TITLE = "Weapon Switch";
+const WEAPON_SWITCH_RACE_QUESTION = "Choose the race of the new weapon.";
+const WEAPON_SWITCH_QUESTION = "Choose the new kind of weapon.";
 // The name-change scroll's entry window (#1689, port-only): the
 // CIFWholeChat frame under its own title and edit box.
 const RENAME_PANEL = "Name change";
@@ -1088,6 +1507,12 @@ function authorityLabel( master: boolean ): string {
 // 0xBB8 guild points.
 const FORTRESS_STAFF_FEE_GOLD = 30000;
 const FORTRESS_STAFF_FEE_GP = 3000;
+// The hired-staff bits of the fortress staff flags the holder state
+// carries (the values the employ question hires by): battle aide,
+// smith, trainer. A staff row shows only while its bit stands (#5316).
+const FORTRESS_STAFF_AIDE_BIT = 1;
+const FORTRESS_STAFF_SMITH_BIT = 2;
+const FORTRESS_STAFF_TRAINER_BIT = 4;
 const JOB_ALIAS_PANEL = "Job alias";
 // CIFJobAlias_OpenForMode (645E90): modify grows the window to 297 x 180
 // and its background tile (id 5) to 265 x 124 for the AliasModify cost row
@@ -1115,11 +1540,12 @@ const INVENTORY_POPUP_PANELS: readonly string[] = [
 	"COS inventory",
 	"Storage"
 ];
+// Quests is not one: the quest list window (#4245) stands outside the main
+// popup, so a stall opening the inventory tab leaves it open.
 const MAIN_POPUP_PANELS: readonly string[] = [
 	"Character",
 	"Party",
 	"Skills",
-	"Quests",
 	"Actions",
 	"Academy",
 	...INVENTORY_POPUP_PANELS
@@ -1134,19 +1560,32 @@ const STALL_TAB_X = 0x1c, STALL_TAB_Y = 0x56, STALL_TAB_W = 0x50, STALL_TAB_H = 
 // The buyback strip's art (com_redeem_window) starts this far left of its
 // first slot; a fitted "Repurchase" ends this far before the art.
 const BUYBACK_STRIP_INSET = 4, BUYBACK_LABEL_GAP = 2;
-// Port-only, not native ("Fit window labels"): the merchant's buyback
+// Port-only, not native (label fitting): the merchant's buyback
 // label where no face fits "Repurchase" beside the strip (#3728).
 const BUYBACK_SHORT_LABEL = "Buy back";
 // A fitted Item Mall bag count starts this far right of its bag icon and
 // ends inside mall_bar02's bevel, this many pixels from its right edge.
 const MALL_SPACES_GAP = 2, MALL_BAR_BEVEL = 3;
 // Item slot controls a carry can leave: inventory, avatar, storage, pet bag.
-const BUTTON_FOCUS = BUTTON.replace( ".png", "_focus.png" ),
-	BUTTON_PRESS = BUTTON.replace( ".png", "_press.png" ),
-	BUTTON_DISABLE = BUTTON.replace( ".png", "_disable.png" );
-const CLOSE = ROOT + "interface/ifcommon/com_windowclose.png",
-	CLOSE_PRESS = CLOSE.replace( ".png", "_press.png" ),
-	CLOSE_FOCUS = CLOSE.replace( ".png", "_focus.png" );
+const BUTTON_FOCUS = nativeImageState( BUTTON_FILE, "_focus" ),
+	BUTTON_PRESS = nativeImageState( BUTTON_FILE, "_press" ),
+	BUTTON_DISABLE = nativeImageState( BUTTON_FILE, "_disable" );
+const CLOSE_FILE = ROOT + "interface/ifcommon/com_windowclose.ddj";
+const CLOSE = nativeImage( CLOSE_FILE ),
+	CLOSE_PRESS = nativeImageState( CLOSE_FILE, "_press" ),
+	CLOSE_FOCUS = nativeImageState( CLOSE_FILE, "_focus" );
+// Port-only, not native (SRO_INVENTORY_SORT): the target
+// window's dark "D" button (16x16, the close button's size) in its three
+// faces, drawn this far left of a container window's close button, on its
+// row.
+const INVENTORY_SORT_FACES = [
+	nativeImage( ROOT + "interface/ifcommon/com_d_windowclose.ddj" ),
+	nativeImageState( ROOT + "interface/ifcommon/com_d_windowclose.ddj", "_focus" ),
+	nativeImageState( ROOT + "interface/ifcommon/com_d_windowclose.ddj", "_press" )
+] as const;
+const INVENTORY_SORT_SIZE = 16, INVENTORY_SORT_CLOSE_GAP = 2;
+// Each window's sort control is this prefix plus its container.
+const INVENTORY_SORT_ID = "inventory-sort:";
 
 /*
 ================
@@ -1205,7 +1644,7 @@ defaultUiPorts.
 ================
 */
 export interface UiPorts {
-	assets: Pick<AssetOwner, "available" | "request" | "take" | "cancel" | "hdAvailable">;
+	assets: Pick<AssetOwner, "available" | "request" | "take" | "cancel" | "hdAvailable" | "installStatus">;
 	commands: ( command: SessionCommand ) => void;
 	publish: ( scene: UiScene | null ) => void;
 	texture: ( id: string, image: UiTexture | null ) => void;
@@ -1222,6 +1661,10 @@ export interface UiPorts {
 	saveVideo?: ( value: VideoOptions ) => void;
 	saveBlocks?: ( value: readonly string[] ) => void;
 	saveQuickslots?: ( value: ExtendedQuickslotOptions ) => void;
+	// Port-only, not native (v1.696 interface, #5118): lazy browser quickslot storage.
+	loadV1696Quickslots?: () => unknown;
+	saveV1696Quickslots?: ( value: unknown ) => void;
+	claimAltDigits?: ( on: boolean ) => void;
 	extensions?: UiExtensions;
 }
 
@@ -1250,6 +1693,9 @@ export function defaultUiPorts(): Required<
 		saveVideo: () => {},
 		saveBlocks: () => {},
 		saveQuickslots: () => {},
+		loadV1696Quickslots: () => null,
+		saveV1696Quickslots: () => {},
+		claimAltDigits: () => {},
 		extensions: {}
 	};
 }
@@ -1259,9 +1705,9 @@ export function defaultUiPorts(): Required<
 // the Item Mall (6BDB0B), pmi_pet_face for a pet (6B3828), qpt_face for a
 // quick party slot (5BA64B), pt_face (popupArt.portrait) for the party
 // windows (5B8E6B, CIFPartySlot_vf24).
-const PICTURE_CLIP_PLAYER = ROOT + "interface/playerminiinfo/pmi_face.png";
-const PICTURE_CLIP_PET = ROOT + "interface/playerminiinfo/pmi_pet_face.png";
-const PICTURE_CLIP_QUICK_PARTY = ROOT + "interface/quickparty/qpt_face.png";
+const PICTURE_CLIP_PLAYER = nativeImage( ROOT + "interface/playerminiinfo/pmi_face.ddj" );
+const PICTURE_CLIP_PET = nativeImage( ROOT + "interface/playerminiinfo/pmi_pet_face.ddj" );
+const PICTURE_CLIP_QUICK_PARTY = nativeImage( ROOT + "interface/quickparty/qpt_face.ddj" );
 
 /*
 ================
@@ -1283,6 +1729,19 @@ function pictureClip( face: string, rect: UiRect ): NonNullable<UiQuad["mask"]> 
 createUi
 ================
 */
+/*
+================
+authoredEditAlign
+
+The editor alignment for an authored horizontal alignment (0 left, 1
+centre, 2 right). The editor is transparent over the canvas drawing, so
+its text layout must start where the drawing does (#4153).
+================
+*/
+function authoredEditAlign( hAlign: number ): "left" | "center" | "right" {
+	return hAlign === 2 ? "right" : hAlign === 1 ? "center" : "left";
+}
+
 export function createUi( ports: UiPorts ) {
 	const defaults = defaultUiPorts();
 	const assets = ports.assets,
@@ -1305,6 +1764,88 @@ export function createUi( ports: UiPorts ) {
 		extensions = ports.extensions ?? defaults.extensions;
 	const bugReport = extensions.bugReport;
 	const experimental = createExperimentalHud();
+	// Port-only, not native (#3532): the Event Calendar's feed state.
+	const eventCalendar = createEventCalendarHud();
+	// Port-only, not native (#4962): the Changelog's catalogue state.
+	const changelogHud = createChangelogHud();
+	// Port-only (#3925): the title screens' maintenance notice feed.
+	const maintenanceHud = createMaintenanceNoticeHud();
+	// Port-only, not native (#3530): the Job Honor Rank window's state.
+	const jobHonor = createJobHonorHud();
+	// Port-only, not native (#3255): the Attendance Calendar window's state.
+	const attendance = createAttendanceHud();
+	// Port-only, not native (#3648): the Styria Clash windows' state,
+	// and whether the manager's conversation stood open last frame
+	// (the registration window opens on its edge).
+	const styria = createStyriaHud();
+	// Port-only, not native (#3910, the shard's SRO_BATTLE_ARENA): the
+	// arena windows' state.
+	const battleArena = createBattleArenaHud();
+	// The v1.188 Collection Book (#4898, the shard's SRO_CAP110_TEMPLE):
+	// the window's state, its selected theme and the story slot.
+	const collectionBook = createCollectionBookHud();
+	let styriaConversationWasOpen = false;
+	// The System menu's extra rows: one menu id per Experimental row
+	// that adds an entry, in the order the entries stack (#3532's
+	// calendar, then #3531's Unique Status, then #3529's market, then
+	// #3530's honor rank). Each entry names its label and the click it
+	// sends: a panel window's open route, or the market's own toggle
+	// (activateMarket's "system-menu-market"), the market being a
+	// window of its own and not a panel. The next entry is one more
+	// row here.
+	const SYSTEM_MENU_ENTRIES: Readonly<Record<number, { label: string; action: string; }>> = {
+		[EVENT_CALENDAR_MENU_ID]: { label: "Event Calendar", action: "open-window:Event Calendar" },
+		[UNIQUE_STATUS_MENU_ID]: { label: "Unique Status", action: "open-window:Unique Status" },
+		[MARKET_MENU_ID]: { label: "Consignment Market", action: "system-menu-market" },
+		[JOB_HONOR_MENU_ID]: { label: "Job Honor Rank", action: "open-window:Job Honor Rank" },
+		[ATTENDANCE_CALENDAR_MENU_ID]: { label: "Attendance Calendar", action: "open-window:Attendance Calendar" },
+		// Port-only (#4961): the Main Menu shell (#3256); its entries
+		// live in main-menu-view.ts, one per child feature's row.
+		[MAIN_MENU_MENU_ID]: { label: "Main Menu", action: "open-window:Main Menu" },
+		// The v1.188 Collection Book (#4898): offered only on a shard that
+		// runs the book, so it is no Experimental row (see systemMenuExtras).
+		// Every port row here carries a literal English label - the native
+		// rows resolve hudCopy(node.text) - so the entry keeps the caption's
+		// words ("Collection book", UIIT_PAG_COLLECTION_WINDOW) as its label.
+		[COLLECTION_BOOK_MENU_ID]: { label: "Collection book", action: "open-window:Collection Book" },
+		// The later client's Title window (#3502): no Experimental row
+		// and no shard switch - the title system ships on, so the row
+		// always stands (see systemMenuExtras).
+		[TITLE_MENU_ID]: { label: "Title", action: "open-window:Title" }
+	};
+
+	/*
+	================
+	systemMenuExtras
+	================
+	*/
+	function systemMenuExtras(): readonly number[] {
+		const extras: number[] = [];
+		if ( experimental.state().saved.eventCalendar ) extras.push( EVENT_CALENDAR_MENU_ID );
+		if ( experimental.state().saved.uniqueStatus ) extras.push( UNIQUE_STATUS_MENU_ID );
+		if ( experimental.state().saved.consignmentMarket ) extras.push( MARKET_MENU_ID );
+		if ( experimental.state().saved.jobHonor ) extras.push( JOB_HONOR_MENU_ID );
+		if ( experimental.state().saved.attendanceCalendar ) extras.push( ATTENDANCE_CALENDAR_MENU_ID );
+		// The Main Menu stands while any of its children's rows is on
+		// (Unique History's, #4961; the Main Menu entries', #4962 - those
+		// list only while the shard also runs them; the draw combines
+		// both gates).
+		if (
+			experimental.state().saved.uniqueHistory || experimental.state().saved.mainMenu ||
+			experimental.state().saved.dynamicRanking
+		) {
+			extras.push( MAIN_MENU_MENU_ID );
+		}
+		// The shard's own switch, not an Experimental row: the book's
+		// snapshot arrived, its catalogue is published and both windows'
+		// layouts decoded (#4898), so the row never opens an empty frame.
+		if ( collectionBook.on() && resLayoutResources.collection() ) extras.push( COLLECTION_BOOK_MENU_ID );
+		// The Title window's row (#3502): the later client's title
+		// system ships on - no Experimental row, no shard switch - so
+		// the row always stands, like a native row.
+		extras.push( TITLE_MENU_ID );
+		return extras;
+	}
 	const companionPotions = createCompanionPotions( pageStorage() );
 	let consolePhase: 0 | 1 | 2 | 3 = 0, consoleY = -112, consoleLast = 0, consoleText = "", gmObserved = 0;
 	let consoleHistory: string[] = [], consoleHistoryIndex = 0;
@@ -1347,7 +1888,16 @@ export function createUi( ports: UiPorts ) {
 	function letterActivate( id: string ) {
 		const letters = view?.gameplay?.letters, rows = letters?.rows ?? [];
 		if ( id.startsWith( "letter-row:" ) ) letterSelected = Number( id.slice( 11 ) );
-		else if ( id === "letter-sort-sender" || id === "letter-sort-time" ) {
+		else if ( id.startsWith( "letter-open:" ) ) {
+			// Port-only, not native (v1.696 interface, #5118): a later mailbox
+			// row selects and reads its letter, as it has no read button.
+			letterSelected = Number( id.slice( 12 ) );
+			if ( rows[letterSelected] ) sendGameplay( { kind: "letter-read", index: letterSelected } );
+		} else if ( id === "letter-page:-1" || id === "letter-page:1" ) {
+			// Port-only, not native (v1.696 interface, #5118): the later mailbox pages.
+			const step = id === "letter-page:1" ? V1696_MAIL_VISIBLE_ROWS : -V1696_MAIL_VISIBLE_ROWS;
+			letterOffset = Math.max( 0, letterOffset + step );
+		} else if ( id === "letter-sort-sender" || id === "letter-sort-time" ) {
 			const byTime = id === "letter-sort-time";
 			letterSortDescending = letterSortByTime === byTime ? !letterSortDescending : false;
 			letterSortByTime = byTime;
@@ -1424,7 +1974,7 @@ export function createUi( ports: UiPorts ) {
 		CLOSE,
 		CLOSE_PRESS,
 		CLOSE_FOCUS,
-		...PARTS.map( p => FRAME + p + ".png" )
+		...PARTS.map( p => nativeImage( FRAME + p + ".ddj" ) )
 	];
 	const frameChrome = {
 		frame: FRAME,
@@ -1441,11 +1991,10 @@ export function createUi( ports: UiPorts ) {
 	const combatGlyphPaths = damageTextAssets();
 	let buffTick = -1;
 	// Derived two-state presentation clock; body channel 4 remains authoritative.
-	let berserkActor = 0, berserkStarted = 0, berserkFrame = -1, berserkDisplayed = 0;
+	let berserkActor = 0, berserkStarted = 0, berserkLostAt = -1, berserkFrame = -1, berserkDisplayed = 0;
 	let equipmentWarningPhase = 0, equipmentWarningDue = 0, equipmentWarningVisible = false;
 	// Low HP/MP caution atlas (100 ms cells) animates on retained world frames too.
 	let cautionVisible = false, cautionFrame = -1;
-	let targetGradeIcon = "";
 	// CIFBuffViewer owners keep their one-second diff state: the target window
 	// (581330), each quick-party slot (5BA840), the attack pet mini window
 	// (6B3920) and the local board's suppression refresh (6E12D0 timer 0xA ->
@@ -1589,6 +2138,7 @@ export function createUi( ports: UiPorts ) {
 		questTimers = createQuestTimers();
 	const cosHud = createCosHud();
 	const mallUse = createMallUseHud();
+	const magicCubeHud = createMagicCubeHud();
 	const autoPotionInput = createAutoPotionInput();
 	const repairHud = createRepairHud();
 	const skinHud = createSkinChangeHud();
@@ -1612,6 +2162,22 @@ export function createUi( ports: UiPorts ) {
 	// step clock the effect plays on (62B0B0, alchemy-result.ts).
 	let alchemyOutcomeSeen = 0, alchemyClock = 0;
 	let alchemyEffect: { readonly flags: number; readonly startedAt: number; } | null = null;
+	/*
+	================
+	alchemyFusing
+
+	Whether a reinforcement runs (native +0x378): from the press through the
+	prepare effect and the answer (the worker's pending) until the result
+	effect has played (62C350 timer 0xA clears it at 625260). 62AFA0 ignores
+	the Fuse press and 62B6F0 refuses a slot drop meanwhile.
+	================
+	*/
+	function alchemyFusing() {
+		// The server's port-only quick rule (alchemy.ts quickFuse) waits for
+		// the answer only, never for the result effect.
+		const waitsForEffect = alchemyEffect !== null && view?.gameplay?.alchemy?.quick !== true;
+		return !!view?.gameplay?.inventoryPending || waitsForEffect;
+	}
 	const fortressStaffHud = createFortressStaffHud();
 	const unionHud = createUnionHud();
 	const guildWarHud = createGuildWarHud();
@@ -1622,6 +2188,19 @@ export function createUi( ports: UiPorts ) {
 	const compositeItemHud = createCompositeItemHud();
 	// Port-only, not native: a unique kill's damage ranking (SRO_UNIQUE_DAMAGE_RANK).
 	const uniqueRankHud = createUniqueRankHud();
+	const uniqueStatusHud = createUniqueStatusHud( () => extensions.uniqueNotifyBook?.() ?? {} );
+	const uniqueHistoryHud = createUniqueHistoryHud();
+	const dynamicRankingHud = createDynamicRankingHud();
+	// The later client's Title window (#3502): its pick and scroll.
+	const titleWindowHud = createTitleWindowHud();
+	// Port-only (#3531): the Unique Status window's last drawn list (its
+	// wheel and thumb drag find it here) and the server clock's base: the
+	// last feed's server time and the local time it landed, so the Died
+	// column's "ago" runs between updates.
+	// The v1.696 client's Server Mission gauge (CNIFServerEvent, 0x34F2): native, no row.
+	const serverEventHud = createServerEventHud();
+	// Port-only, not native (#3907): the v1.696 SRO Macro windows (SRO_AUTO_MACRO).
+	const sroMacroHud = createSroMacroHud();
 	// Port-only, not native (SRO_CONSIGNMENT, #3529): the consignment market.
 	const marketHud = createMarketHud();
 	const guildManagerHud = createGuildManagerHud();
@@ -1641,6 +2220,10 @@ export function createUi( ports: UiPorts ) {
 	const regionBanner = createRegionBanner();
 	// The level-up quest notice (hud/quest-info.ts): icon, then window.
 	const questInfo = createQuestInfo();
+	// The quest list window owns its native-layout instances once its
+	// layouts decode; null until then keeps the Quests panel empty
+	// while the layout demand is in flight (#4245).
+	let questList: ReturnType<typeof createQuestList> | null = null;
 	const hudMessages = createHudMessages( chooseTip );
 	const speech = createSpeech();
 	let academyWasVisible = false;
@@ -1650,13 +2233,52 @@ export function createUi( ports: UiPorts ) {
 	const academyHud = createAcademyHud();
 	const hud = createHudResources( assets, base ),
 		guideResources = createGuideResources( assets, base ),
+		resLayoutResources = createResLayoutResources( assets, base ),
+		// Port-only, not native (v1.696 interface, #5118): optional resources.
+		v1696Resources = createV1696Resources( assets, base, resLayoutResources ),
 		minimapResources = createMinimapResources( assets, base ),
 		stallCategories = createStallNetworkCategories( assets, base );
+	// Port-only, not native (v1.696 interface, #5118): one skin owner.
+	const skin = createInterfaceSkin( { experimental, resources: v1696Resources } ), interfaceSkin = skin;
+	const stallNetworkV1696 = createStallNetworkV1696Views();
+	// Port-only, not native (v1.696 interface, #5118): the later party summon
+	// window's view owner; nothing is built while its layout is away.
+	const partySummonV1696 = createPartySummonV1696Views();
+	const partyRecallViews = createPartyRecallViews();
+	// Port-only, not native (v1.696 interface, #5118): the later party move
+	// window's view owner; nothing is built while its layout is away.
+	const reversePartyV1696 = createReversePartyV1696Views();
+	const optionWindowV1696 = createOptionWindowV1696( skin );
 	const npcPanel = createNpcPanel(), windowPlacement = createWindowPlacement();
 	// The warehouse window's page (storage-panel.ts).
 	const storagePanel = createStoragePanel();
+	const v1696Windows = createV1696Windows( { resLayouts: resLayoutResources, skin, images: v1696Resources.images } );
 	const resurrectionPrompt = createResurrectionPrompt();
 	const instancePrompt = createInstancePrompt();
+	/*
+	================
+	instanceBoxFrame
+
+	The quest instance prompt's frame: the simple message box around its
+	question (7644E0 -> 6888C0), wrapped and measured as simpleMessageBox
+	draws it, so the drag moves the box the draw shows.
+	================
+	*/
+	const instanceQuestionText = () => hudCopy( instanceQuestion()[0]! );
+	const instanceBoxFrame = ( width: number, height: number, position: readonly [number, number] | null ) =>
+		textMessageBoxLayout(
+			width,
+			height,
+			messageBoxLines( [ instanceQuestionText() ], value => text.run( value ).width ).map( value =>
+				text.run( value ).width
+			),
+			position
+		).frame;
+	// The party summon window and its invitation box (#3918).
+	const partySummonPrompt = createPartySummonPrompt();
+	const partySummonHud = createPartySummonHud();
+	// The Forgotten World recall roster and its status labels (#4896).
+	const partyRecallHud = createPartyRecallHud();
 	const itemMall = createItemMall();
 	// CIFMallNotifyWnd (mall-notify.ts): "pending" until the session's first
 	// world entry decides it, as 683B40's +0x6FC latch; then shown or closed.
@@ -1678,11 +2300,12 @@ export function createUi( ports: UiPorts ) {
 	let academySelection = 0, academySort = "ID_BTN", academyAscending = true;
 	let academyName = "", academyGrade = 5, academyKind = 2, academyCombo = 0;
 	let academyFilter = { name: "", grade: 5, kind: 2 };
+	let academyDialog: "register" | "modify" | null = null;
+	let academyForm = { recruit: ACADEMY_KIND_STUDENT, detail: "" };
 	let guideSidebar = false, guideTab: "general" | "events" | "quests" = "general", guideIndexScroll = 0;
 	const guideGroups = new Set<number>();
 	let guideEvent = 0, guideObserved = 0, guideRequested = 0, guidePending = 0, guideScroll = 0;
 	let guideOrigin: { regionId: number; x: number; z: number; } | null = null;
-	let rememberedMainPopup: MainPopupPage = "Character";
 	const compactHud = createCompactHud();
 	// Read once, as the renderer does for the phone display class: the primary
 	// pointer's coarseness does not change while the interface lives. The
@@ -1700,22 +2323,39 @@ export function createUi( ports: UiPorts ) {
 	const chatWrapCache = new Map<string, readonly string[]>();
 	/*
 	================
+	wheelClaimedByWindow
+
+	The wheel belongs to the topmost window at the pointer: a turn
+	over any open window's drawn frame (its block) or over a control
+	painted above the strips is that window's, never the chat's
+	beneath it, whatever kind of window it is (#5165). The chat and
+	status strips claim the wheel by their own bounds everywhere
+	else, whatever page is open: any open panel used to starve the
+	wheel over the chat outright, even where the panel nowhere
+	covers it. The strips' own blocks and controls are the strips
+	themselves, so a turn over their rows and scroll columns still
+	scrolls.
+	================
+	*/
+	function wheelClaimedByWindow( x: number, y: number ): boolean {
+		if ( blocks.some( r => containsPoint( r, x, y ) && !chatHud.stripBlock( r ) ) ) return true;
+		const top = topmostControlAt( controls, x, y );
+		return !!top && !chatHud.stripControl( top );
+	}
+	/*
+	================
 	HudSection
 	================
 	*/
 	type HudSection = { quads: UiQuad[]; controls: UiControl[]; blocks: UiRect[]; paths: string[]; };
 	const playerLayoutCache = createRetainedLayout<HudSection>(), barLayoutCache = createRetainedLayout<HudSection>();
 	const petLayoutCache = createRetainedLayout<HudSection>();
+	const hudView = createHudView();
+	const hudDraw = createHudDraw( frameDraw, gauges );
 	let layoutResourcesRevision = 0;
-	let chatHidden = false, whispersOpen = false, statusFilterOpen = false;
-	const statusFilters = new Set<string>( [ "gain", "fight", "status", "party", "game" ] );
-	let chatRows = 2, chatTab = 0, statusRows = 2;
-	let minimapZoom = 160, minimapTarget = 160, minimapLast: number | null = null;
-	// The last dungeon room name the area-name control showed; native
-	// keeps it when the current room has none (865690 returns null).
-	let minimapRoomName = "";
-	let abilityDetails = false, mapWorldLoading = false;
-	const title = createTitleUi( assets, base, () => experimental.state().saved.fitWindowLabels );
+	let chatTab = 0;
+	let mapWorldLoading = false;
+	const title = createTitleUi( assets, base, () => skin.v1696() );
 	let serverList = false,
 		serverDraft = "",
 		serverOffset = 0,
@@ -1723,6 +2363,21 @@ export function createUi( ports: UiPorts ) {
 		pressed: string | null = null;
 	const text = createUiText( assets, base ),
 		resources = createUiAssets( assets, texture, base );
+	// Port-only, not native (v1.696 interface, #5118): later underbar.
+	const underBarHud = createUnderBarHud( {
+		resources,
+		levels,
+		spGauge,
+		hudCopy,
+		barLayoutCache,
+		draw: hudDraw,
+		skin,
+		v1696: v1696Resources,
+		route: id => activate( id ),
+		runAction: id => executeAction( id ),
+		collectionBook: () => collectionBook.on() && !!resLayoutResources.collection()
+	} );
+	const buffBoardHud = createBuffBoardHud( { resources, hudCopy, draw: hudDraw } );
 	let diagnosticError: string | null = null;
 	// The world was on screen at the last step. A UI image still retrying
 	// then draws nothing until it arrives: it is neither a loading failure
@@ -1765,7 +2420,12 @@ export function createUi( ports: UiPorts ) {
 				changed = true;
 			}
 			if ( !(world && next.gameplay?.vitals?.find( v => v.gid === local )?.deathState) ) deathStateAt = null;
-			else if ( deathStateAt === null ) deathStateAt = now;
+			else if ( deathStateAt === null ) {
+				deathStateAt = now;
+				// 864AD0 state 1: a death during the fortress war shows the revive count.
+				const notice = fortressReviveNotice( next.gameplay?.fortress );
+				if ( notice ) notificationBanner.show( notice );
+			}
 		}
 		// Port-only: survival deaths return automatically, without the native town-rebirth prompt.
 		const definition = (next.gameplay?.fortress?.worldId ?? 0) & 65535;
@@ -1821,8 +2481,13 @@ export function createUi( ports: UiPorts ) {
 		sex: number | undefined;
 		sealUnderHeading: boolean;
 		expansion: boolean;
+		shipwreckFrom90: boolean;
 		setGroups: unknown;
 		setEquipment: unknown;
+		cooldownRows: unknown;
+		cooldownSecond: number;
+		fortressState: unknown;
+		social: unknown;
 		rows: readonly TooltipRow[];
 		side: readonly TooltipRow[];
 	} | null = null;
@@ -1861,11 +2526,20 @@ export function createUi( ports: UiPorts ) {
 		carried: NonNullable<typeof carriedItem>,
 		game: UiView["gameplay"] | undefined
 	) {
+		if ( carried.source.startsWith( "shop-offer:" ) ) return game?.shop?.offers[carried.slot];
+		if ( carried.source.startsWith( "arena-chest-item:" ) ) {
+			return game?.arenaChest?.items.find( row => row.slot === carried.slot );
+		}
 		if ( carried.source.startsWith( "storage-slot:" ) ) {
 			return game?.storage?.items.find( row => row.slot === carried.slot );
 		}
 		if ( carried.source.startsWith( "cos-slot:" ) ) {
 			return game?.cosRecords?.find( r => r.gid === cosGid )?.inventory?.find( row => row.slot === carried.slot );
+		}
+		if ( carried.source.startsWith( "magic-cube-slot:" ) ) {
+			const cubeSlot = magicCubeHud.cubeSlot();
+			const cube = cubeSlot === null ? undefined : game?.inventory.find( row => row.slot === cubeSlot );
+			return cube?.linkedStorage?.rows.find( row => row.slot === carried.slot );
 		}
 		return (carried.avatar ? game?.avatarInventory : game?.inventory)?.find( row => row.slot === carried.slot );
 	}
@@ -1907,6 +2581,47 @@ export function createUi( ports: UiPorts ) {
 		endpoint = apiBase;
 	let partySettings = false, partyDraft = 0;
 	let popupPosition: readonly [number, number] | null = null;
+	/*
+	================
+	exchangeOpenNotes
+
+	Port-only, not native (v1.696 interface, #5118): the later window's
+	opening lines (0xa49310): START with the partner's name, then COMPARE in
+	red when the partner is neither a friend nor in the own guild or union
+	(0xa47c50). Inference: the port matches guild and union by name, as the
+	target menu's ally test; the alias variant (NAME_WARNING) never applies.
+	================
+	*/
+	function exchangeOpenNotes( next: UiView ) {
+		const partnerGid = next.gameplay?.exchange?.partner, social = next.gameplay?.social;
+		const partner = next.entities.find( e => e.gid === partnerGid ), guild = partner?.guildName;
+		exchangeHud.note( EXCHANGE_START, partner?.name ?? "" );
+		const trusted = !!partner && (!!next.gameplay?.friends?.rows.some( row => row.name === partner.name ) ||
+			!!guild && (guild === social?.guild?.name || !!social?.alliances?.some( row => row.name === guild )));
+		if ( !trusted ) exchangeHud.note( EXCHANGE_DISTRUST, "", true );
+	}
+	/*
+	================
+	mainPopupStart
+
+	Port-only, not native (v1.696 interface, #5118): the later client opens
+	Academy as its own window, not docked with the character pages, so under
+	the skin Academy keeps its own placement frame, centred until dragged
+	and never sharing the docked pages' remembered position. Inference: the
+	v1.696 placement was not traced; centring is how its matching windows
+	open. Every other page keeps the shared position or the native dock.
+	================
+	*/
+	function mainPopupStart( page: string, width: number, height: number ): readonly number[] | null {
+		if ( page !== "Academy" || !skin.v1696() ) return popupPosition;
+		const size = mainPopupFrame( width, height, null );
+		const r = windowPlacement.frame(
+			ACADEMY_V1696_PLACEMENT,
+			[ Math.max( 0, (width - size[2]) / 2 ), Math.max( 0, (height - size[3]) / 2 ), size[2], size[3] ],
+			[ width, height ]
+		);
+		return [ r[0], r[1] ];
+	}
 
 	let socialName = "",
 		socialSubject = "",
@@ -1921,6 +2636,10 @@ export function createUi( ports: UiPorts ) {
 	// Whether the last frame drew the paged compact guild list instead of
 	// the native window, so the wheel moves the list that is on screen.
 	let guildMemberOffset = 0, compactGuildShown = false;
+	// The GP history page's first row and the About editor (v1.696, #3917):
+	// the editor's open stand and its draft; the standing text itself is
+	// the social state's (0x3FD9).
+	let gpHistoryOffset = 0, gpHistoryRange = 0, guildIntroduceOpen = false, guildIntroduceDraft = "";
 	// The nickname box 0x17 asks about (5E35E0): the member and the nickname.
 	let grantAsk: { readonly id: number; readonly member: string; readonly name: string; } | null = null;
 	// The crest delete's confirm box (52F460 types 0x16/0x19, #2282):
@@ -1996,18 +2715,38 @@ export function createUi( ports: UiPorts ) {
 	// it, as the native window's per-tab mastery map does (5910F0 records
 	// it, 591020 restores it or falls back to the tab's first mastery).
 	const masteryByTab = new Map<number, number>();
-	let selectedSkill = 0, skillPage = 0, hotbarPage = 0, trainingMode = false, clearHotbar = false;
+	let selectedSkill = 0, skillPage = 0, trainingMode = false, clearHotbar = false;
 	let carriedShortcut: { id: string; x: number; y: number; } | null = null;
+	// Port-only (#3907): a bound SRO Macro potion icon lifted for drag-out clear.
+	let carriedMacroPotion: { id: string; icon: string | undefined; x: number; y: number; } | null = null;
 	let quickslotTime = 0, quickslotTick = -1;
-	let extVertical = true,
-		extDouble = true,
-		extOpen = true,
-		extTransparent = true,
-		extSlotLock = false,
-		extPositionLock = false,
-		extOptions = false;
 	let extPosition: readonly [number, number] | null = null;
-	let extDraft = [ true, false, false, true ];
+	/*
+	================
+	askPetTrainingState
+	================
+	*/
+	function askPetTrainingState( game: UiView["gameplay"] ) {
+		// Different attack pets reuse the same band GID; refresh by reference identity.
+		const attackPet = game?.cosRecords?.find( record => record.band === 3 && !record.dead && record.hp > 0 );
+		if ( !attackPet ) petTrainingAskedRef = 0;
+		const stateAsk = petStateAsk(
+			petStateAsked,
+			attackPet,
+			game?.petTraining?.gid,
+			Date.now()
+		);
+		petStateAsked = stateAsk.next;
+		if ( stateAsk.ask && attackPet ) {
+			petTrainingAskedRef = attackPet.refObjId;
+			sendGameplay( {
+				kind: "cos-training",
+				gid: attackPet.gid,
+				operation: PET_TRAINING_OP.state,
+				arg: 2
+			} );
+		}
+	}
 	/*
 	================
 	persistQuickslots
@@ -2015,12 +2754,12 @@ export function createUi( ports: UiPorts ) {
 	*/
 	function persistQuickslots() {
 		saveQuickslots( {
-			open: extOpen,
-			vertical: extVertical,
-			double: extDouble,
-			transparent: extTransparent,
-			slotLock: extSlotLock,
-			positionLock: extPositionLock,
+			open: extendedQuickslotHud.state().extOpen,
+			vertical: extendedQuickslotHud.state().extVertical,
+			double: extendedQuickslotHud.state().extDouble,
+			transparent: extendedQuickslotHud.state().extTransparent,
+			slotLock: extendedQuickslotHud.state().extSlotLock,
+			positionLock: extendedQuickslotHud.state().extPositionLock,
 			position: extPosition
 		} );
 	}
@@ -2045,6 +2784,28 @@ export function createUi( ports: UiPorts ) {
 			Math.max( 0, Math.min( width - headerWidth, extPosition[0] ) ),
 			Math.max( 0, Math.min( height - headerHeight, extPosition[1] ) )
 		];
+	}
+	/*
+	================
+	extendedOrigin
+	================
+	*/
+	function extendedOrigin(
+		w: number,
+		h: number,
+		header: AuthoredControl,
+		compact: boolean
+	): readonly [number, number] {
+		if ( !extPosition ) {
+			extPosition = windowPlacement.takeRemembered( "extendedQuickslot", w, h, [
+				header.rect[2],
+				header.rect[3]
+			] ) ??
+				(compact ? null : [ w - header.rect[2] - 26, 181 ]);
+		}
+		return compact ?
+			extendedCompactOrigin( w, h, header.rect[2], header.rect[3] ) :
+			[ extPosition![0], extPosition![1] ];
 	}
 	/*
 	================
@@ -2073,7 +2834,14 @@ export function createUi( ports: UiPorts ) {
 			if ( remembered ) extensions.saveWindowPositions?.( remembered );
 			return;
 		}
-		const popup = mainPopupFrame( view.width, view.height, popupPosition );
+		const popup = mainPopupFrame(
+			view.width,
+			view.height,
+			popupPosition,
+			underBarHud.popupLift(
+				skin.v1696() && !!compactHudLayout( view.width, view.height, displayClass.coarsePointer )
+			)
+		);
 		const own: Partial<
 			Record<RememberedWindow, readonly [number, number]>
 		> = {
@@ -2102,7 +2870,10 @@ export function createUi( ports: UiPorts ) {
 		if ( remembered ) extensions.saveWindowPositions?.( remembered );
 	}
 	const expandedQuests = new Set<number>();
-	let selectedQuest = 0, trackedQuest = 0, confirmAbandon = false, questPage = 0, chatPage = 0;
+	let selectedQuest = 0, trackedQuest = 0, confirmAbandon = false, questPage = 0;
+	// The reward window's pick (chosen item RefObjIDs) and its take-reward
+	// confirm (#3920), plus the refusal line last answered.
+	let rewardPicks: readonly number[] = [], confirmReward = false, rewardRefusalKey = "";
 	let chatText = "", chatTarget = "", chatChannel = 1, chatFeedbackObserved = 0;
 	let caretDue = 0, caretVisible = true;
 	let focusRevision = 0;
@@ -2123,6 +2894,150 @@ export function createUi( ports: UiPorts ) {
 		message = "";
 	// The UI resolves the same icons on every layout; its resolver remembers them.
 	const iconPath = createIconPaths();
+	const playerGaugeHud = createPlayerGaugeHud( {
+		draw: hudDraw,
+		skin,
+		v1696: v1696Resources,
+		gauges,
+		playerLayoutCache,
+		petLayoutCache,
+		experimental,
+		hudCopy,
+		iconPath,
+		skillsOf,
+		pictureClip,
+		ROOT,
+		PICTURE_CLIP_PLAYER,
+		PICTURE_CLIP_PET
+	} );
+	const partyBoardHud = createPartyBoardHud( {
+		draw: hudDraw,
+		hudCopy,
+		iconPath,
+		skillsOf,
+		pictureClip,
+		ROOT,
+		PICTURE_CLIP_QUICK_PARTY,
+		PARTY_BAND_MAX_WIDTH,
+		sendGameplay,
+		caravanHireLeadRequest
+	} );
+	const targetWindowHud = createTargetWindowHud( {
+		draw: hudDraw,
+		skin,
+		v1696: v1696Resources,
+		hudCopy,
+		skillsOf,
+		structureRemoveAction,
+		sendGameplay
+	} );
+	const minimapHud = createMinimapHud( {
+		draw: hudDraw,
+		minimapResources,
+		experimental,
+		mapHud,
+		ROOT,
+		skin,
+		v1696: v1696Resources
+	} );
+	const targetMenuHud = createTargetMenuHud( {
+		draw: hudDraw,
+		text,
+		skin,
+		// Port-only, not native (#3924): the default interface's menu reads
+		// the Experimental Player menu row; the later interface never does.
+		onClick: () => experimental.state().saved.playerMenuOnClick,
+		layouts: resLayoutResources,
+		images: () => v1696Resources.images(),
+		route: id => activate( id ),
+		runAction: id => executeAction( id ),
+		sendGameplay,
+		exchangeAction: ACTION_EXCHANGE,
+		traceAction: TRACE_ACTION_ID
+	} );
+	const partyWindowV1696 = createPartyWindowV1696( { draw: hudDraw, skin } );
+	const partyMatchCard = createPartyMatchCardV1696( { draw: hudDraw } );
+	const hotbarHud = createHotbarHud( {
+		localization,
+		experimental,
+		iconPath,
+		cosCommandContext,
+		hudCopy,
+		resources,
+		askPetTrainingState,
+		draw: hudDraw
+	} );
+	const extendedQuickslotHud = createExtendedQuickslotHud( {
+		draw: hudDraw,
+		hotbar: hotbarHud,
+		hudCopy,
+		extendedOrigin,
+		compactWindowDrag,
+		persistQuickslots,
+		// Port-only, not native (v1.696 interface, #5118): lazy per-character storage.
+		skin,
+		v1696: v1696Resources,
+		loadV1696Quickslots: ports.loadV1696Quickslots ?? defaults.loadV1696Quickslots,
+		saveV1696Quickslots: ports.saveV1696Quickslots ?? defaults.saveV1696Quickslots,
+		claimAltDigits: ports.claimAltDigits ?? defaults.claimAltDigits
+	} );
+	/*
+	================
+	quickslotState
+	================
+	*/
+	function quickslotState( game: NonNullable<UiView["gameplay"]> ) {
+		// Port-only, not native (v1.696 interface, #5118): merge local rows only while the later bar is active.
+		return extendedQuickslotHud.skinSlotCount() > 51 ?
+			{ ...game, quickSlots: [ ...(game.quickSlots ?? []), ...extendedQuickslotHud.localRows() ] } :
+			game;
+	}
+	/*
+	================
+	writeQuickslot
+	================
+	*/
+	function writeQuickslot( binding: import("@/engine/foundation/gameplay/quickslots").QuickSlot ) {
+		// Port-only, not native (v1.696 interface, #5118): local slots never go over the wire.
+		if ( binding.slot >= 51 ) extendedQuickslotHud.setLocal( binding );
+		else sendGameplay( { kind: "quickslot-set", binding } );
+	}
+	const chatHud = createChatHud( {
+		draw: hudDraw,
+		skin,
+		v1696Resources,
+		text,
+		hudCopy,
+		experimental,
+		chatLinkHud,
+		chatLinksOn,
+		chatScroll,
+		statusScroll,
+		chatLayoutCache,
+		statusLayoutCache,
+		chatWrapCache,
+		hudMessages,
+		regionBanner,
+		beginWhisper,
+		ROOT
+	} );
+	const guideIconsHud = createGuideIconsHud( {
+		draw: hudDraw,
+		skin,
+		ROOT,
+		sendGameplay,
+		experimental,
+		serverEventLayout
+	} );
+	const mainPopupHud = createMainPopupHud( {
+		draw: hudDraw,
+		hudCopy,
+		FRAME,
+		PARTS,
+		setPanel,
+		// org_ss/char_menu.png and acadmy_menu.png: no side tabs in v1.696.
+		tabs: () => !skin.v1696()
+	} );
 	let controls: UiControl[] = [], blocks: UiRect[] = [], paths: string[] = [];
 	// The frame's item images (nativeItem): demanded like any path, but a
 	// window does not wait on them. A storage that waited on a deposited
@@ -2177,6 +3092,35 @@ export function createUi( ports: UiPorts ) {
 	}
 	/*
 	================
+	gachaSelectNow
+
+	The v1.696 select window's boxes for the current choice, or null without a
+	published pool. The country is the local character's (0xA75740 reads it).
+	================
+	*/
+	function gachaSelectNow() {
+		const gameplay = view?.gameplay, pool = gameplay?.gacha?.pool;
+		if ( !pool ) return null;
+		const country = view?.entities?.find( entity => entity.gid === gameplay.localGid )?.countryByte9c;
+		return gachaSelectBoxes( gachaHud.treeGroups( pool.tree ), country, gachaHud.selectState().choice );
+	}
+	/*
+	================
+	gachaGrid
+
+	The v1.696 grid's page: the filtered list's rows on the current page and the
+	last page (0xA715FC), or null for the v1.150 window.
+	================
+	*/
+	function gachaGrid() {
+		const gacha = view?.gameplay?.gacha, pool = gacha?.pool;
+		if ( !pool ) return null;
+		const rows = gachaHud.filtered( gacha.prizes ?? [], pool.levelCap );
+		const last = gachaLastPage( rows.length ), page = gachaHud.page( last );
+		return { rows: gachaPageRows( rows, page ), page, last };
+	}
+	/*
+	================
 	canLeavePanel
 	================
 	*/
@@ -2210,11 +3154,49 @@ export function createUi( ports: UiPorts ) {
 	================
 	*/
 	function hudCopy( key: string ) {
+		if ( /^UIIT_PORT_SOOK_STAGE_[2-5]$/.test( key ) ) return `GM: Enter Survival Arena stage ${key.slice( -1 )}`;
 		if ( key === "UIIT_PORT_SOOK_ARENA" ) return "Survival Arena (5 stages, EXP/SP x5)";
+		// The caravan hire rows and answers (port-only) carry their own text.
+		if ( key.startsWith( "UIIT_PORT_CARAVAN:" ) ) return key.slice( "UIIT_PORT_CARAVAN:".length );
+		// Later-native (#3502): the two title-indicator labels are the
+		// later client's own option rows; the v1.150 system-text
+		// catalogue has no such codes, so the text is carried here in
+		// the catalogue's own "Indicate ..." voice.
+		if ( key === "UIIT_STT_CHAR_TITLE_SIGN" ) return "Indicate own title";
+		if ( key === "UIIT_STT_OTHER_TITLE_SIGN" ) return "Indicate other titles";
 		// The Contributor login prompt (port-only, contributor-titles.ts).
 		const contributorCopy = CONTRIBUTOR_PROMPT_COPY[key];
 		if ( contributorCopy ) return contributorCopy;
-		return hud.data()?.strings[key] ?? "";
+		// The Styria Clash windows and manager rows (port-only, #3648).
+		const styriaCopy = STYRIA_COPY[key];
+		if ( styriaCopy ) return styriaCopy;
+		// The About Guild and GP history rows (v1.696, #3917).
+		const guildHistoryCopy = GUILD_HISTORY_COPY[key];
+		if ( guildHistoryCopy ) return guildHistoryCopy;
+		// The Battle Arena's windows and notices (port-only, #3910): the
+		// later client's own text, which the v1.150 catalogue lacks.
+		const arenaCopy = battleArenaCopy( key );
+		if ( arenaCopy ) return arenaCopy;
+		// The shop tabs the port synthesizes (port-only, port-shop-copy.ts).
+		const shopTabCopy = portShopTabCopy( key );
+		if ( shopTabCopy ) return shopTabCopy;
+		// Shipped / rebuilt text tables win; fall back to Magic Cube copy (#3906)
+		// when v1.150 textdataname.en.json lacks the later rows.
+		return hud.data()?.strings[key] || MAGIC_CUBE_COPY[key] || "";
+	}
+	/*
+	================
+	v1696Copy
+
+	Port-only, not native (v1.696 interface, #5118): the later windows'
+	keyed captions resolve through the skin's later text table first (the
+	v1.150 catalogue lacks every UIIT_STT_SRO_MACRO_* and
+	UIIT_STT_ATTENDANCE_* row), with the shipped catalogue as the fallback
+	the authored statics already use.
+	================
+	*/
+	function v1696Copy( key: string ) {
+		return skin.text( key, hudCopy( key ) );
 	}
 	/*
 	================
@@ -2273,7 +3255,7 @@ export function createUi( ports: UiPorts ) {
 		}
 		for ( const icon of groups ) {
 			const path = iconPath( icon );
-			if ( path ) out.push( path, path.replace( ".png", "_focus.png" ) );
+			if ( path ) out.push( path, imageFace( path, "_focus" ) );
 		}
 		return out;
 	}
@@ -2310,8 +3292,9 @@ export function createUi( ports: UiPorts ) {
  ================
  fortressStaffView
 
- 5D7AD0: only the occupying guild opens employment. All three staff types
- exist in the shipped v1.150 forge group; the master may hire unused bits.
+ 5D7AD0: only the occupying guild opens employment; the master may hire
+ unused bits of the staff the fortress's forge group offers
+ (fortressHireRows).
  ================
  */
 	function fortressStaffView() {
@@ -2377,13 +3360,14 @@ export function createUi( ports: UiPorts ) {
 	================
 	fortressProductionItems
 
-	The open window's catalog: SetStaff (65C370) puts every forge-group row
-	of its staff member into the one tab, in file order.
+	The open window's catalog: SetStaff (65C370) puts every row of its staff
+	member in the current fortress's forge group into the one tab, in file
+	order.
 	================
 	*/
 	function fortressProductionItems() {
-		const staff = fortressProductionHud.staff();
-		return (view?.gameplay?.fortressForge ?? []).filter( item => item.staff === staff );
+		const forge = view?.gameplay?.fortressForge ?? [];
+		return fortressForgeItems( forge, fortressStaffView().fortress, fortressProductionHud.staff() );
 	}
 
 	/*
@@ -2487,7 +3471,10 @@ export function createUi( ports: UiPorts ) {
 		if ( panel && !next ) sound( "close" );
 		if ( !next ) {
 			for ( const owner of admittedWindows.keys() ) {
-				if ( questDetails && (owner === "quest-details" || owner === "quest-abandon") ) continue;
+				if (
+					questDetails &&
+					(owner === "quest-details" || owner === "quest-abandon" || owner === "quest-reward-confirm")
+				) continue;
 				admittedWindows.delete( owner );
 			}
 		} else if ( !(isMainPopupPage( panel ) && isMainPopupPage( next )) ) {
@@ -2501,7 +3488,7 @@ export function createUi( ports: UiPorts ) {
 		}
 		const wasOpen = !!panel;
 		panel = next;
-		if ( isMainPopupPage( next ) ) rememberedMainPopup = next;
+		if ( isMainPopupPage( next ) ) mainPopupHud.remember( next );
 		// Enter hooks are shared by sidebar, menu, keyboard and contextual links.
 		if ( next === "Experimental" ) experimental.open();
 		if ( next === "Option" ) {
@@ -2544,9 +3531,28 @@ export function createUi( ports: UiPorts ) {
 		}
 		if ( next === "Academy Matching" ) {
 			academySelection = 0;
+			academyDialog = null;
 			if ( view?.gameplay?.academy && !view.gameplay.academy.request ) {
-				sendGameplay( { kind: "academy-page", page: 0 } );
+				sendGameplay( { kind: "academy-page", page: 1 } );
 			}
+		}
+		if ( next === "Unique History" ) {
+			// Port-only (#4961): opening the window asks the shard for
+			// its latest kills (0x7FDA); the answer draws when it comes.
+			sendGameplay( { kind: "unique-history" } );
+		}
+		if ( next === "Dynamic Ranking" ) {
+			// Port-only (#4960): opening the window asks the shard for
+			// the board on show (0x7FDC); the draw re-asks on a cadence
+			// while the window stays open.
+			sendGameplay( { kind: "dynamic-ranking", board: dynamicRankingHud.state().board } );
+			dynamicRankingHud.noteAsked( performance.now() );
+		}
+		if ( next === "Title" ) {
+			// The Title window (#3502): opening it asks the shard for
+			// the owned set (0x7FDB); the wearer's own echo keeps the
+			// worn id current while it stays open.
+			sendGameplay( { kind: "title-window" } );
 		}
 		// 69C150 sounds the resulting visible window, including a hotkey retarget.
 		// Sidebar selection calls 589960 directly and keeps its button-click cue.
@@ -2643,6 +3649,7 @@ export function createUi( ports: UiPorts ) {
 		letterOffset = 0;
 		letterDraft = null;
 		letterDeleting = -1;
+		guideIconsHud.resetLetterAlarm();
 		petNameDialog = null;
 		petNameInput = "";
 		blockOffset = 0;
@@ -2711,7 +3718,16 @@ export function createUi( ports: UiPorts ) {
 		const bag = game.inventory,
 			avatars = game.avatarInventory ?? [],
 			item = (equip ? bag : avatars).find( i => i.slot === source );
-		if ( !item || !isAvatarItem( item.typeFlags ) ) return;
+		if ( !item || !isAvatarItem( item.typeFlags, item.codename ) ) return;
+		// Port-only (SRO_NASRUN, #4364): a Spirit arrives dormant and the
+		// server wears only an awake one, so an equip gesture on a dormant
+		// Spirit sends the use that wakes it (the v1.188 server's 3/1/14/1
+		// use path); the next gesture wears it. Inference: the later
+		// clients wake it the same way, by using it from the bag.
+		if ( equip && isDormantSpirit( item.typeFlags, item.durability ) ) {
+			useInventorySlot( item.slot );
+			return;
+		}
 		const socket = avatarSocket( item.typeFlags );
 		if ( equip ) {
 			if ( avatars.some( i => avatarSocket( i.typeFlags ) === socket ) ) {
@@ -2725,8 +3741,11 @@ export function createUi( ports: UiPorts ) {
 				hudMessages.append( hudCopy( "UIIT_STT_AVATAR_MAIL_ONLY_WEAR" ), 0xffff7070 );
 				return;
 			}
-			// The Spirit has storage slot 4 to itself (avatar-socket.ts, port-only).
-			destination = socket === SPIRIT_SOCKET ?
+			// The Spirit has storage slot 4 to itself, the balloon slot 5
+			// (avatar-socket.ts, port-only).
+			destination = socket === BALLOON_SOCKET ?
+				BALLOON_SLOT :
+				socket === SPIRIT_SOCKET ?
 				SPIRIT_SLOT :
 				Array.from( { length: AVATAR_STORAGE_SLOTS }, ( _, i ) => i ).find( i =>
 					!avatars.some( a => a.slot === i )
@@ -2757,16 +3776,70 @@ export function createUi( ports: UiPorts ) {
 			if ( source && target ) command = companionItemTargetCommand( source, target ) ?? command;
 		}
 		if ( command.kind === "item-use" ) {
+			// The Collection Book's confirm (#4898) is modal: until it
+			// answers, no other item use replaces the stored ask or goes
+			// out. The box's block covers clicks only, so a hotbar key or
+			// quickslot is stopped here.
+			if ( collectionBook.state().ask && command.collectionBook === undefined ) return;
 			const item = view?.gameplay?.inventory.find( row => row.slot === command.slot );
+			// 5608B0: a siege manual is judged where the fortress map catalog
+			// lives; the worker stands the previews or shows the refusal.
+			const siegeKind = siegeManualKind( item?.codename );
+			if ( item && siegeKind && command.siegePlan === undefined ) {
+				const game = view?.gameplay, catalog = hud.data()?.fortressMap;
+				const pose = game && partyLocalPose( game, view?.entities ?? [] );
+				if ( !game?.fortress || !catalog || !pose ) return;
+				const guild = game.social?.guild;
+				sendGameplay( {
+					...command,
+					siegePlan: siegeManualPlan( {
+						kind: siegeKind,
+						fortress: game.fortress,
+						guild: guild ? { id: guild.id, name: guild.name } : undefined,
+						zones: catalog.zones,
+						structures: catalog.structures,
+						pose,
+						range: item.tooltip?.fields.actionRange23c ?? 0
+					} )
+				} );
+				return;
+			}
+			// 560C66 / 560A72 / 5613D3: a fortress tablet, guard scroll or
+			// flag is judged where the fortress state and guild live; the worker arms the
+			// ground pick or shows the refusal. With no guild nothing
+			// happens at all.
+			const siegeGround = item && siegeGroundKind( item.typeFlags );
+			if ( item && siegeGround && command.siegeArm === undefined ) {
+				const game = view?.gameplay, guild = game?.social?.guild;
+				if ( !game?.fortress || !guild ) return;
+				sendGameplay( {
+					...command,
+					siegeArm: siegeGroundPlan( {
+						kind: siegeGround,
+						fortress: game.fortress,
+						guild: { id: guild.id, name: guild.name },
+						range: item.tooltip?.fields.actionRange23c ?? 0,
+						role: guildSelf( game.social )?.role ?? 0,
+						roleMask: item.tooltip?.fields.itemParam5_2ac ?? 0
+					} )
+				} );
+				return;
+			}
 			// 572858 dispatches hotbar items through the same cursor arming as
 			// an inventory activation. A confirmed use already has its target.
+			// Port-only: the weapon and race switch scrolls arm the same
+			// cursor; their box's pick carries the target, so it uses
+			// straight through.
 			if (
-				item && armsItemTargetCursor( item.typeFlags ) && command.summonerSlot === undefined &&
-				command.revivalSlot === undefined && command.targetSlot === undefined
+				item && (armsItemTargetCursor( item.typeFlags ) || isWeaponSwitchScroll( item.codename ) ||
+					raceSwitchKindOf( item.codename ) !== null) &&
+				command.summonerSlot === undefined && command.revivalSlot === undefined &&
+				command.targetSlot === undefined
 			) {
 				if ( item.slot < 13 || view?.gameplay?.inventoryPending ) return;
 				carriedItem = null;
 				carriedShortcut = null;
+				carriedMacroPotion = null;
 				inventorySlot = -1;
 				repairHud.disarm();
 				cosHud.armItemTarget( item );
@@ -2799,6 +3872,18 @@ export function createUi( ports: UiPorts ) {
 			const crestKind = item ? crestDeleteKind( item.refObjId ) : undefined;
 			if ( item && crestKind && command.crestDelete === undefined ) {
 				crestDeleteAsk = { slot: command.slot, refObjId: item.refObjId, kind: crestKind };
+				dirty = true;
+				return;
+			}
+			// The v1.188 Collection Book (#4898, port choice 2): a talisman's
+			// use asks first (UIIT_MSG_COLLECTION_WINDOW_RECORD_CONFIRM); the
+			// box's Yes sends the ordinary use, which registers it. The
+			// server finds the theme and slot from the codename.
+			if (
+				item && isCollectionBookTalisman( item.typeFlags ) && hud.data()?.collectionBook &&
+				command.collectionBook === undefined
+			) {
+				collectionBook.askUse( command.slot, item.refObjId );
 				dirty = true;
 				return;
 			}
@@ -2840,6 +3925,14 @@ export function createUi( ports: UiPorts ) {
 				command.skin === undefined && command.companionGid === undefined
 			) {
 				mallUse.ask( item );
+				dirty = true;
+				return;
+			}
+			// Port-only (#3906): Magic Cube use is client-local. Ask
+			// UIIT_MSG_MAGIC_CUBE_USE, then open the linked-storage window
+			// without sending an item-use (v1.150 admits none).
+			if ( item && isMagicCube( item.typeFlags ) ) {
+				magicCubeHud.ask( item );
 				dirty = true;
 				return;
 			}
@@ -2898,11 +3991,24 @@ export function createUi( ports: UiPorts ) {
 	================
 	*/
 	function activateMarket( id: string ): boolean {
+		// The System menu's row (port-only, #3529): choosing it leaves the
+		// menu, as every other row does, then toggles the window like the
+		// button beside FPS. (Not "market-menu": market-hud routes its own
+		// "market-menu:" dropdown ids.)
+		if ( id === "system-menu-market" ) {
+			setPanel( "" );
+			id = "market-toggle";
+		}
 		// The HUD button beside FPS (platform.ts) toggles the window from
 		// anywhere in the world; the storage keeper's row opens it too.
 		if ( id === "market-toggle" && marketHud.isOpen() ) id = "market-close";
 		if ( id === "market-open" || id === "market-toggle" ) {
 			if ( view?.session?.phase !== "world" || view.gameplay?.consignment !== true ) return true;
+			// The market is a window of its own, not an NPC page: opening it
+			// ends the NPC interaction as closing the shop does (npc-close).
+			// Hiding the menu alone left the conversation open, so the
+			// panel stayed hidden and the keeper's next click showed no rows.
+			if ( view.gameplay.npcConversation ) sendGameplay( { kind: "npc-close" } );
 			npcPanel.hide();
 			sendMarket( marketHud.open() );
 			dirty = true;
@@ -2928,10 +4034,18 @@ export function createUi( ports: UiPorts ) {
 	================
 	*/
 	function beginWhisper( name: string ) {
+		// Port-only, not native (v1.696 interface, #5118): the chat command list's
+		// whisper row with no player selected writes the bare "$" prefix.
+		if ( !name && skin.v1696() ) {
+			chatText = "$";
+			focusAtEnd( "chat-text", chatText );
+			dirty = true;
+			return;
+		}
 		if ( !name || name === view?.session?.character || /\s/.test( name ) ) return;
 		chatTarget = name;
 		chatChannel = 2;
-		whispersOpen = false;
+		chatHud.state().whispersOpen = false;
 		chatText = "$" + name + " ";
 		focusAtEnd( "chat-text", chatText );
 		dirty = true;
@@ -2948,7 +4062,10 @@ export function createUi( ports: UiPorts ) {
 	*/
 	function executeSkill( id: number ) {
 		const game = view?.gameplay;
-		if ( !game?.skills?.includes( id ) || hud.data()?.tooltipSkills.get( id )?.basicActivity === 0 ) return;
+		// Port-only (SRO_NASRUN, #4384): a worn Spirit's lent skills cast as learned.
+		if ( !game ) return;
+		const castable = game.skills?.includes( id ) || game.spiritSkills?.includes( id );
+		if ( !castable || hud.data()?.tooltipSkills.get( id )?.basicActivity === 0 ) return;
 		sendGameplay( { kind: "skill", skillId: id, ...(game.target ? { gid: game.target } : {}) } );
 	}
 	/*
@@ -3016,11 +4133,34 @@ export function createUi( ports: UiPorts ) {
 		const game = view?.gameplay;
 		if ( !game?.shop ) return;
 		if ( game.inventoryPending || game.shop.error || game.target !== game.shop.npc ) return;
+		// 5B2630: the store refuses a worn item, and a bag item while it
+		// trades a transport's goods, with a line and no quote.
+		const refusal = merchantDropRefusal( {
+			fromInventory: game.inventory.includes( item ),
+			slot: item.slot,
+			transportTrade: !!game.shop.cosGid
+		} );
+		if ( refusal !== null ) {
+			const notice = constantNativeNotice( MERCHANT_NOTICE_CATEGORY, refusal );
+			if ( notice ) sendGameplay( { kind: "local-notice", notice } );
+			return;
+		}
 		const choice = merchantSelection( "sell", item.slot, game.shop, merchantRows( game ) );
 		if ( !choice || choice.binding !== merchantBinding( item ) ) return;
+		// Magic Cube quantity is StoredItemCount; only an empty cube sells (bag stack 1).
+		if ( isMagicCube( item.typeFlags ) && item.quantity > 0 ) {
+			const notice = hudCopy( "UIIT_STT_MAGIC_CUBE_STORE_SELL_ERROR" ) ||
+				MAGIC_CUBE_COPY.UIIT_STT_MAGIC_CUBE_STORE_SELL_ERROR ||
+				"You cannot sell the Magic Cube with items still in it";
+			hudMessages.append( notice, 0xffff7070 );
+			dirty = true;
+			return;
+		}
+		const saleCount = merchantSaleQuantity( item );
+		if ( saleCount < 1 ) return;
 		const sale = game.shop.saleQuotes?.find( q =>
 			q.slot === item.slot && (q.cosGid ?? 0) === (game.shop?.cosGid ?? 0) && q.refObjId === item.refObjId &&
-			q.quantity === item.quantity
+			q.quantity === saleCount
 		);
 		if ( !acknowledged && sale?.noBuyback ) {
 			shopWarning = { selection: choice, name: item.name ?? "", quick };
@@ -3030,14 +4170,14 @@ export function createUi( ports: UiPorts ) {
 			return;
 		}
 		if ( quick ) {
-			sendGameplay( merchantCommand( choice, item.quantity ) );
+			sendGameplay( merchantCommand( choice, saleCount ) );
 			return;
 		}
 		if ( game.shop.cosGid && isTradeGoods( item.typeFlags ) ) {
 			openSpecialtySale( choice, item );
 			return;
 		}
-		beginShopDialog( choice, String( item.quantity ) );
+		beginShopDialog( choice, String( saleCount ) );
 		if ( shopChoice ) sendGameplay( { kind: "shop-open", gid: shopChoice.npc } );
 	}
 	/*
@@ -3586,8 +4726,36 @@ export function createUi( ports: UiPorts ) {
 	================
 	*/
 	let arenaPage = 0, arenaPageKey = "", arenaHiddenID = "";
+	// The caravan hire window's filter, page and pending hire (port-only).
+	const caravanHireHud = createCaravanHireHud();
+	const arenaDiscard = { chestID: "" };
+	/*
+	================
+	activateHud
+	================
+	*/
+	function activateHud(
+		id: string,
+		currentPanel: UiPanel | "",
+		game: UiView["gameplay"],
+		currentControls: readonly UiControl[]
+	): HudActivation {
+		return underBarHud.activate( id ) || hotbarHud.activate( id ) || extendedQuickslotHud.activate( id ) ||
+			playerGaugeHud.activate( id ) || buffBoardHud.activate( id ) ||
+			partyBoardHud.activate( id, game ) ||
+			targetWindowHud.activate( id ) || minimapHud.activate( id ) || targetMenuHud.activate( id ) ||
+			chatHud.activate( id, currentControls ) ||
+			guideIconsHud.activate( id ) ||
+			(currentPanel === "Option" && skin.v1696() ? optionWindowV1696.activate( id ) : ACTIVATION_NONE) ||
+			mainPopupHud.activate( id, currentPanel );
+	}
 	function activate( id: string ) {
-		if ( id.startsWith( "market-" ) && activateMarket( id ) ) return;
+		let routed: HudActivation;
+		if ( caravanHireHud.activate( id, view?.gameplay?.caravanHire, sendGameplay ) ) {
+			dirty = true;
+			return;
+		}
+		if ( (id.startsWith( "market-" ) || id === "system-menu-market") && activateMarket( id ) ) return;
 		if ( id === "arena-prev" || id === "arena-next" ) {
 			arenaPage = Math.max(
 				0,
@@ -3600,10 +4768,28 @@ export function createUi( ports: UiPorts ) {
 			return;
 		}
 		if ( id === "arena-close" ) {
+			arenaDiscard.chestID = "";
 			sendGameplay( { kind: "arena-dismiss" } );
 			return;
 		}
+		if ( id === "arena-inventory" ) {
+			setPanel( "Inventory", "toggle" );
+			return;
+		}
+		if ( id === "arena-discard" ) {
+			const chest = view?.gameplay?.arenaChest;
+			if ( chest?.phase !== "claimable" ) return;
+			if ( arenaDiscard.chestID === chest.id ) {
+				arenaDiscard.chestID = "";
+				sendGameplay( { kind: "arena-decision", operation: 5, id: chest.id } );
+			} else {
+				arenaDiscard.chestID = chest.id;
+			}
+			dirty = true;
+			return;
+		}
 		if ( (id === "arena-claim" || id === "arena-continue") && view?.gameplay?.arenaChest ) {
+			arenaDiscard.chestID = "";
 			if ( id === "arena-continue" ) {
 				arenaHiddenID = view.gameplay.arenaChest.id;
 				dirty = true;
@@ -3655,12 +4841,98 @@ export function createUi( ports: UiPorts ) {
 			} else if ( id.startsWith( "experimental-tab:" ) ) experimental.selectTab( Number( id.slice( 17 ) ) );
 			else if ( id.startsWith( "experimental-render-scale:" ) ) {
 				experimental.selectRenderScale( Number( id.slice( "experimental-render-scale:".length ) ) );
-			} else if ( row && row.key !== "renderScale" && row.key !== "uiScale" ) experimental.toggle( row.key );
+			} else if ( id.startsWith( "experimental-other-player-effects:" ) ) {
+				experimental.selectOtherPlayerEffects( id.slice( "experimental-other-player-effects:".length ) );
+			} else if (
+				row && row.key !== "renderScale" && row.key !== "uiScale" && row.key !== "otherPlayerEffects"
+			) experimental.toggle( row.key );
 			else if ( id === "experimental-default" ) experimental.reset();
 			else if ( id === "experimental-confirm" ) {
 				extensions.saveExperimental?.( experimental.confirm() );
+				extendedQuickslotHud.skinChanged(); // Port-only, not native (v1.696 interface, #5118): release Alt keys immediately.
 				setPanel( "" );
 			} else if ( id === "experimental-cancel" ) setPanel( "" );
+			dirty = true;
+			return;
+		}
+		if ( panel === "Event Calendar" && id.startsWith( "event-calendar-event:" ) ) {
+			const [day, index] = id.slice( "event-calendar-event:".length ).split( ":" ).map( Number );
+			const event = eventCalendar.state().week[day!]?.events[index!];
+			if ( event ) eventCalendar.select( event );
+			dirty = true;
+			return;
+		}
+		if ( panel === "Battle Arena" && id.startsWith( "battle-arena-" ) ) {
+			// Port-only (#3910): the arena panel's controls.
+			if ( id.startsWith( "battle-arena-rule:" ) ) battleArena.selectRule( Number( id.slice( 18 ) ) );
+			else if ( id.startsWith( "battle-arena-member:" ) ) battleArena.pickMember( Number( id.slice( 20 ) ) );
+			else if ( id === "battle-arena-member-add" ) battleArena.movePick( true );
+			else if ( id === "battle-arena-member-remove" ) battleArena.movePick( false );
+			else if ( id.startsWith( "battle-arena-roster-up:" ) || id.startsWith( "battle-arena-roster-down:" ) ) {
+				const side = Number( id.slice( id.indexOf( ":" ) + 1 ) );
+				const lists = battleArenaRosterLists(
+					battleArenaGuildMembers( view?.gameplay?.social?.guild ),
+					battleArena.state().roster
+				);
+				const length = lists[side === 1 ? 1 : 0].length;
+				battleArena.scrollRoster( side, id.includes( "-up:" ) ? -1 : 1, battleArenaRosterLastTop( length ) );
+			} else if ( id === "battle-arena-close" ) {
+				battleArena.close();
+				setPanel( "" );
+			} else if ( id === "battle-arena-roster-next" ) battleArena.proceedFromRoster();
+			else if ( id === "battle-arena-apply" ) battleArena.askConfirm();
+			else if ( id === "battle-arena-confirm-no" ) battleArena.declineConfirm();
+			else if ( id === "battle-arena-confirm-yes" ) {
+				const apply = battleArena.confirm();
+				if ( apply ) {
+					sendGameplay( { kind: "battle-arena-apply", apply } );
+					setPanel( "" );
+				}
+			} else if ( id === "battle-arena-dismiss" ) {
+				battleArena.dismissResult();
+				setPanel( "" );
+			}
+			dirty = true;
+			return;
+		}
+		if ( panel === "Styria Clash" && id === "styria-dismiss" ) {
+			// Port-only (#3648): the result window's Confirm.
+			styria.dismissResult();
+			setPanel( "" );
+			dirty = true;
+			return;
+		}
+		if ( panel === "Styria Clash" && (id === "styria-apply" || id === "styria-cancel") ) {
+			// Port-only (#3648): the window's Apply and Cancel send the
+			// manager conversation's own choice (its talk list carries
+			// that choice as npc-choice:<n> in the same frame, so the
+			// button cannot borrow the id).
+			const choices = styriaConversationChoices( view?.gameplay?.npcConversation );
+			const choice = id === "styria-apply" ? choices.apply : choices.cancel;
+			if ( choice !== undefined ) sendGameplay( { kind: "npc-choice", choice } );
+			dirty = true;
+			return;
+		}
+		if ( panel === "Job Honor Rank" && id.startsWith( "job-honor-" ) ) {
+			const honorState = jobHonor.state( Date.now() );
+			if ( id.startsWith( "job-honor-tab:" ) ) {
+				jobHonor.selectTab( id.slice( "job-honor-tab:".length ) as JobHonorTab );
+			} else if ( id.startsWith( "job-honor-period:" ) ) {
+				jobHonor.selectPeriod( id.slice( "job-honor-period:".length ) as JobHonorPeriod );
+			} else if ( id.startsWith( "job-honor-page:" ) ) {
+				const rows = honorState.feed ? honorRows( honorState.feed, honorState.tab, honorState.period ) : [];
+				jobHonor.turnPage(
+					Number( id.slice( "job-honor-page:".length ) ),
+					Math.max( 1, Math.ceil( rows.length / JOB_HONOR_ROWS ) )
+				);
+			}
+			dirty = true;
+			return;
+		}
+		if ( panel === "Attendance Calendar" && id.startsWith( "attendance-" ) ) {
+			// Port-only (#3255): with the row off nothing is sent.
+			const request = experimental.state().saved.attendanceCalendar ? attendance.activate( id ) : null;
+			if ( request ) sendGameplay( request );
 			dirty = true;
 			return;
 		}
@@ -3689,7 +4961,7 @@ export function createUi( ports: UiPorts ) {
 		}
 		if ( id.startsWith( "pet-skill:" ) && view?.gameplay?.petTraining?.gid === cosGid ) {
 			const skill = view?.gameplay?.petTraining?.skills.find( entry => entry.id === Number( id.slice( 10 ) ) );
-			if ( skill?.action && skill.level > 0 ) {
+			if ( skill?.action && skill.effectiveLevel > 0 ) {
 				sendGameplay( {
 					kind: "cos-training",
 					gid: cosGid,
@@ -3780,10 +5052,37 @@ export function createUi( ports: UiPorts ) {
 			dirty = true;
 			return;
 		}
+		// Port-only, not native: the renewal window's goods card popup.
+		if ( id.startsWith( "item-mall-popup:" ) ) {
+			itemMall.openPopup( Number( id.slice( "item-mall-popup:".length ) ) );
+			dirty = true;
+			return;
+		}
+		if ( id === "item-mall-search-find" ) {
+			itemMall.applySearch();
+			dirty = true;
+			return;
+		}
+		if ( id === "item-mall-popup-close" ) {
+			itemMall.closePopup();
+			dirty = true;
+			return;
+		}
 
 		if ( id.startsWith( "item-mall-tab:" ) && view?.gameplay ) {
 			const state = itemMall.read( view.gameplay.itemMall );
 			itemMall.browse( state.category, Number( id.slice( "item-mall-tab:".length ) ) );
+			dirty = true;
+			return;
+		}
+		if ( id.startsWith( "item-mall-tab-scroll:" ) ) {
+			itemMall.scrollTabs( Number( id.slice( "item-mall-tab-scroll:".length ) ) );
+			dirty = true;
+			return;
+		}
+		// Port-only, not native: the renewal window's gender filter (#4480).
+		if ( id.startsWith( "item-mall-gender:" ) ) {
+			itemMall.setGender( id.slice( "item-mall-gender:".length ) );
 			dirty = true;
 			return;
 		}
@@ -3928,6 +5227,7 @@ export function createUi( ports: UiPorts ) {
 		if ( withdrawal.confirming() ) return;
 		if ( practice && !id.startsWith( "skill-confirm-" ) ) return;
 		if ( confirmAbandon && !id.startsWith( "quest-abandon-" ) ) return;
+		if ( confirmReward && !id.startsWith( "quest-reward-" ) ) return;
 		const phase = view.session?.phase ?? "signed-out";
 		if ( npcPanel.event( { kind: "activate", id } ) ) {
 			dirty = true;
@@ -3974,6 +5274,18 @@ export function createUi( ports: UiPorts ) {
 				else if ( vote ) {
 					guildManagerHud.awaitVote( vote.id, npc );
 					sendGameplay( { kind: "guild-vote-join", vote: vote.id } );
+				}
+			} else if ( row === "gp-history" ) {
+				// Port-only (v1.696, #3917): the read stands at this
+				// manager, and the list opens on the guild window's GP
+				// page (the later interface's own tab).
+				sendGameplay( { kind: "guild-gp-history", gid: npc } );
+				if ( skin.v1696() ) {
+					if ( !canLeavePanel() ) return;
+					npcPanel.hide();
+					gpHistoryOffset = 0;
+					guildTab = 7;
+					setPanel( "Guild" );
 				}
 			} else if ( row === "warehouse" ) {
 				if ( !canLeavePanel() ) return;
@@ -4049,6 +5361,24 @@ export function createUi( ports: UiPorts ) {
 			}
 			return;
 		}
+		// The Forgotten World attendants (finding claim 4): the exit row sends
+		// 0x751D, the recall row opens the roster with 0x7519. Both close the
+		// talk window, as the native click does.
+		if ( id === "npc-instance-exit" || id === "npc-party-recall" ) {
+			const conversation = view.gameplay?.npcConversation;
+			if ( conversation && conversation.phase === "menu" ) {
+				if ( id === "npc-instance-exit" ) {
+					sendGameplay( { kind: "temple-exit", gid: conversation.gid } );
+				} else {
+					partyRecallHud.request();
+					// The window's layout loads while the roster is on its way.
+					resLayoutResources.request( "res-ui", PARTY_RECALL_LAYOUT );
+					sendGameplay( { kind: "party-recall-roster", gid: conversation.gid } );
+				}
+				sendGameplay( { kind: "npc-close" } );
+			}
+			return;
+		}
 		if ( id.startsWith( "npc-reverse-return:" ) ) {
 			const conversation = view.gameplay?.npcConversation;
 			if ( conversation && conversation.phase === "menu" ) {
@@ -4064,11 +5394,26 @@ export function createUi( ports: UiPorts ) {
 		if ( id.startsWith( "npc-portal:" ) ) {
 			const conversation = view.gameplay?.npcConversation;
 			if ( conversation && conversation.phase === "menu" ) {
+				const target = Number( id.slice( 11 ) );
+				// Port-only, not native (#4136, #3541): the clicked link's
+				// own level band rides the command (never the wire) so a
+				// level refusal can name it; unrestricted links and an
+				// unloaded catalogue note nothing.
+				const portals = hud.data()?.portals,
+					npc = view?.entities.find( e => e.gid === conversation.gid ),
+					source = portals?.destinations.find( d => d.ref === npc?.refObjId ),
+					link = source ?
+						portals?.links.find( l => l.source === source.id && l.target === target ) :
+						undefined,
+					minLevel = link?.minLevel ?? 0,
+					maxLevel = link?.maxLevel ?? 0;
 				sendGameplay( {
 					kind: "travel-gate",
 					gid: conversation.gid,
 					type: 2,
-					target: Number( id.slice( 11 ) )
+					target,
+					...(minLevel > 0 ? { minLevel } : {}),
+					...(maxLevel > 0 ? { maxLevel } : {})
 				} );
 			}
 			return;
@@ -4278,6 +5623,9 @@ export function createUi( ports: UiPorts ) {
 		else if ( id === "friend-down" ) friendOffset++;
 		else if ( id === "guild-member-up" ) guildMemberOffset = Math.max( 0, guildMemberOffset - 1 );
 		else if ( id === "guild-member-down" ) guildMemberOffset++;
+		// The draw clamps the offset to the list's last page.
+		else if ( id === "party-match-scroll-up" ) partyMatchOffset = Math.max( 0, partyMatchOffset - 1 );
+		else if ( id === "party-match-scroll-down" ) partyMatchOffset++;
 		else if ( id === "friend-whisper" ) {
 			const row = view.gameplay?.friends?.rows.find( r => r.jid === friendSelected );
 			if ( row ) beginWhisper( row.name );
@@ -4407,7 +5755,10 @@ export function createUi( ports: UiPorts ) {
 			}
 		} else if ( id.startsWith( "option-video-combo:" ) ) {
 			const n = Number( id.slice( 19 ) );
-			if ( n === -1 || n === VIDEO_FRAME_LIMIT_SLOT || videoRows().some( r => r.slot === n ) ) {
+			if (
+				n === -1 || n === VIDEO_BRIGHTNESS_SLOT || n === VIDEO_FRAME_LIMIT_SLOT ||
+				videoRows().some( r => r.slot === n )
+			) {
 				videoCombo = videoCombo === n ?
 					VIDEO_COMBO_CLOSED :
 					n;
@@ -4417,6 +5768,9 @@ export function createUi( ports: UiPorts ) {
 			if ( Number( slot ) === VIDEO_FRAME_LIMIT_SLOT ) {
 				const frameLimit = frameLimits()[Number( value )];
 				if ( frameLimit !== undefined ) videoDraft = { ...videoDraft, frameLimit };
+			} else if ( Number( slot ) === VIDEO_BRIGHTNESS_SLOT ) {
+				const brightness = Number( value );
+				if ( brightnessStepKeys()[brightness] ) videoDraft = { ...videoDraft, brightness };
 			} else if ( Number( slot ) === -1 ) {
 				const size = displaySizes()[Number( value )];
 				if ( size ) {
@@ -4426,7 +5780,10 @@ export function createUi( ports: UiPorts ) {
 			} else videoDraft = changeVideo( videoDraft, Number( slot ), Number( value ) );
 			videoCombo = VIDEO_COMBO_CLOSED;
 		} else if ( id === "option-video-up" || id === "option-video-down" ) {
-			videoScroll = Math.max( 0, Math.min( VIDEO_SCROLL_MAX, videoScroll + (id.endsWith( "up" ) ? -1 : 1) ) );
+			const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+				videoScrollMaxV1696( VIDEO_SCROLL_MAX + VIDEO_VISIBLE_ROWS ) :
+				VIDEO_SCROLL_MAX;
+			videoScroll = Math.max( 0, Math.min( max, videoScroll + (id.endsWith( "up" ) ? -1 : 1) ) );
 			videoCombo = VIDEO_COMBO_CLOSED;
 		} else if ( id.startsWith( "option-bind:" ) ) {
 			const n = Number( id.slice( 12 ) );
@@ -4435,7 +5792,10 @@ export function createUi( ports: UiPorts ) {
 			const n = Number( id.slice( 13 ) );
 			if ( n === 0 || n === 1 ) bindingDraft = { ...bindingDraft, mouseMode: n };
 		} else if ( id === "option-input-up" || id === "option-input-down" ) {
-			bindingScroll = Math.max( 0, Math.min( 12, bindingScroll + (id.endsWith( "up" ) ? -1 : 1) ) );
+			const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+				inputScrollMaxV1696( INPUT_LABEL_COUNT ) :
+				12;
+			bindingScroll = Math.max( 0, Math.min( max, bindingScroll + (id.endsWith( "up" ) ? -1 : 1) ) );
 		} else if ( id.startsWith( "option-sight:" ) ) sightDraft = sightMode( Number( id.slice( 13 ) ) );
 		else if ( id === "option-beginner" ) beginnerDraft = !beginnerDraft;
 		else if ( id.startsWith( "option-mute:" ) ) {
@@ -4454,6 +5814,12 @@ export function createUi( ports: UiPorts ) {
 		} else if ( id === "option-default" ) {
 			if ( optionTab === 0 ) {
 				videoDraft = resetVideoRecord( videoDraft );
+				// The later window has no Camera tab: Default also resets the sight.
+				if ( skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ) {
+					sightDraft = 0;
+					sight = 0;
+					saveSight( 0 );
+				}
 				videoCombo = VIDEO_COMBO_CLOSED;
 			} else if ( optionTab === 1 ) updateAudioDraft( defaultAudioOptions() );
 			else if ( optionTab === 2 ) {
@@ -4609,6 +5975,7 @@ export function createUi( ports: UiPorts ) {
 			}
 		} else if ( id === "alchemy-cancel" ) sendGameplay( { kind: "alchemy-cancel" } );
 		else if ( id === "alchemy-start" ) {
+			if ( alchemyFusing() ) return;
 			sendGameplay( {
 				kind: "alchemy-start",
 				mode: alchemyMode,
@@ -4621,7 +5988,15 @@ export function createUi( ports: UiPorts ) {
 			// 642550: a prize slot click while no roll is in flight.
 			gachaHud.select( Number( id.slice( 12 ) ), gachaHud.frame( gachaInput() ).busy );
 		} else if ( id.startsWith( "gacha-bag-page:" ) ) gachaHud.setBag( Number( id.slice( 15 ) ) );
-		else if ( id === "gacha-play" ) {
+		else if ( id.startsWith( "gacha-select-combo:" ) ) gachaHud.toggleCombo( Number( id.slice( 19 ) ) );
+		else if ( id === "gacha-select-combo-scroll-up" || id === "gacha-select-combo-scroll-down" ) {
+			gachaHud.scrollCombo( id.endsWith( "-up" ) ? -1 : 1 );
+		} else if ( id.startsWith( "gacha-select-choice:" ) ) gachaHud.chooseCombo( Number( id.slice( 20 ) ) );
+		else if ( id === "gacha-select-start" ) gachaHud.startSelect( gachaSelectNow()?.filter ?? null );
+		else if ( id.startsWith( "gacha-page:" ) ) {
+			const grid = gachaGrid();
+			if ( grid ) gachaHud.setPage( Number( id.slice( 11 ) ), grid.last, gachaHud.frame( gachaInput() ).busy );
+		} else if ( id === "gacha-play" ) {
 			const roll = gachaHud.play( gachaInput() );
 			if ( roll ) sendGameplay( { kind: "gacha-roll", ...roll } );
 		} else if ( id === "process-next" ) processPage++;
@@ -4632,6 +6007,25 @@ export function createUi( ports: UiPorts ) {
 			sendGameplay( { kind: "resurrection-consent", accept: id === "resurrection-accept" } );
 		} else if ( id === "instance-accept" || id === "instance-refuse" ) {
 			sendGameplay( { kind: "instance-consent", accept: id === "instance-accept" } );
+		} else if ( id === "party-summon-accept" || id === "party-summon-refuse" ) {
+			sendGameplay( { kind: "party-summon-answer", accept: id === "party-summon-accept" } );
+		} else if ( id === "party-summon-open" ) {
+			partySummonHud.request();
+			sendGameplay( { kind: "party-summon-roster" } );
+		} else if ( id === "party-summon" ) {
+			sendGameplay( { kind: "party-summon" } );
+		} else if ( id === "party-summon-close" ) {
+			partySummonHud.close();
+		} else if ( id === "party-recall-accept" || id === "party-recall-refuse" ) {
+			sendGameplay( { kind: "party-recall-answer", accept: id === "party-recall-accept" } );
+		} else if ( id.startsWith( PARTY_RECALL_ROW_ID ) ) {
+			partyRecallHud.select( Number( id.slice( PARTY_RECALL_ROW_ID.length ) ) );
+		} else if ( id === PARTY_RECALL_SUMMON_ID ) {
+			// 607C80: Summon sends the selected member, which then waits.
+			const gid = partyRecallHud.summon( uiNow );
+			if ( gid ) sendGameplay( { kind: "party-recall-pick", gid } );
+		} else if ( id === "party-recall-close" ) {
+			partyRecallHud.close();
 		} else if ( id === "party-invite" && view.gameplay?.target ) {
 			sendGameplay( {
 				kind: "party-invite",
@@ -4667,15 +6061,12 @@ export function createUi( ports: UiPorts ) {
 			// 5E4C30 slot 2 → 703DD0 sends the ban on the click. With no member
 			// selected nothing happens; the worker refuses the master or oneself
 			// (guildBanRefused) with its 0x10 notice, before any question.
-			// Port-only, not native: the Experimental "Confirm guild ban" row
-			// (on by default, the owner's choice 2026-10-15) asks first.
+			// Port-only, not native (owner 2026-10-15; the default with no row
+			// since 2026-11-21): Withdraw asks first.
 			const social = view.gameplay?.social;
 			const member = social?.guild?.members.find( m => m.id === socialMember );
 			if ( !member ) return;
-			if (
-				experimental.state().saved.confirmGuildBan &&
-				!guildBanRefused( social?.guild ?? null, social?.localName ?? "", member.name )
-			) confirmSocial = id;
+			if ( !guildBanRefused( social?.guild ?? null, social?.localName ?? "", member.name ) ) confirmSocial = id;
 			else sendGameplay( { kind: "guild-kick", name: member.name } );
 		} else if ( [ "party-kick", "guild-leave", "guild-dissolve" ].includes( id ) ) {
 			// The question box below (socialQuestion) asks first.
@@ -4714,6 +6105,23 @@ export function createUi( ports: UiPorts ) {
 			}
 		} else if ( id === "crest-delete-no" ) {
 			crestDeleteAsk = null;
+		} else if ( id === "collection-book-yes" ) {
+			// The book's confirm (#4898, port choice 2): the bag row is still
+			// the asked one, so the ordinary use goes out; the server finds
+			// the theme and slot from the talisman's codename.
+			const ask = collectionBook.takeAsk();
+			const item = ask && view?.gameplay?.inventory.find( row => row.slot === ask.slot );
+			if ( ask && item && item.refObjId === ask.refObjId && item.quantity > 0 ) {
+				sendGameplay( { kind: "item-use", slot: ask.slot, collectionBook: true } );
+			}
+		} else if ( id === "collection-book-no" ) {
+			collectionBook.dropAsk();
+		} else if ( id.startsWith( "collection-book-theme:" ) ) {
+			collectionBook.selectTheme( Number( id.slice( "collection-book-theme:".length ) ) );
+		} else if ( id.startsWith( "collection-book-slot:" ) ) {
+			collectionBook.openStory( Number( id.slice( "collection-book-slot:".length ) ) );
+		} else if ( id === "collection-book-story-close" ) {
+			collectionBook.closeStory();
 		} else if ( id === "crest-register-yes" ) {
 			// 6971B0's OK arm (#2282): with a crest already standing it
 			// prints the OVERLAP line and composes nothing; with none it
@@ -4838,6 +6246,15 @@ export function createUi( ports: UiPorts ) {
 			const row = stallHud.network().row;
 			if ( row >= 0 && view.gameplay?.stall?.network.rows[row] ) openStallPrompt( { kind: "network-buy", row } );
 		} else if ( id === "exchange-confirm" || id === "exchange-cancel" || id === "exchange-close" ) {
+			const trade = view.gameplay?.exchange;
+			// Port-only, not native (v1.696 interface, #5118): the later
+			// confirm handler (0xa47db0) adds REAFFIRM when locking before the
+			// partner, AGREEMENT_WAIT when approving once both locked.
+			// Inference: its flags 0x779 / 0x77a are theirLocked / ownLocked.
+			if ( id === "exchange-confirm" && trade && interfaceSkin.v1696() && !trade.approved ) {
+				if ( !trade.ownLocked && !trade.theirLocked ) exchangeHud.note( EXCHANGE_REAFFIRM );
+				else if ( trade.ownLocked && trade.theirLocked ) exchangeHud.note( EXCHANGE_WAIT );
+			}
 			sendGameplay( { kind: id === "exchange-close" ? "exchange-cancel" : id } );
 		} else if ( id === "exchange-gold-set" ) {
 			// 6B2070 -> 59A850: clicking CIFExchange's Gold button (id 15) while
@@ -4868,11 +6285,20 @@ export function createUi( ports: UiPorts ) {
 					target === "members" ?
 					social?.guild?.members.length ?? 0 :
 					social?.wars?.length ?? 0;
+				// Port-only, not native (v1.696 interface, #5118): the later lists' row counts.
+				const later = skin.v1696() && target !== "combo" ? v1696WarScroll( target, guildTab ) : null;
 				guildWarHud.scroll(
 					target,
 					id.endsWith( "up" ) ? -1 : 1,
 					count,
-					target === "combo" ? state.combo === 23 ? 8 : 7 : target === "members" ? 3 : guildTab === 2 ? 6 : 9
+					later?.visible ??
+						(target === "combo" ?
+							state.combo === 23 ? 8 : 7 :
+							target === "members" ?
+							3 :
+							guildTab === 2 ?
+							6 :
+							9)
 				);
 			} else {
 				if ( id === "war-confirm" && state.mode === "input" && social ) {
@@ -4923,8 +6349,15 @@ export function createUi( ports: UiPorts ) {
 			if ( socialSubject.split( "\0", 1 )[0] && socialContents.split( "\0", 1 )[0] ) guildDialog = "";
 		} else if ( id === "guild-notice" ) {
 			sendGameplay( { kind: id, subject: socialSubject, contents: socialContents } );
-		} else if ( id === "guild-donate" ) sendGameplay( { kind: id, amount: Number( socialAmount ) } );
-		else if ( id === "guild-title" ) {
+		} else if ( id === "guild-donate" ) {
+			// CIFGuildPointUp_OnConfirm 5F49F0 sends the typed amount and closes
+			// the window (5E3730 with 0): one press is one donation, and the
+			// server's 0xB40F answer is the feedback. OK stays greyed for a
+			// blank or zero box (native would send 0, refused silently).
+			const amount = Number( socialAmount );
+			if ( Number.isInteger( amount ) && amount > 0 ) sendGameplay( { kind: id, amount } );
+			guildDialog = "";
+		} else if ( id === "guild-title" ) {
 			// 5E35E0: the nickname under the guild-name filter, then box 0x17's
 			// question; the input box closes unless the name is too long.
 			const rules = hud.data()?.guildNameRules;
@@ -5101,16 +6534,31 @@ export function createUi( ports: UiPorts ) {
 			skillScroll = 0;
 		} else if ( id === "skill-scroll-up" || id === "skill-scroll-down" ) {
 			skillScroll = Math.max( 0, skillScroll + (id.endsWith( "up" ) ? -1 : 1) );
-		} else if ( id.startsWith( "quest-track:" ) ) {
-			const idn = Number( id.slice( 12 ) );
-			if ( view.gameplay?.quests?.some( q => q.refId === idn ) ) trackedQuest = trackedQuest === idn ? 0 : idn;
-		} else if ( id.startsWith( "quest-expand:" ) ) {
-			const idn = Number( id.slice( 13 ) );
-			if ( expandedQuests.has( idn ) ) expandedQuests.delete( idn );
-			else expandedQuests.add( idn );
-			selectedQuest = idn;
+		} else if ( id.startsWith( "quest-list-track:" ) ) {
+			questList?.handleControl( id );
+		} else if ( id.startsWith( "quest-list-content:" ) ) {
+			const refId = Number( id.slice( 19 ) ), quest = view.gameplay?.quests?.find( q => q.refId === refId );
+			if ( quest && [ 1, 2, 7, 8 ].includes( quest.u10 ?? 0 ) ) {
+				selectedQuest = refId;
+				questDetailScroll = 0;
+				questDetails = true;
+				confirmAbandon = false;
+			}
+		} else if ( id.startsWith( "quest-list-locate:" ) ) {
+			const refId = Number( id.slice( 18 ) ),
+				quest = view.gameplay?.quests?.find( q => q.refId === refId ),
+				target = quest?.targetIds[0] !== undefined ?
+					minimapResources.positions()?.get( quest.targetIds[0] ) :
+					undefined;
+			if ( quest && target ) {
+				questList?.locateQuest( refId );
+				mapHud.locate( target );
+				setPanel( "Map" );
+			}
+		} else if ( id.startsWith( "quest-tracker-fold:" ) ) {
+			questList?.toggleFolded( Number( id.slice( 19 ) ) );
 		} else if ( id === "quest-scroll-up" || id === "quest-scroll-down" ) {
-			questPage = Math.max( 0, questPage + (id.endsWith( "up" ) ? -1 : 1) );
+			questList?.scrollBy( id.endsWith( "up" ) ? -1 : 1 );
 		} else if ( id.startsWith( "skill-learn:" ) ) practice = { mode: PRACTICE_SKILL, id: Number( id.slice( 12 ) ) };
 		else if ( id === "skill-confirm-cancel" ) practice = null;
 		else if ( id === "skill-confirm-ok" && practice ) {
@@ -5176,7 +6624,37 @@ export function createUi( ports: UiPorts ) {
 			else if ( which === 2 && index !== undefined && index >= 0 && index <= 2 ) academyKind = index;
 			academyCombo = 0;
 		} else if ( id === "academy-join" ) sendGameplay( { kind: "academy-join", id: academySelection } );
-		else if ( id === "academy-refresh" || id === "academy-prev" || id === "academy-next" ) {
+		else if ( id === "academy-register" || id === "academy-modify" ) {
+			const own = view.gameplay?.academy?.own;
+			academyDialog = id === "academy-modify" ? "modify" : "register";
+			academyForm = academyDialog === "modify" && own ?
+				{ recruit: own.kind, detail: own.detail } :
+				{ recruit: ACADEMY_KIND_STUDENT, detail: "" };
+		} else if ( id === "academy-delete" ) sendGameplay( { kind: "academy-delete" } );
+		else if ( id === "academy-form-cancel" ) {
+			academyDialog = null;
+			focus = null;
+		} else if ( id.startsWith( "academy-form-kind:" ) ) {
+			academyForm.recruit = Number( id.slice( 18 ) );
+		} else if ( id === "academy-form-confirm" ) {
+			if ( academyDialog && academyForm.detail.length ) {
+				sendGameplay( {
+					kind: academyDialog === "modify" ? "academy-modify" : "academy-register",
+					recruit: academyForm.recruit,
+					detail: academyForm.detail
+				} );
+				academyDialog = null;
+				focus = null;
+			}
+		} else if ( id === "academy-scroll-up" || id === "academy-scroll-down" ) {
+			const a = view.gameplay?.academy;
+			if ( a && !a.request ) {
+				sendGameplay( {
+					kind: "academy-page",
+					page: id === "academy-scroll-up" ? Math.max( 1, a.page - 1 ) : a.page + 1
+				} );
+			}
+		} else if ( id === "academy-refresh" || id === "academy-prev" || id === "academy-next" ) {
 			const a = view.gameplay?.academy;
 			if ( a ) {
 				sendGameplay( {
@@ -5211,26 +6689,12 @@ export function createUi( ports: UiPorts ) {
 			guideIndexScroll = Math.max( 0, guideIndexScroll - 1 );
 		} else if ( id === "guide-down" ) guideScroll += 100;
 		else if ( id === "guide-up" ) guideScroll = Math.max( 0, guideScroll - 100 );
-		else if ( id === "hud-menu" ) setPanel( isMainPopupPage( panel ) ? "" : rememberedMainPopup );
-		else if ( id.startsWith( "compact-" ) ) {
+		else if ( (routed = activateHud( id, panel, view.gameplay, controls )) !== ACTIVATION_NONE ) {
+			if ( routed === ACTIVATION_CLEAN ) return;
+		} else if ( id.startsWith( "compact-" ) ) {
 			compactHud.toggle( id.slice( 8 ) );
 			focus = null;
-		} else if ( id === "chat-hide" ) chatHidden = !chatHidden;
-		else if ( id === "chat-whispers" ) whispersOpen = !whispersOpen;
-		else if ( id.startsWith( "whisper-name:" ) ) {
-			beginWhisper( id.slice( 13 ) );
-		} else if ( id.startsWith( "chat-line:" ) || id.startsWith( "notice-name:" ) ) {
-			// A named line, or a notice's linked player (port-only, notice-links.ts).
-			const recipient = controls.find( control => control.id === id && !control.disabled )?.whisperTarget;
-			if ( recipient ) beginWhisper( recipient );
-		} else if ( id === "status-filter" ) statusFilterOpen = !statusFilterOpen;
-		else if ( id.startsWith( "status-filter:" ) ) {
-			const key = id.slice( 14 );
-			if ( statusFilters.has( key ) ) statusFilters.delete( key );
-			else statusFilters.add( key );
-		} else if ( id === "status-size" ) statusRows = statusRows % 6 + 1;
-		else if ( id === "chat-size" ) chatRows = (chatRows + 1) % 7;
-		else if ( id.startsWith( "chat-tab:" ) ) {
+		} else if ( id.startsWith( "chat-tab:" ) ) {
 			chatTab = Number( id.slice( 9 ) );
 			chatText = selectChatTab( chatText, chatTab );
 			chatScroll.reset();
@@ -5239,53 +6703,25 @@ export function createUi( ports: UiPorts ) {
 			if ( view?.berserkGauge?.displayed === 5 ) {
 				sendGameplay( { kind: "berserk" } );
 			}
-		} else if ( id === "ability-details" ) abilityDetails = !abilityDetails;
-		else if ( id === "minimap-in" ) minimapTarget = minimapZoomTarget( minimapTarget, 1 );
-		else if ( id === "minimap-out" ) minimapTarget = minimapZoomTarget( minimapTarget, -1 );
-		else if ( id === "hotbar-prev" ) hotbarPage = (hotbarPage + 3) % 4;
-		else if ( id === "hotbar-next" ) hotbarPage = (hotbarPage + 1) % 4;
-		else if ( id === "skill-cast" && view.gameplay?.skills?.includes( selectedSkill ) ) {
+		} else if ( id === "skill-cast" && view.gameplay?.skills?.includes( selectedSkill ) ) {
 			sendGameplay( {
 				kind: "skill",
 				skillId: selectedSkill,
 				...(view.gameplay.target ? { gid: view.gameplay.target } : {})
 			} );
-		} else if ( id === "ext-open" ) {
-			extOpen = !extOpen;
-			persistQuickslots();
-		} else if ( id === "ext-horizontal" ) {
-			extVertical = false;
-			persistQuickslots();
-		} else if ( id === "ext-vertical" ) {
-			extVertical = true;
-			persistQuickslots();
-		} else if ( id === "ext-options" ) {
-			extOptions = !extOptions;
-			extDraft = [ extTransparent, extSlotLock, extPositionLock, extDouble ];
-		} else if ( id === "ext-double" ) extDraft[3] = !extDraft[3];
-		else if ( id === "ext-transparent" ) extDraft[0] = !extDraft[0];
-		else if ( id === "ext-slot-lock" ) extDraft[1] = !extDraft[1];
-		else if ( id === "ext-position-lock" ) extDraft[2] = !extDraft[2];
-		else if ( id === "ext-options-close" ) extOptions = false;
-		else if ( id === "ext-options-ok" || id === "ext-options-apply" ) {
-			[extTransparent, extSlotLock, extPositionLock, extDouble] = extDraft as [
-				boolean,
-				boolean,
-				boolean,
-				boolean
-			];
-			persistQuickslots();
-			if ( id === "ext-options-ok" ) extOptions = false;
 		} else if ( id.startsWith( "hotbar:" ) ) {
 			const slot = Number( id.slice( 7 ) ), game = view.gameplay;
-			if ( !Number.isInteger( slot ) || slot < 0 || slot >= 51 ) return;
+			if ( !Number.isInteger( slot ) || slot < 0 || slot >= extendedQuickslotHud.skinSlotCount() ) return;
 			if ( clearHotbar ) {
-				if ( slot >= 41 && extSlotLock ) return;
-				sendGameplay( { kind: "quickslot-bind", slot, skillId: 0 } );
+				if ( slot >= 41 && extendedQuickslotHud.state().extSlotLock ) return;
+				if ( slot >= 51 ) extendedQuickslotHud.setLocal( { slot, kind: 0, payload: 0 } );
+				else sendGameplay( { kind: "quickslot-bind", slot, skillId: 0 } );
 			} else {
-				const binding = game?.quickSlots?.find( row => row.slot === slot );
+				const binding = slot >= 51 && game ?
+					extendedQuickslotHud.localBinding( slot, game ) :
+					game?.quickSlots?.find( row => row.slot === slot );
 				if ( binding?.kind === 0x4e ) {
-					hotbarPage = binding.payload;
+					hotbarHud.setPage( binding.payload );
 					dirty = true;
 					return;
 				}
@@ -5331,8 +6767,6 @@ export function createUi( ports: UiPorts ) {
 				questPage + 1
 			);
 		} else if ( id === "quest-prev" ) questPage = Math.max( 0, questPage - 1 );
-		else if ( id === "chat-older" ) chatPage++;
-		else if ( id === "chat-newer" ) chatPage = Math.max( 0, chatPage - 1 );
 		else if ( id.startsWith( "quest:" ) ) {
 			const refId = Number( id.slice( 6 ) ), quest = view.gameplay?.quests?.find( q => q.refId === refId );
 			if ( quest && [ 1, 2, 7, 8 ].includes( quest.u10 ?? 0 ) ) {
@@ -5340,6 +6774,8 @@ export function createUi( ports: UiPorts ) {
 				questDetailScroll = 0;
 				questDetails = true;
 				confirmAbandon = false;
+				confirmReward = false;
+				rewardPicks = [];
 			}
 		} else if ( id === "quest-abandon" ) confirmAbandon = true;
 		else if ( id === "quest-abandon-yes" ) {
@@ -5347,10 +6783,44 @@ export function createUi( ports: UiPorts ) {
 			confirmAbandon = false;
 			questDetails = false;
 		} else if ( id === "quest-abandon-no" ) confirmAbandon = false;
-		else if ( id === "quest-reward" ) {
-			sendGameplay( { kind: "quest-reward", refId: selectedQuest } );
+		else if ( id.startsWith( "quest-choice:" ) ) {
+			// Toggle one pick. The cap refuses with the window's own line
+			// (the later client's "You cannot select more."); the choice
+			// list itself comes from the quest's reward block.
+			const choiceId = Number( id.slice( 13 ) ),
+				reward = guideResources.data()?.questPresentation.records[selectedQuest]?.reward;
+			if ( reward && reward.choices.some( choice => choice.refId === choiceId ) ) {
+				if ( rewardPicks.includes( choiceId ) ) {
+					rewardPicks = rewardPicks.filter( picked => picked !== choiceId );
+				} else if ( rewardPicks.length >= reward.selectionCount ) {
+					hudMessages.append( hudCopy( "UIIT_STT_QUESTREWARD_MSG03" ), 0xffff7070 );
+				} else {
+					rewardPicks = [ ...rewardPicks, choiceId ];
+				}
+			}
+		} else if ( id === "quest-reward" ) {
+			const reward = guideResources.data()?.questPresentation.records[selectedQuest]?.reward;
+			if ( reward ) {
+				// The window's own prompts: none picked, then not all picked,
+				// then the take-reward confirm.
+				if ( rewardPicks.length === 0 ) {
+					hudMessages.append( hudCopy( "UIIT_STT_QUESTREWARD_MSG01" ), 0xffff7070 );
+				} else if ( rewardPicks.length < reward.selectionCount ) {
+					hudMessages.append( hudCopy( "UIIT_STT_QUESTREWARD_MSG04" ), 0xffff7070 );
+				} else {
+					confirmReward = true;
+				}
+			} else {
+				sendGameplay( { kind: "quest-reward", refId: selectedQuest } );
+				questDetails = false;
+			}
+		} else if ( id === "quest-reward-yes" ) {
+			sendGameplay( { kind: "quest-reward", refId: selectedQuest, picks: rewardPicks } );
+			confirmReward = false;
 			questDetails = false;
-		} else if (
+			rewardPicks = [];
+		} else if ( id === "quest-reward-no" ) confirmReward = false;
+		else if (
 			id === "chat-send" && BUG_COMMAND.test( chatText.slice( chatTabPrefix( chatTab ).length ) )
 		) {
 			// /bug opens the bug reporter (issue #90); it is never sent as chat.
@@ -5364,6 +6834,14 @@ export function createUi( ports: UiPorts ) {
 			focusRequest = { id: null, revision: ++focusRevision, caret: 0 };
 			dirty = true;
 			return;
+		} else if ( id === "sro-macro-icon" ) {
+			// Port-only (#3907): CIFMacroSystemGuide (0xab9080 / MACRO_GUIDE_ID).
+			if (
+				!sroMacroHud.toggleMenu( view.gameplay?.sroMacro, experimental.state().saved.sroMacro )
+			) {
+				hudMessages.append( MACRO_UNAVAILABLE );
+			}
+			dirty = true;
 		} else if (
 			id === "chat-send" && premiumCommand( chatText.slice( chatTabPrefix( chatTab ).length ), hudCopy )
 		) {
@@ -5412,13 +6890,56 @@ export function createUi( ports: UiPorts ) {
 			// Port-only: the box hands the scroll to the world map.
 			if ( reverseMapOffered() && reverseScrollHud.openMap( view ) ) setPanel( "Map" );
 			dirty = true;
-		} else if ( id.startsWith( "reverse-map-point:" ) ) {
+		} else if ( id === "reverse-scroll-party" ) {
+			// Later-native (#3903): the box hands the scroll to the party window.
+			reverseScrollHud.openParty( view );
+			dirty = true;
+		} else if ( id === "reverse-scroll-user" ) {
+			// Later-native (#3903): the box hands the scroll to the user window.
+			reverseScrollHud.openUser( view );
+			dirty = true;
+		} else if ( id.startsWith( "reverse-party:" ) ) {
+			const command = reverseScrollHud.chooseParty( Number( id.slice( "reverse-party:".length ) ), view );
+			if ( command ) sendGameplay( command );
+			dirty = true;
+		} else if ( id === "reverse-user-enroll" ) {
+			const command = reverseScrollHud.enroll( view );
+			if ( command ) sendGameplay( command );
+			dirty = true;
+		} else if ( id === "reverse-user-move" ) {
+			const command = reverseScrollHud.chooseUser( view );
+			if ( command ) sendGameplay( command );
+			dirty = true;
+		} else if ( id === "reverse-window-close" ) {
+			reverseScrollHud.back();
+			dirty = true;
+		} else if ( id.startsWith( JOB_WAR_MAP_ID ) ) {
+			// Job war: the Behemoth's map sign asks to teleport onto it.
+			const target = view.gameplay?.jobWar?.find( row =>
+				row.gid === Number( id.slice( JOB_WAR_MAP_ID.length ) )
+			);
+			if ( target ) {
+				mapTeleport.choose( {
+					regionId: target.regionId,
+					x: target.x,
+					z: target.z,
+					name: "Caravan",
+					jobWar: true
+				} );
+			}
+			dirty = true;
+		} else if ( id.startsWith( REVERSE_MAP_POINT ) || id.startsWith( REVERSE_MAP_FLOOR ) ) {
+			const floor = id.startsWith( REVERSE_MAP_FLOOR );
 			const point = reverseScrollHud.mapping() ?
 				view.gameplay?.reverseMapPoints?.find( row =>
-					row.id === Number( id.slice( "reverse-map-point:".length ) )
+					row.id === Number( id.slice( floor ? REVERSE_MAP_FLOOR.length : REVERSE_MAP_POINT.length ) )
 				) :
 				undefined;
-			if ( point ) {
+			if ( point && !reverseMapDestination( point ) ) {
+				// A dungeon group's flag: its floor menu (v1.188 0x6971c8).
+				reverseScrollHud.openMenu( point.group! );
+			} else if ( point && (floor ? point.floor === true : !point.floor) ) {
+				reverseScrollHud.closeMenu();
 				mapTeleport.choose( {
 					regionId: point.regionId,
 					x: point.x,
@@ -5464,7 +6985,81 @@ export function createUi( ports: UiPorts ) {
 		} else if ( id === "unique-rank-ok" || id === "unique-rank-close" ) {
 			uniqueRankHud.close();
 			dirty = true;
+		} else if ( id.startsWith( "unique-status-" ) ) {
+			// Port-only (#3531): the window's clicks; the page keeps the
+			// two platform calls a Save can ask for.
+			const action = uniqueStatusHud.click( id );
+			if ( action ) {
+				if ( action.save ) extensions.saveUniqueNotify?.( uniqueStatusHud.character(), action.save );
+				if (
+					action.askPermission && typeof Notification !== "undefined" &&
+					Notification.permission === "default"
+				) {
+					void Notification.requestPermission();
+				}
+				dirty = true;
+			}
+		} else if ( id.startsWith( "unique-history-" ) ) {
+			// Port-only (#4961): the window's list steps.
+			if ( uniqueHistoryHud.click( id ) ) dirty = true;
+		} else if ( id.startsWith( "dynamic-ranking-" ) ) {
+			// Port-only (#4960): the window's tabs and list steps; a board
+			// pick asks for that board at once.
+			if ( dynamicRankingHud.click( id ) ) {
+				if ( id.startsWith( "dynamic-ranking-board-" ) ) {
+					sendGameplay( { kind: "dynamic-ranking", board: dynamicRankingHud.state().board } );
+					dynamicRankingHud.noteAsked( performance.now() );
+				}
+				dirty = true;
+			}
+		} else if ( id.startsWith( "title-window-" ) ) {
+			// The Title window (#3502): its row picks and list steps; a
+			// Wear or Untitle click sends the choice it armed (0x7FDD).
+			if ( titleWindowHud.click( id ) ) {
+				const choice = titleWindowHud.takeChoice();
+				if ( choice !== null ) sendGameplay( { kind: "title-choose", id: choice } );
+				dirty = true;
+			}
+		} else if ( id === "server-event-close" ) {
+			serverEventHud.close();
+		} else if ( id.startsWith( MACRO_ID ) || id === "sro-macro-close" ) {
+			const game = view.gameplay;
+			// Carried bag item on a potion row or Weapon / Shield slot: only
+			// the admitted class binds. Other classes are refused — end the
+			// carry (a kept refuse ghost stuck over the macro window).
+			const carried = carriedItem && !carriedItem.avatar ?
+				game?.inventory?.find( item => item.slot === carriedItem!.slot ) :
+				undefined;
+			if ( carried && sroMacroHud.isPotionItemSlot( id ) ) {
+				sroMacroHud.bindItem( id, carried );
+				carriedItem = null;
+				dirty = true;
+			} else if ( carried && sroMacroHud.isGearItemSlot( id ) ) {
+				sroMacroHud.bindGear( id, carried );
+				carriedItem = null;
+				dirty = true;
+			} else {
+				const commands = sroMacroHud.click(
+					id === "sro-macro-close" ? MACRO_ID + "close" : id,
+					game?.sroMacro,
+					macroAcquiredSkills(
+						game?.skills ?? [],
+						game?.skillIndex,
+						hud.data()?.skillUi.skills
+					),
+					game?.inventory ?? [],
+					game?.skillIndex
+				);
+				for ( const command of commands ) sendGameplay( command );
+				dirty = true;
+			}
 		} else if ( id === "chat-send" && !view.gameplay?.chat?.pending ) {
+			// Port-only, not native (v1.696 interface, #5118): v1.696's /Whisper
+			// command (UIIT_STT_CHAT_COMMAND_SECRET_TALK) is the "$" whisper prefix.
+			const tabPrefix = chatTabPrefix( chatTab ), typed = chatText.slice( tabPrefix.length );
+			if ( skin.v1696() && V1696_WHISPER_COMMAND.test( typed ) ) {
+				chatText = "$" + typed.replace( V1696_WHISPER_COMMAND, "" );
+			}
 			const draft = composeChat(
 				panel === "Chat" ?
 					(chatChannel === 2 ?
@@ -5508,7 +7103,7 @@ export function createUi( ports: UiPorts ) {
 			focusRequest = { id: "chat-text", revision: ++focusRevision, caret: chatText.length };
 		} else if ( id.startsWith( "chat-channel:" ) ) {
 			chatChannel = Number( id.slice( 13 ) );
-			chatPage = 0;
+			chatHud.state().chatPage = 0;
 		} else if ( id === "native:servers" ) {
 			if ( !serverList ) sound( "open" );
 			serverList = true;
@@ -5553,6 +7148,15 @@ export function createUi( ports: UiPorts ) {
 			setPanel( "" );
 			leaveRequested = true;
 			commands( { kind: "exit" } );
+		} else if ( id.startsWith( INVENTORY_SORT_ID ) ) {
+			// Port-only, not native (SRO_INVENTORY_SORT): the
+			// button names its container; a companion's is the bound one.
+			const container = id.slice( INVENTORY_SORT_ID.length );
+			if (
+				view.gameplay?.inventorySort && !view.gameplay.inventorySorting &&
+				!view.gameplay.inventoryPending &&
+				(container === "bag" || container === "storage" || container === "cos")
+			) sendGameplay( { kind: "inventory-sort", container, gid: container === "cos" ? cosGid : undefined } );
 		} else if ( closedPanel( id ) !== undefined || id === "companion-close" || id === "potion-cancel" ) {
 			confirmDrop = "";
 			confirmAbandon = false;
@@ -5670,6 +7274,12 @@ export function createUi( ports: UiPorts ) {
 				fortressScheduleHud.request( conversation.gid, state?.serviceSequence ?? 0 );
 				sendGameplay( { kind: "fortress-schedule", gid: conversation.gid, fortress: fortress.id } );
 			}
+		} else if ( id === FORTRESS_SMITH_REPAIR_ROW ) {
+			// 5D8C6F: the fortress smith's repair row is the shop's Repair All:
+			// the total cost asks first, or nothing needs repairing.
+			const cost = repairAllCost( view?.gameplay?.inventory ?? [] );
+			if ( cost ) repairHud.ask( cost );
+			else hudMessages.append( hudCopy( "UIIT_MSG_STRGERR_THERE_IS_NO_ITEM_TO_REPAIR" ), 0xffffffff );
 		} else if ( id.startsWith( "npc-fortress-production:" ) ) {
 			// 5D8C86: the smith's row checks that the player's guild holds the
 			// fortress (else notice 0x10/0x1E); the trainer's row does not. Each
@@ -5817,6 +7427,21 @@ export function createUi( ports: UiPorts ) {
 				fortressWarHud.request( conversation.gid );
 				sendGameplay( { kind: "fortress-war-status", gid: conversation.gid } );
 			}
+		} else if ( id.startsWith( "npc-gate-pulley:" ) ) {
+			// 5D8E45 (action 0x35): roles 1, 2 and 4 send the row's state
+			// as 0x71E1 action 0x15; anyone else's click sends nothing.
+			const conversation = view?.gameplay?.npcConversation, staff = fortressStaffView();
+			if (
+				conversation?.phase === "menu" && staff.fortress !== undefined &&
+				fortressGateOperator( staff.member?.role ?? 0 )
+			) {
+				sendGameplay( {
+					kind: "fortress-gate",
+					gid: conversation.gid,
+					fortress: staff.fortress,
+					state: Number( id.slice( "npc-gate-pulley:".length ) )
+				} );
+			}
 		} else if ( id === "fortress-war-close" ) {
 			setPanel( "" );
 		} else if ( id.startsWith( "fortress-war-slot:" ) ) {
@@ -5914,7 +7539,8 @@ export function createUi( ports: UiPorts ) {
 			} else if (
 				!view.gameplay.inventoryPending && view.gameplay.exchange?.open &&
 				!view.gameplay.exchange.ownLocked && Number.isSafeInteger( amount ) &&
-				amount > 0 && amount <= 0xffffffff && balance !== undefined && BigInt( amount ) <= BigInt( balance )
+				amount > 0 && (amount <= 0xffffffff || view.gameplay.wideTradeGold === true) &&
+				balance !== undefined && BigInt( amount ) <= BigInt( balance )
 			) {
 				sendGameplay( { kind: "exchange-gold", amount } );
 				goldDialog = false;
@@ -5923,14 +7549,15 @@ export function createUi( ports: UiPorts ) {
 			}
 		} else if ( id === "drop-gold" && view.gameplay && (goldDialog === "deposit" || goldDialog === "withdraw") ) {
 			// 59A430 caps warehouse deposits at min(carriedGold, 100_000_000);
-			// SRO_RAISED_GOLD_CAPS raises the deposit cap to 1,000,000,000.
+			// SRO_RAISED_GOLD_CAPS raises the deposit cap, to 10,000,000,000
+			// or the shard's published value.
 			// 59C510 closes the modal without sending when amount <= 0, as the
 			// exchange branch above does: an unsendable amount used to leave
 			// the dialog sitting open with no answer (BR-261022-2026-ED06).
 			const amount = Number( goldAmount ),
 				balance = goldDialog === "withdraw" ? view.gameplay.storage?.gold : view.gameplay.progression?.gold,
 				cap = goldDialog === "deposit" ?
-					Number( storageGoldDepositLimit( view.gameplay.raisedGoldCaps === true ) ) :
+					Number( storageGoldDepositLimit( view.gameplay.storageGoldDepositLimit ) ) :
 					0xffffffff;
 			if ( !/^\d+$/.test( goldAmount ) || amount === 0 ) {
 				goldDialog = false;
@@ -5965,6 +7592,31 @@ export function createUi( ports: UiPorts ) {
 				focus = null;
 				goldAmount = "";
 			}
+		} else if ( id === "npc-battle-arena-mode" ) {
+			// Port-only (#3910): the manager's mode row (talk action 0x3A)
+			// turns the talk to that mode's explanation page (VSRO 7037DC).
+			const row = arenaManagerRow( view.gameplay?.targetArenaManager ?? 0 ),
+				talk = view.gameplay?.npcConversation;
+			if ( row?.kind === "join" && talk && talk.phase !== "closed" && view.gameplay?.battleArenaOn === true ) {
+				battleArena.openTalkPage( talk.gid, row.mode, row.mask );
+			}
+		} else if ( id === "npc-battle-arena-join" ) {
+			// Port-only (#3910): the explanation page's register row (action
+			// 0x3B) opens the rule select, or the guild formation first
+			// (VSRO 703A2B..703ADF).
+			const row = arenaManagerRow( view.gameplay?.targetArenaManager ?? 0 );
+			battleArena.closeTalkPage();
+			if ( row?.kind === "join" && view.gameplay?.battleArenaOn === true ) {
+				// 703A33 closes the talk window before it opens the arena
+				// window, so the window never sits behind the talk.
+				if ( view.gameplay?.npcConversation ) sendGameplay( { kind: "npc-close" } );
+				npcPanel.hide();
+				battleArena.openRegistration( row.mode, row.mask );
+				setPanel( "Battle Arena" );
+			}
+		} else if ( id === "npc-battle-arena-cancel" ) {
+			// Port-only (#3910): the manager's cancel row, 0x74D3 {2} (703859).
+			if ( view.gameplay?.battleArenaOn === true ) sendGameplay( { kind: "battle-arena-cancel" } );
 		} else if ( id === "npc-flagwar" ) {
 			// 5D3630 action 0x38: the worker gates the level and sends 0x7753.
 			sendGameplay( { kind: "flagwar-register" } );
@@ -6091,6 +7743,9 @@ export function createUi( ports: UiPorts ) {
 			bindCosDraft( view.gameplay?.cosRecords?.find( r => r.gid === cosGid ) );
 		} else if ( id.startsWith( "guild-tab:" ) ) {
 			const tab = Number( id.slice( 10 ) );
+			// Port-only, not native (v1.696 interface, #5118): the later block page
+			// shares the guild shell, so its other tabs return to the Guild panel.
+			if ( tab !== V1696_BLOCK_TAB && panel === "Blocking" && skin.v1696() ) setPanel( "Guild" );
 			if ( tab === 4 ) setPanel( "Blocking" );
 			else if ( tab !== guildTab ) {
 				guildNoticeHud.close();
@@ -6098,6 +7753,20 @@ export function createUi( ports: UiPorts ) {
 				socialMember = 0;
 				socialPage = 0;
 				guildMemberOffset = 0;
+				if ( tab === 7 ) {
+					gpHistoryOffset = 0;
+					// The GP history read stands at a guild manager
+					// (#3917): opening the page mid-conversation with
+					// one asks it (0x7501); anywhere else the page
+					// shows the standing list or its hint.
+					const conversation = view.gameplay?.npcConversation;
+					if (
+						conversation?.phase === "menu" &&
+						((view.gameplay?.targetCapabilities ?? 0) & GUILD_CAPABILITY)
+					) {
+						sendGameplay( { kind: "guild-gp-history", gid: conversation.gid } );
+					}
+				}
 			}
 		} // 5C50B0 / 81AFB0: only the local academy master opens mode 2.
 		else if ( id === "academy-notice" ) {
@@ -6106,6 +7775,13 @@ export function createUi( ports: UiPorts ) {
 				guildDialog = "academy-notice";
 				socialSubject = "";
 				socialContents = "";
+			}
+		} else if ( id === "academy-invite" ) {
+			// 5C4FD0: the leader invites the selected player (702C90: a
+			// mounted pet stands for its rider, oneself sends nothing).
+			if ( academyIsLeader( view.gameplay?.academy ) ) {
+				const player = targetPlayer( view.gameplay?.target, view.entities ?? [], view.gameplay?.localGid );
+				if ( player ) sendGameplay( { kind: "academy-invite", gid: player.gid } );
 			}
 		} else if ( id === "academy-dismiss" ) {
 			// 5C51A0 -> 5C53C0 case 1: leader confirms dissolution before 0x77C5.
@@ -6124,7 +7800,21 @@ export function createUi( ports: UiPorts ) {
 				guildNoticeHud.open();
 			}
 		} else if ( id === "guild-notice-close" ) guildNoticeHud.close();
-		else if ( id === "guild-notice-scroll-up" || id === "guild-notice-scroll-down" ) {
+		else if ( id === "guild-introduce-edit" ) {
+			// The About page's edit button (v1.696, #3917): the draft
+			// starts from the standing text the 0x3FD9 lane brought.
+			guildIntroduceDraft = view.gameplay?.social?.guild?.introduce ?? "";
+			guildIntroduceOpen = true;
+			focusAtEnd( "guild-introduce-text", guildIntroduceDraft );
+		} else if ( id === "guild-introduce-confirm" ) {
+			if ( introduceCharCount( guildIntroduceDraft ) <= GUILD_INTRODUCE_MAX_CHARS ) {
+				sendGameplay( { kind: "guild-introduce", text: guildIntroduceDraft } );
+				guildIntroduceOpen = false;
+			}
+		} else if ( id === "guild-introduce-close" ) guildIntroduceOpen = false;
+		else if ( id === "guild-gp-history-scroll-up" || id === "guild-gp-history-scroll-down" ) {
+			gpHistoryOffset = Math.max( 0, gpHistoryOffset + (id.endsWith( "-up" ) ? -1 : 1) );
+		} else if ( id === "guild-notice-scroll-up" || id === "guild-notice-scroll-down" ) {
 			guildNoticeHud.scroll( id.endsWith( "-up" ) ? -1 : 1 );
 		} else if ( id === "guild-dialog:authority" ) {
 			guildNoticeHud.close();
@@ -6190,13 +7880,13 @@ export function createUi( ports: UiPorts ) {
 			sendGameplay( { kind: "pickup", gid: view.gameplay.target } );
 		} else if ( id === "attack" && view.gameplay?.target ) {
 			sendGameplay( { kind: "attack", gid: view.gameplay.target } );
-		} else if ( id.startsWith( "party-target:" ) ) {
-			sendGameplay( { kind: "select", gid: Number( id.slice( 13 ) ) } );
+		} else if ( id === "npc-caravan-hire" ) {
+			// The NPC menu's hire row (npc-talk.ts) opens the hire window.
+			sendGameplay( caravanHireOpenRequest() );
 		} else if ( id === "self-target" && view.gameplay?.localGid ) {
 			sendGameplay( { kind: "select", gid: view.gameplay.localGid } );
 			requestRebirthPrompt( view.gameplay.localGid );
-		} else if ( id === "clear-target" ) sendGameplay( { kind: "release-target" } );
-		else if ( id === "target-structure-remove" ) {
+		} else if ( id === "target-structure-remove" ) {
 			// 517750 asks before 517CA0 sends anything.
 			const game = view.gameplay, target = view.entities.find( row => row.gid === game?.target );
 			const action = target ? structureRemoveAction( target ) : 0, fortress = fortressStaffView().fortress;
@@ -6369,6 +8059,7 @@ export function createUi( ports: UiPorts ) {
 			if ( event.kind === "drag-cancel" ) {
 				if ( carriedItem?.source === event.id ) carriedItem = null;
 				if ( carriedShortcut?.id === event.id ) carriedShortcut = null;
+				if ( carriedMacroPotion?.id === event.id ) carriedMacroPotion = null;
 				// Port-only, not native: a cancelled Experimental drag (pointercancel,
 				// blur) never reaches drag-end, so its travel would otherwise carry
 				// into the next press and swallow that row's click.
@@ -6376,11 +8067,21 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				return;
 			}
+			// The Collection Book's confirm (#4898) is modal: Escape cancels
+			// the ask alone, never the window under it.
+			if ( collectionBook.state().ask && event.kind === "key" && event.code === "Escape" ) {
+				collectionBook.dropAsk();
+				dirty = true;
+				return;
+			}
 			if ( itemMall.isOpen() ) {
 				if ( event.kind === "edit" && view?.gameplay?.itemMall ) {
 					const state = itemMall.read( view.gameplay.itemMall );
 					if ( event.id === "item-mall-search" ) {
-						itemMall.setSearch( event.value );
+						// The renewal field edits a draft its Search button applies;
+						// the classic later rail searches as it is typed.
+						if ( state.renewal ) itemMall.setSearchDraft( event.value );
+						else itemMall.setSearch( event.value );
 					}
 					if ( event.id === "item-mall-point-value" && /^\d{0,10}$/.test( event.value ) ) {
 						itemMall.editPointDraft( Number( event.value ), view.gameplay.itemMall );
@@ -6398,6 +8099,12 @@ export function createUi( ports: UiPorts ) {
 					activate( "item-mall-close" );
 					return;
 				}
+				// Enter applies the renewal window's search draft, as its
+				// Search button does.
+				if ( event.kind === "key" && event.code === "Enter" && itemMall.read().renewal ) {
+					activate( "item-mall-search-find" );
+					return;
+				}
 				if ( event.kind === "key" && event.code === "Escape" ) {
 					activate(
 						itemMall.read().pointDialog ?
@@ -6406,8 +8113,21 @@ export function createUi( ports: UiPorts ) {
 							"item-mall-question-cancel" :
 							itemMall.read().selected ?
 							"item-mall-cancel" :
+							itemMall.read().popup >= 0 ?
+							"item-mall-popup-close" :
 							"item-mall-close"
 					);
+					return;
+				}
+				// Enter in the focused renewal search field reaches this gate as
+				// the platform's submit, not as a key event (the key path above
+				// only fires while the canvas holds the keys): it applies the
+				// draft, as the Search button does (#4153).
+				if (
+					event.kind === "activate" && event.id === "submit" && focus === "item-mall-search" &&
+					itemMall.read().renewal
+				) {
+					activate( "item-mall-search-find" );
 					return;
 				}
 				if ( event.kind === "activate" && event.id.startsWith( "item-mall" ) ) {
@@ -6417,7 +8137,7 @@ export function createUi( ports: UiPorts ) {
 				if (
 					event.kind === "key" || event.kind === "activate" || event.kind === "double-activate" ||
 					event.kind === "right-activate" || event.kind === "drag" || event.kind === "drag-end" ||
-					event.kind === "world-select" || event.kind === "whisper-target"
+					event.kind === "world-select" || event.kind === "player-menu" || event.kind === "whisper-target"
 				) return;
 			}
 			if ( event.kind === "whisper-target" ) {
@@ -6428,6 +8148,22 @@ export function createUi( ports: UiPorts ) {
 			}
 			if ( event.kind === "world-select" ) {
 				requestRebirthPrompt( event.gid );
+				return;
+			}
+			if ( event.kind === "player-menu" ) {
+				// Port-only, not native (v1.696 interface, #5118): select the clicked player and open its menu.
+				// The default interface opens the same menu on its stationary
+				// left click while the Experimental Player menu row is on (#3924).
+				const gid = event.gid, entity = view?.entities.find( row => row.gid === gid && row.kind === "player" );
+				if (
+					(!skin.v1696() && !experimental.state().saved.playerMenuOnClick) || hudView.compact ||
+					activeNoticeDialog || view?.session?.phase !== "world" ||
+					!view.gameplay ||
+					!entity || entity.gid === view.gameplay.localGid
+				) return;
+				sendGameplay( { kind: "select", gid: entity.gid } );
+				targetMenuHud.open( entity.gid, event.x, event.y, view.gameplay.target ?? 0, uiNow );
+				dirty = true;
 				return;
 			}
 			// Both physical Enter keys are native VK_RETURN, including modal handlers.
@@ -6461,15 +8197,52 @@ export function createUi( ports: UiPorts ) {
 					event.kind === "drag-end" || event.kind === "edit"
 				) return;
 			}
+			if ( underBarHud.event( event ) ) {
+				dirty = true;
+				return;
+			} // Port-only, not native (v1.696 interface, #5118): dismiss the later menu.
 			if ( reverseScrollHud.reconcile( view ) ) dirty = true;
-			if ( reverseScrollHud.active() ) {
+			// The reverse map's floor menu: Escape hides it before it leaves
+			// the map, and pressing any other control (the map surface among
+			// them) hides it, as the v1.188 map's button-up on any other spot
+			// does. A press with no id is only a release or the pointer
+			// leaving a control: moving onto the menu must not hide it.
+			if ( reverseScrollHud.menu() !== null ) {
+				if ( event.kind === "key" && event.code === "Escape" ) {
+					// Only a menu on screen takes the key: one whose flag is panned
+					// off the page closes quietly and Escape goes on to the map.
+					const drawn = controls.some( control => control.id.startsWith( REVERSE_MAP_FLOOR ) );
+					reverseScrollHud.closeMenu();
+					dirty = true;
+					if ( drawn ) return;
+				}
+				if (
+					event.kind === "press" && event.id !== null && !event.id.startsWith( REVERSE_MAP_FLOOR ) &&
+					!event.id.startsWith( REVERSE_MAP_POINT )
+				) {
+					reverseScrollHud.closeMenu();
+					dirty = true;
+				}
+			}
+			if ( reverseScrollHud.active() || reverseScrollHud.party() || reverseScrollHud.user() ) {
+				const inBox = reverseScrollHud.active();
 				const boxControl = ( id: string | null ) =>
 					id !== null &&
-					[ "reverse-scroll:2", "reverse-scroll:3", "reverse-scroll-map", "reverse-scroll-cancel" ].includes(
-						id
-					);
+					(inBox ?
+						[
+							"reverse-scroll:2",
+							"reverse-scroll:3",
+							"reverse-scroll-map",
+							"reverse-scroll-party",
+							"reverse-scroll-user",
+							"reverse-scroll-cancel"
+						].includes( id ) :
+						id === "reverse-window-close" || id === "reverse-user-enroll" ||
+						id === "reverse-user-move" || id.startsWith( "reverse-party:" ));
 				if ( event.kind === "key" && event.code === "Escape" ) {
-					reverseScrollHud.close();
+					// Escape leaves a sub-window for the box, and the box for the world.
+					if ( inBox ) reverseScrollHud.close();
+					else reverseScrollHud.back();
 					dirty = true;
 				} else if ( event.kind === "activate" && boxControl( event.id ) ) {
 					activate( event.id );
@@ -7155,6 +8928,37 @@ export function createUi( ports: UiPorts ) {
 				}
 				if ( event.kind !== "hover" ) return;
 			}
+			if ( cosHud.targetUseBox() === "weapon-switch" ) {
+				// Port-only: the weapon switch box asks the race, then the
+				// kind; its refuse button is Cancel on the race step and Back
+				// on the kind step. Escape ends the use; Enter picks nothing.
+				if ( event.kind === "activate" && event.id === "weapon-switch-cancel" ) {
+					if ( !cosHud.backWeaponRace() ) cosHud.takeTargetUse();
+					dirty = true;
+					return;
+				}
+				if ( event.kind === "key" && event.code === "Escape" ) {
+					cosHud.takeTargetUse();
+					dirty = true;
+					return;
+				}
+				if ( event.kind === "activate" && event.id.startsWith( WEAPON_SWITCH_RACE_PREFIX ) ) {
+					cosHud.chooseWeaponRace( Number( event.id.slice( WEAPON_SWITCH_RACE_PREFIX.length ) ) );
+					dirty = true;
+					return;
+				}
+				if ( event.kind === "activate" && event.id.startsWith( WEAPON_SWITCH_KIND_PREFIX ) ) {
+					const command = cosHud.chooseWeaponKind(
+						Number( event.id.slice( WEAPON_SWITCH_KIND_PREFIX.length ) )
+					);
+					if ( command && view?.session?.phase === "world" && !view.gameplay?.inventoryPending ) {
+						sendGameplay( command );
+					}
+					dirty = true;
+					return;
+				}
+				if ( event.kind !== "hover" ) return;
+			}
 			if ( cosHud.targetUse() !== null ) {
 				if (
 					event.kind === "key" && event.code === "Escape" ||
@@ -7201,6 +9005,35 @@ export function createUi( ports: UiPorts ) {
 				}
 				if ( event.kind !== "hover" ) return;
 			}
+			if ( magicCubeHud.pending() !== null ) {
+				if (
+					event.kind === "key" && event.code === "Escape" ||
+					event.kind === "activate" && event.id === "magic-cube-use-cancel"
+				) {
+					magicCubeHud.dismiss();
+					dirty = true;
+					return;
+				}
+				if (
+					event.kind === "key" && event.code === "Enter" && !composing ||
+					event.kind === "activate" && event.id === "magic-cube-use-confirm"
+				) {
+					magicCubeHud.take( view?.gameplay?.inventory ?? [] );
+					if ( panel !== "Inventory" ) setPanel( "Inventory" );
+					dirty = true;
+					return;
+				}
+				if ( event.kind !== "hover" ) return;
+			}
+			if (
+				event.kind === "activate" && event.id === "magic-cube-close" ||
+				event.kind === "key" && event.code === "Escape" && magicCubeHud.cubeSlot() !== null &&
+					magicCubeHud.pending() === null
+			) {
+				magicCubeHud.close();
+				dirty = true;
+				return;
+			}
 			if ( cosHud.itemTargetCursor() !== null ) {
 				if ( event.kind === "right-activate" || event.kind === "key" && event.code === "Escape" ) {
 					cosHud.takeTargetUse();
@@ -7215,6 +9048,26 @@ export function createUi( ports: UiPorts ) {
 						dirty = true;
 					}
 					return;
+				}
+				if ( event.kind === "activate" && event.id.startsWith( "avatar:" ) ) {
+					// The armed cursor aimed at the avatar window: the
+					// bag-target path never sees it. The extension gear on
+					// the worn Spirit is refused here and the cursor comes
+					// down, as a serviced target use does; any other armed
+					// click on an avatar keeps the fall-through below.
+					const source = cosHud.itemTargetSource(),
+						worn = view?.gameplay?.avatarInventory?.find( row =>
+							avatarSocket( row.typeFlags ) === Number( event.id.slice( 7 ) )
+						);
+					if ( source && worn && spiritExtensionWornNotice( source.typeFlags, worn.typeFlags ) !== null ) {
+						hudMessages.append(
+							hudCopy( "UIIT_MSG_NASRUN_WEAR_EXTENSION_ITEM_NOT_USE" ),
+							0xffff7070
+						);
+						cosHud.takeTargetUse();
+						dirty = true;
+						return;
+					}
 				}
 				if (
 					event.kind === "drag" || event.kind === "drag-end" || event.kind === "double-activate"
@@ -7257,6 +9110,27 @@ export function createUi( ports: UiPorts ) {
 					if ( view?.session?.phase === "world" ) {
 						sendGameplay( { kind: "fortress-dismantle", gid, action, fortress } );
 					}
+					return;
+				}
+				if ( event.kind !== "hover" ) return;
+			}
+			if ( cosHud.saleAsk() !== null ) {
+				if (
+					event.kind === "key" && event.code === "Escape" ||
+					event.kind === "activate" && event.id === "cos-sale-cancel"
+				) {
+					cosHud.takeSale();
+					dirty = true;
+					return;
+				}
+				if (
+					event.kind === "key" && event.code === "Enter" && !composing ||
+					event.kind === "activate" && event.id === "cos-sale-trade"
+				) {
+					// 6A9F30 result 1 -> 6A9E30: the sale request names the store NPC.
+					const ask = cosHud.takeSale();
+					dirty = true;
+					if ( ask && view?.session?.phase === "world" ) sendGameplay( { kind: "cos-sell", npc: ask.npc } );
 					return;
 				}
 				if ( event.kind !== "hover" ) return;
@@ -7310,6 +9184,14 @@ export function createUi( ports: UiPorts ) {
 							mapTeleport.clear();
 							dirty = true;
 						}
+						return;
+					}
+					if ( teleportTarget.jobWar ) {
+						// Job war: the server checks the job suit.
+						mapTeleport.clear();
+						dirty = true;
+						if ( view?.session?.phase === "world" ) sendGameplay( { kind: "jobwar-teleport" } );
+						setPanel( "" );
 						return;
 					}
 					mapTeleport.clear();
@@ -7425,6 +9307,18 @@ export function createUi( ports: UiPorts ) {
 					!(request ? event.id.startsWith( "party-answer:" ) : event.id.startsWith( "party-form-" ))
 				) return;
 			}
+			if ( academyDialog ) {
+				if ( event.kind === "key" ) {
+					if ( event.code === "Escape" ) activate( "academy-form-cancel" );
+					else if ( event.code === "Enter" && !composing ) activate( "academy-form-confirm" );
+					return;
+				}
+				if (
+					event.kind === "scroll" || event.kind === "drag" || event.kind === "drag-end" ||
+					event.kind === "double-activate"
+				) return;
+				if ( "id" in event && event.id !== null && !event.id.startsWith( "academy-form-" ) ) return;
+			}
 			if ( shopDialog && panel === "Shop" ) {
 				if (
 					event.kind === "edit" && event.id === "shop-quantity" &&
@@ -7494,15 +9388,18 @@ export function createUi( ports: UiPorts ) {
 			if ( event.kind === "scroll" && panel === "Guild" ) {
 				if ( guildNoticeHud.isOpen() ) guildNoticeHud.scroll( Math.sign( event.delta ) );
 				else if ( grantPowerHud.isOpen() ) grantPowerHud.scroll( Math.sign( event.delta ) );
+				else if ( guildTab === 7 ) gpHistoryOffset = Math.max( 0, gpHistoryOffset + Math.sign( event.delta ) );
 				else if ( guildTab === 2 || guildTab === 1 && guildWarHud.state().relation === 1 ) {
 					const state = guildWarHud.state(), social = view?.gameplay?.social;
 					const memberControl = controls.find( c => c.id === "war-members-up" );
 					const members = !!memberControl && event.y >= memberControl.rect[1] - 16;
+					// Port-only, not native (v1.696 interface, #5118): the later lists' row counts.
+					const later = skin.v1696() ? v1696WarScroll( members ? "members" : "enemies", guildTab ) : null;
 					guildWarHud.scroll(
 						members ? "members" : "enemies",
 						Math.sign( event.delta ),
 						members ? social?.guild?.members.length ?? 0 : social?.wars?.length ?? 0,
-						members ? 3 : guildTab === 2 ? 6 : 9
+						later?.visible ?? (members ? 3 : guildTab === 2 ? 6 : 9)
 					);
 				} else if ( compactGuildShown ) socialPage = Math.max( 0, socialPage + Math.sign( event.delta ) );
 				else guildMemberOffset = Math.max( 0, guildMemberOffset + Math.sign( event.delta ) );
@@ -7534,6 +9431,19 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				return;
 			}
+			if ( event.kind === "scroll" && sroMacroHud.state().window === "options" ) {
+				const acquired = controls.find( c => c.id === MACRO_ID + "wheel:acquired" );
+				const use = controls.find( c => c.id === MACRO_ID + "wheel:use" );
+				const zone = acquired && containsPoint( acquired.rect, event.x, event.y ) ?
+					"acquired" as const :
+					use && containsPoint( use.rect, event.x, event.y ) ?
+					"use" as const :
+					null;
+				if ( zone && sroMacroHud.scroll( zone, Math.sign( event.delta ) ) ) {
+					dirty = true;
+					return;
+				}
+			}
 			if ( event.kind === "scroll" && panel === "Experimental" ) {
 				experimental.scroll( Math.sign( event.delta ), experimentalRange( view?.session ) );
 				dirty = true;
@@ -7542,6 +9452,27 @@ export function createUi( ports: UiPorts ) {
 			if ( event.kind === "scroll" && panel === "Map" && mapHud.scroll( event ) ) {
 				dirty = true;
 				return;
+			}
+			if ( event.kind === "drag" && event.id === "party-match-scroll-thumb" && panel === "Party Matching" ) {
+				const extra = Math.max(
+					0,
+					(view?.gameplay?.partyMatching?.rows.length ?? 0) - PARTY_MATCH_VISIBLE_ROWS
+				);
+				partyMatchOffset = Math.max(
+					0,
+					Math.min( extra, partyMatchOffset + event.dy * extra / PARTY_MATCH_SCROLL_TRACK )
+				);
+				dirty = true;
+				return;
+			}
+			// The member card closes on the next click, key or scroll anywhere,
+			// as a tooltip does (inferred); a right-click on a row replaces it.
+			if (
+				view?.gameplay?.partyMatching?.card &&
+				(event.kind === "activate" || event.kind === "key" || event.kind === "scroll" ||
+					event.kind === "right-activate" && !event.id.startsWith( "party-match-row:" ))
+			) {
+				sendGameplay( { kind: "party-match-card-close" } );
 			}
 			if ( event.kind === "scroll" && panel === "Party Matching" ) {
 				partyMatchOffset = Math.max( 0, partyMatchOffset + Math.sign( event.delta ) );
@@ -7693,18 +9624,31 @@ export function createUi( ports: UiPorts ) {
 				}
 			}
 			if ( event.kind === "drag" && event.id === "guild-member-thumb" && panel === "Guild" ) {
-				const members = view?.gameplay?.social?.guild?.members.length ?? 0,
-					extra = Math.max( 0, members - GUILD_MEMBER_VISIBLE_ROWS );
+				// Port-only, not native (v1.696 interface, #5118): the later list's rows and track.
+				const later = skin.v1696(),
+					members = view?.gameplay?.social?.guild?.members.length ?? 0,
+					extra = Math.max( 0, members - (later ? V1696_GUILD_VISIBLE_ROWS : GUILD_MEMBER_VISIBLE_ROWS) );
 				guildMemberOffset = Math.max(
 					0,
-					Math.min( extra, guildMemberOffset + event.dy * extra / GUILD_MEMBER_SCROLL_TRACK )
+					Math.min(
+						extra,
+						guildMemberOffset +
+							event.dy * extra / (later ? V1696_GUILD_SCROLL_TRACK : GUILD_MEMBER_SCROLL_TRACK)
+					)
 				);
 				dirty = true;
 				return;
 			}
 			if ( event.kind === "drag" && event.id === "friend-thumb" && panel === "Guild" ) {
-				const extra = Math.max( 0, (view?.gameplay?.friends?.rows.length ?? 0) - FRIEND_VISIBLE_ROWS );
-				friendOffset = Math.max( 0, Math.min( extra, friendOffset + event.dy * extra / FRIEND_SCROLL_TRACK ) );
+				// Port-only, not native (v1.696 interface, #5118): the later list's rows and track.
+				const later = skin.v1696(),
+					extra = Math.max(
+						0,
+						(view?.gameplay?.friends?.rows.length ?? 0) -
+							(later ? V1696_FRIEND_VISIBLE_ROWS : FRIEND_VISIBLE_ROWS)
+					),
+					track = later ? V1696_FRIEND_SCROLL_TRACK : FRIEND_SCROLL_TRACK;
+				friendOffset = Math.max( 0, Math.min( extra, friendOffset + event.dy * extra / track ) );
 				dirty = true;
 				return;
 			}
@@ -7717,14 +9661,33 @@ export function createUi( ports: UiPorts ) {
 				}
 			}
 			if ( event.kind === "drag" && event.id === "blocking-thumb" && panel === "Blocking" ) {
-				const rows = blockTab === 0 ? view?.gameplay?.chat?.blocked ?? [] : localBlocks;
+				// Port-only, not native (v1.696 interface, #5118): the later list's rows and track.
+				const rows = blockTab === 0 ? view?.gameplay?.chat?.blocked ?? [] : localBlocks,
+					later = skin.v1696(),
+					visible = later ? V1696_BLOCK_VISIBLE_ROWS : 10,
+					track = later ? V1696_BLOCK_SCROLL_TRACK : 185;
 				blockOffset = Math.max(
 					0,
 					Math.min(
-						Math.max( 0, rows.length - 10 ),
-						blockOffset + event.dy * Math.max( 0, rows.length - 10 ) / 185
+						Math.max( 0, rows.length - visible ),
+						blockOffset + event.dy * Math.max( 0, rows.length - visible ) / track
 					)
 				);
+				dirty = true;
+				return;
+			}
+			if ( event.kind === "drag" && event.id === "academy-scroll-thumb" && panel === "Academy Matching" ) {
+				const a = view?.gameplay?.academy;
+				if ( a && !a.request && a.pages > 1 ) {
+					const target = Math.max(
+						1,
+						Math.min(
+							a.pages,
+							Math.round( a.page + event.dy * (a.pages - 1) / ACADEMY_SCROLL_TRAVEL_PX )
+						)
+					);
+					if ( target !== a.page ) sendGameplay( { kind: "academy-page", page: target } );
+				}
 				dirty = true;
 				return;
 			}
@@ -7761,6 +9724,47 @@ export function createUi( ports: UiPorts ) {
 							down = controls.find( c => c.id === "magic-option-down" );
 						if ( up && down ) magicOptionHud.drag( event.dy, down.rect[1] - up.rect[1] - 32, count );
 					}
+					dirty = true;
+					return;
+				}
+			}
+			if (
+				(event.kind === "scroll" || event.kind === "drag" || event.kind === "drag-end") &&
+				panel === "Unique Status"
+			) {
+				// Port-only (#3531): the list's wheel and thumb live in the hud.
+				if ( uniqueStatusHud.pointer( event ) ) {
+					dirty = true;
+					return;
+				}
+			}
+			if (
+				(event.kind === "scroll" || event.kind === "drag" || event.kind === "drag-end") &&
+				panel === "Unique History"
+			) {
+				// Port-only (#4961): the list's wheel and thumb live in the hud.
+				if ( uniqueHistoryHud.pointer( event ) ) {
+					dirty = true;
+					return;
+				}
+			}
+			if (
+				(event.kind === "scroll" || event.kind === "drag" || event.kind === "drag-end") &&
+				panel === "Dynamic Ranking"
+			) {
+				// Port-only (#4960): the list's wheel and thumb live in the hud.
+				if ( dynamicRankingHud.pointer( event ) ) {
+					dirty = true;
+					return;
+				}
+			}
+			if (
+				(event.kind === "scroll" || event.kind === "drag" || event.kind === "drag-end") &&
+				panel === "Title"
+			) {
+				// The Title window (#3502): the list's wheel and thumb
+				// live in the hud.
+				if ( titleWindowHud.pointer( event ) ) {
 					dirty = true;
 					return;
 				}
@@ -7881,12 +9885,12 @@ export function createUi( ports: UiPorts ) {
 			}
 			if ( event.kind === "quickslot-preferences" ) {
 				const row = extendedQuickslotOptions( event.value );
-				extOpen = row.open;
-				extVertical = row.vertical;
-				extDouble = row.double;
-				extTransparent = row.transparent;
-				extSlotLock = row.slotLock;
-				extPositionLock = row.positionLock;
+				extendedQuickslotHud.state().extOpen = row.open;
+				extendedQuickslotHud.state().extVertical = row.vertical;
+				extendedQuickslotHud.state().extDouble = row.double;
+				extendedQuickslotHud.state().extTransparent = row.transparent;
+				extendedQuickslotHud.state().extSlotLock = row.slotLock;
+				extendedQuickslotHud.state().extPositionLock = row.positionLock;
 				dirty = true;
 				return;
 			}
@@ -7899,7 +9903,10 @@ export function createUi( ports: UiPorts ) {
 			if (
 				event.kind === "key" &&
 				view?.gameplay?.arenaChest?.phase === "checkpoint"
-			) return;
+			) {
+				if ( virtualKey( event.code ) === bindings.keys[1] ) activate( "arena-inventory" );
+				return;
+			}
 			if (
 				event.kind === "key" && event.code === "Escape" &&
 				(view?.gameplay?.arenaChest?.phase === "claimable" ||
@@ -7938,6 +9945,12 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				return;
 			}
+			if ( event.kind === "key" && event.code === "Escape" && partyRecallHud.visible() ) {
+				// 607780: Escape (0x1B) hides the recall roster.
+				partyRecallHud.close();
+				dirty = true;
+				return;
+			}
 			if ( event.kind === "key" && event.code === "Escape" && compositeItemHud.packageId() !== null ) {
 				// 69F450: Escape closes the package window.
 				compositeItemHud.close();
@@ -7949,10 +9962,39 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				return;
 			}
+			if ( event.kind === "key" && event.code === "Escape" && sroMacroHud.state().window !== "none" ) {
+				sroMacroHud.close();
+				dirty = true;
+				return;
+			}
 			// Port-only (#3529): Escape closes the market's box, then the market.
 			if ( event.kind === "key" && event.code === "Escape" && marketHud.isOpen() ) {
 				activateMarket( marketHud.state().dialog ? "market-dialog-cancel" : "market-close" );
 				return;
+			}
+			if ( event.kind === "drag" && event.id === "quest-list-drag" && view ) {
+				// The window's own placement frame keeps the dragged
+				// origin (hud/window-placement), as the other window
+				// drags do; the tracker stays where its rule places it.
+				windowPlacement.drag( "quest-list", event.dx, event.dy );
+				dirty = true;
+				return;
+			}
+			if ( event.kind === "scroll" ) {
+				// Wheel lines over the quest list scroll its rows
+				// (the layout's scrollbar region claims the wheel like
+				// the old page's scrollbar did).
+				const hit = () => {
+					const rect = windowPlacement.read( "quest-list" );
+					return panel === "Quests" && rect &&
+						event.x >= rect[0] && event.x < rect[0] + rect[2] &&
+						event.y >= rect[1] && event.y < rect[1] + rect[3];
+				};
+				if ( hit() ) {
+					questList?.scrollBy( Math.sign( event.delta ) );
+					dirty = true;
+					return;
+				}
 			}
 			if ( questDetails && event.kind === "drag" && event.id === "quest-detail-drag" && view ) {
 				questPosition = [
@@ -8008,6 +10050,7 @@ export function createUi( ports: UiPorts ) {
 			}
 			if ( event.kind === "experimental-preferences" ) {
 				experimental.restore( event.value );
+				extendedQuickslotHud.skinChanged(); // Port-only, not native (v1.696 interface, #5118): release Alt keys immediately.
 				dirty = true;
 				return;
 			}
@@ -8028,8 +10071,19 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				return;
 			}
-			if ( event.kind === "drag" && event.id === "ext-drag" && view && !extPositionLock ) {
-				const extended = hud.data()?.extended[Number( extVertical ) * 2 + Number( extDouble )],
+			if ( extendedQuickslotHud.event( event ) ) {
+				dirty = true;
+				return;
+			} // Port-only, not native (v1.696 interface, #5118): second-bar dragging.
+			if (
+				event.kind === "drag" && event.id === "ext-drag" && view &&
+				!extendedQuickslotHud.state().extPositionLock
+			) {
+				const extended = hud.data()
+						?.extended[
+							Number( extendedQuickslotHud.state().extVertical ) * 2 +
+							Number( extendedQuickslotHud.state().extDouble )
+						],
 					header = extended ? Object.values( extended ).find( node => node.id === 10 ) : undefined,
 					compactLayout = compactHudLayout( view.width, view.height, displayClass.coarsePointer ),
 					origin = compactLayout && header ?
@@ -8069,9 +10123,46 @@ export function createUi( ports: UiPorts ) {
 				}
 				return;
 			}
+			// Port-only (#3907): lift a bound SRO Macro potion or Weapon /
+			// Shield for drag-out clear.
+			if (
+				event.kind === "drag" &&
+				(sroMacroHud.isPotionItemSlot( event.id ) || sroMacroHud.isGearItemSlot( event.id ))
+			) {
+				const source = controls.find( c => c.id === event.id && c.draggable && !c.disabled );
+				if ( source ) {
+					const prior = carriedMacroPotion?.id === event.id ?
+						carriedMacroPotion :
+						{
+							id: event.id,
+							icon: (() => {
+								if ( !view?.gameplay ) return undefined;
+								if ( sroMacroHud.isGearItemSlot( event.id ) ) {
+									const bag = sroMacroHud.gearBagSlot( event.id );
+									const item = bag ?
+										view.gameplay.inventory?.find( row => row.slot === bag ) :
+										undefined;
+									return item ? iconPath( item.icon ) ?? undefined : undefined;
+								}
+								const ref = sroMacroHud.potionItemRef( event.id );
+								if ( !ref ) return undefined;
+								return macroPotionStock( view.gameplay.inventory ?? [], iconPath ).get( ref )?.icon;
+							})(),
+							x: source.rect[0] + source.rect[2] / 2,
+							y: source.rect[1] + source.rect[3] / 2
+						};
+					carriedMacroPotion = { ...prior, x: prior.x + event.dx, y: prior.y + event.dy };
+					dirty = true;
+				}
+				return;
+			}
 			// The shortcut this drag carried, whether or not its slot is still drawn.
 			const carried = event.kind === "drag-end" && carriedShortcut?.id === event.id;
-			if ( event.kind === "drag-end" ) carriedShortcut = null;
+			const carriedMacro = event.kind === "drag-end" && carriedMacroPotion?.id === event.id;
+			if ( event.kind === "drag-end" ) {
+				carriedShortcut = null;
+				carriedMacroPotion = null;
+			}
 			if ( event.kind === "drag-end" && event.id === "ext-drag" ) {
 				persistQuickslots();
 				return;
@@ -8100,16 +10191,98 @@ export function createUi( ports: UiPorts ) {
 			}
 			if ( event.kind === "drag-end" && view?.gameplay ) {
 				const target = topmostControlAt( controls, event.x, event.y );
+				// 5B6CA0 message 0x27: the active COS's portrait released over
+				// the open store. Elsewhere the release does nothing.
+				if ( event.id.startsWith( "cos-status:" ) ) {
+					const game = view.gameplay, shop = game.shop;
+					if ( panel === "Shop" && shop && game.target === shop.npc && target?.id.startsWith( "shop-" ) ) {
+						const active = game.activeCos,
+							record = active ? (game.cosRecords ?? []).find( r => r.gid === active.gid ) : undefined;
+						const verdict = cosSaleVerdict( {
+							capabilities: game.targetCapabilities ?? 0,
+							riding: !!view.entities.find( e => e.gid === game.localGid )?.mountedOn,
+							record,
+							reference: record ? hud.data()?.cosReferences.get( record.refObjId ) : undefined
+						} );
+						if ( verdict.kind === "confirm" ) cosHud.askSale( { ...verdict, npc: shop.npc } );
+						else {
+							const notice = constantNativeNotice( verdict.category, verdict.code );
+							if ( notice ) sendGameplay( { kind: "local-notice", notice } );
+						}
+					}
+					dirty = true;
+					return;
+				}
+				// Port-only (#3907): releasing a bound potion or Weapon /
+				// Shield away from its cell clears it (CIFSlot drag-out).
+				// Dropping a potion back on the same cell keeps it; on
+				// another potion row moves.
+				if (
+					carriedMacro || sroMacroHud.isPotionItemSlot( event.id ) ||
+					sroMacroHud.isGearItemSlot( event.id )
+				) {
+					if ( sroMacroHud.isGearItemSlot( event.id ) ) {
+						if ( !target || target.id !== event.id ) sroMacroHud.clearGear( event.id );
+						dirty = true;
+						return;
+					}
+					if ( target && sroMacroHud.isPotionItemSlot( target.id ) && target.id !== event.id ) {
+						const ref = sroMacroHud.potionItemRef( event.id );
+						const stock = ref ?
+							view.gameplay.inventory?.find( row => row.refObjId === ref && row.slot >= 13 ) :
+							undefined;
+						// Re-admit with the bag stack's typeFlags (0xdafff0). A
+						// refused move keeps the source; no bag stack transfers
+						// the already-bound RefItem without a TypeId re-check.
+						if ( stock ) {
+							if ( sroMacroHud.bindItem( target.id, stock ) ) sroMacroHud.clearItem( event.id );
+						} else if ( ref ) sroMacroHud.transferItem( event.id, target.id );
+					} else if ( !target || target.id !== event.id ) {
+						sroMacroHud.clearItem( event.id );
+					}
+					dirty = true;
+					return;
+				}
+				// Port-only (#3907): a hotbar item dropped on an SRO Macro
+				// potion row or Weapon / Shield slot binds when admitted.
+				if (
+					target &&
+					(sroMacroHud.isPotionItemSlot( target.id ) || sroMacroHud.isGearItemSlot( target.id )) &&
+					event.id.startsWith( "hotbar:" ) && (carried || controls.some( c => c.id === event.id ))
+				) {
+					const binding = quickslotState( view.gameplay ).quickSlots?.find( row =>
+						row.slot === Number( event.id.slice( 7 ) ) && row.kind !== 0
+					);
+					const bagSlot = binding ?
+						quickSlotItemSlot( binding.slot >= 51 ? { ...binding, slot: 0 } : binding ) :
+						null;
+					const item = bagSlot !== null ?
+						view.gameplay.inventory?.find( row => row.slot === bagSlot ) :
+						undefined;
+					if ( item ) {
+						if ( sroMacroHud.isPotionItemSlot( target.id ) ) sroMacroHud.bindItem( target.id, item );
+						else sroMacroHud.bindGear( target.id, item );
+					}
+					dirty = true;
+					return;
+				}
 				if ( target?.id.startsWith( "hotbar:" ) ) {
 					const slot = Number( target.id.slice( 7 ) ),
 						source = controls.find( c => c.id === event.id && c.draggable && !c.disabled );
 					if (
 						(source || carried) &&
-						!(extSlotLock &&
+						!(extendedQuickslotHud.state().extSlotLock &&
 							(slot >= 41 || event.id.startsWith( "hotbar:" ) && Number( event.id.slice( 7 ) ) >= 41))
 					) {
-						for ( const binding of quickSlotDrop( event.id, slot, view.gameplay ) ) {
-							sendGameplay( { kind: "quickslot-set", binding } );
+						for (
+							const binding of quickSlotDrop(
+								event.id,
+								slot,
+								quickslotState( view.gameplay ),
+								extendedQuickslotHud.skinSlotCount()
+							)
+						) {
+							writeQuickslot( binding );
 						}
 					}
 					carriedItem = null;
@@ -8126,9 +10299,9 @@ export function createUi( ports: UiPorts ) {
 					const slot = Number( event.id.slice( 7 ) ),
 						source = controls.find( c => c.id === event.id && c.draggable && !c.disabled );
 					if (
-						(source || carried) && !(slot >= 41 && extSlotLock) &&
-						view.gameplay.quickSlots?.some( row => row.slot === slot && row.kind !== 0 )
-					) sendGameplay( { kind: "quickslot-set", binding: { slot, kind: 0, payload: 0 } } );
+						(source || carried) && !(slot >= 41 && extendedQuickslotHud.state().extSlotLock) &&
+						quickslotState( view.gameplay ).quickSlots?.some( row => row.slot === slot && row.kind !== 0 )
+					) writeQuickslot( { slot, kind: 0, payload: 0 } );
 					dirty = true;
 					return;
 				}
@@ -8140,6 +10313,45 @@ export function createUi( ports: UiPorts ) {
 				) {
 					carriedItem = null;
 					dirty = true;
+				}
+				// CIFInventory_OnSlotTransfer (client 59B1D0, 59B331 window 0xF): a
+				// store slot released on a bag slot opens the purchase box a click
+				// opens (59A1B0); the packet names no bag slot. With a transport
+				// trade open (lock 0x800) a trade good is refused instead (59B36C).
+				if ( event.id.startsWith( "shop-offer:" ) && panel === "Shop" ) {
+					const game = view?.gameplay, shop = game?.shop;
+					const target = topmostControlAt( controls, event.x, event.y );
+					const index = Number( event.id.slice( 11 ) ), offer = shop?.offers[index];
+					if (
+						!game || !shop || !offer || game.inventoryPending || !target?.id.startsWith( "slot:" ) ||
+						target.disabled
+					) return;
+					if ( shop.cosGid && isTradeGoods( offer.items?.[0]?.typeFlags ?? 0 ) ) {
+						sendGameplay( {
+							kind: "local-notice",
+							notice: { key: "UIIT_MSG_COS_CANNOT_BUY_SPECIALTY_TO_INVENTORY", value: 0 }
+						} );
+						return;
+					}
+					beginShopDialog( merchantSelection( "buy", index, shop, merchantRows( game ) ), "1" );
+					dirty = true;
+					return;
+				}
+				if ( event.id.startsWith( "arena-chest-item:" ) ) {
+					arenaDiscard.chestID = "";
+					const game = view?.gameplay, chest = game?.arenaChest;
+					const target = topmostControlAt( controls, event.x, event.y );
+					const source = Number( event.id.slice( 17 ) );
+					const destination = target?.id.startsWith( "slot:" ) ? Number( target.id.slice( 5 ) ) : -1;
+					if (
+						chest?.phase === "claimable" && !game?.inventoryPending && target && !target.disabled &&
+						destination >= (game?.equipmentSlotCount ?? 13) && chest.items.some( item =>
+							item.slot === source
+						)
+					) {
+						sendGameplay( { kind: "arena-decision", operation: 4, id: chest.id, source, destination } );
+					}
+					return;
 				}
 				// Port-only: a worn wolf gear piece dragged onto a bag slot comes off.
 				if ( event.id.startsWith( "pet-gear:" ) && view?.gameplay && !view.gameplay.inventoryPending ) {
@@ -8267,6 +10479,37 @@ export function createUi( ports: UiPorts ) {
 					dirty = true;
 					return;
 				}
+				// Port-only (#3906): release a Magic Cube elixir onto a bag slot
+				// (withdraw) or onto the open Alchemy window (slot the cube itself).
+				if (
+					event.id.startsWith( "magic-cube-slot:" ) && view?.gameplay &&
+					!view.gameplay.inventoryPending && magicCubeHud.cubeSlot() !== null
+				) {
+					const target = topmostControlAt( controls, event.x, event.y ),
+						linkedSlot = Number( event.id.slice( 16 ) ),
+						cubeSlot = magicCubeHud.cubeSlot()!,
+						cube = view.gameplay.inventory.find( row => row.slot === cubeSlot ),
+						item = cube?.linkedStorage?.rows.find( row => row.slot === linkedSlot );
+					if (
+						item && target && !target.disabled && panel === "Alchemy" && target.id.startsWith( "alchemy-" )
+					) {
+						activate( "alchemy-slot:" + cubeSlot );
+					} else if ( item && target && !target.disabled && target.id.startsWith( "slot:" ) ) {
+						const destination = Number( target.id.slice( 5 ) ),
+							equipmentEnd = view.gameplay.equipmentSlotCount ?? 13;
+						if ( destination >= equipmentEnd ) {
+							sendGameplay( {
+								kind: "magic-cube-pop",
+								cubeSlot,
+								destination,
+								refObjId: item.refObjId,
+								quantity: item.quantity
+							} );
+						}
+					}
+					dirty = true;
+					return;
+				}
 				const carried = carriedItem;
 				carriedItem = null;
 				dirty = true;
@@ -8286,6 +10529,18 @@ export function createUi( ports: UiPorts ) {
 						if ( target?.id.startsWith( "slot:" ) ) {
 							moveAvatar( false, carried.slot, Number( target.id.slice( 5 ) ) );
 						}
+						return;
+					}
+					// Port-only (#3907): a bag item on an SRO Macro potion row
+					// or Weapon / Shield slot binds only when admitted. A
+					// refused drop ends the carry like any other miss —
+					// restoring it left a stuck ghost over the macro window.
+					if ( item && target && sroMacroHud.isPotionItemSlot( target.id ) ) {
+						sroMacroHud.bindItem( target.id, item );
+						return;
+					}
+					if ( item && target && sroMacroHud.isGearItemSlot( target.id ) ) {
+						sroMacroHud.bindGear( target.id, item );
 						return;
 					}
 					// CIFExchange: a bag item dropped on the own side goes on the table.
@@ -8386,11 +10641,42 @@ export function createUi( ports: UiPorts ) {
 						} );
 						return;
 					}
+					// Port-only (#3906): drop a matching elixir onto the open Magic Cube.
+					if (
+						item && target && !target.disabled && magicCubeHud.cubeSlot() !== null &&
+						(target.id.startsWith( "magic-cube-slot:" ) || target.id === "magic-cube-body")
+					) {
+						const cubeSlot = magicCubeHud.cubeSlot()!,
+							cube = view?.gameplay?.inventory.find( row => row.slot === cubeSlot );
+						if ( cube && magicCubeMatchesFilter( cube, item ) ) {
+							sendGameplay( {
+								kind: "magic-cube-push",
+								source: item.slot,
+								cubeSlot,
+								quantity: item.quantity
+							} );
+						}
+						return;
+					}
 					if ( item && target && panel === "Shop" && target.id.startsWith( "shop-" ) ) {
 						openShopSale( item );
 						return;
 					}
 					if ( target?.id.startsWith( "avatar:" ) ) {
+						// The extension gear dropped on the avatar window
+						// while a Spirit is worn is refused with its line;
+						// the drop equips nothing and sends nothing.
+						if (
+							item && view?.gameplay?.avatarInventory?.some( row =>
+								spiritExtensionWornNotice( item.typeFlags, row.typeFlags ) !== null
+							)
+						) {
+							hudMessages.append(
+								hudCopy( "UIIT_MSG_NASRUN_WEAR_EXTENSION_ITEM_NOT_USE" ),
+								0xffff7070
+							);
+							return;
+						}
 						moveAvatar( true, carried.slot );
 						return;
 					}
@@ -8431,12 +10717,10 @@ export function createUi( ports: UiPorts ) {
 						dirty = true;
 						return;
 					}
-					// Port-only (Experimental "Drop on bag tabs"): a drop on the other
-					// page's tab sends the item to that page's first free slot.
-					if (
-						item && target?.id.startsWith( "inventory-page:" ) && !target.disabled &&
-						experimental.state().saved.dropOnBagTab
-					) {
+					// Port-only, not native (owner 2026-11-21: the default, no row): a
+					// drop on the other page's tab sends the item to that page's first
+					// free slot; the original's tabs answer a press only.
+					if ( item && target?.id.startsWith( "inventory-page:" ) && !target.disabled ) {
 						const page = Number( target.id.slice( 15 ) ),
 							destination = bagTabDropSlot(
 								game.inventory,
@@ -8530,6 +10814,22 @@ export function createUi( ports: UiPorts ) {
 				return;
 			}
 			if (
+				event.kind === "drag" && event.id === "guild-gp-history-scroll-thumb" && panel === "Guild" &&
+				guildTab === 7
+			) {
+				const track = controls.find( c => c.id === "guild-gp-history-scroll-down" );
+				const up = controls.find( c => c.id === "guild-gp-history-scroll-up" );
+				const travel = track && up ? track.rect[1] - up.rect[1] - 32 : 0;
+				if ( travel > 0 && gpHistoryRange > 0 ) {
+					gpHistoryOffset = Math.max(
+						0,
+						Math.min( gpHistoryRange, gpHistoryOffset + event.dy * gpHistoryRange / travel )
+					);
+				}
+				dirty = true;
+				return;
+			}
+			if (
 				event.kind === "drag" &&
 				[ "war-scroll-thumb", "war-members-thumb", "war-combo-thumb" ].includes( event.id ) &&
 				controls.some( c => c.id === event.id )
@@ -8545,20 +10845,22 @@ export function createUi( ports: UiPorts ) {
 					target === "members" ?
 					social?.guild?.members.length ?? 0 :
 					social?.wars?.length ?? 0;
-				const visible = target === "combo" ?
+				// Port-only, not native (v1.696 interface, #5118): the later lists' rows and tracks.
+				const later = skin.v1696() && target !== "combo" ? v1696WarScroll( target, guildTab ) : null;
+				const visible = later?.visible ?? (target === "combo" ?
 					(state.combo === 23 ? 8 : 7) :
 					target === "members" ?
 					3 :
 					guildTab === 2 ?
 					6 :
-					9;
-				const travel = target === "combo" ?
+					9);
+				const travel = later?.track ?? (target === "combo" ?
 					visible * 18 - 48 :
 					target === "members" ?
 					24 :
 					guildTab === 2 ?
 					93 :
-					159;
+					159);
 				guildWarHud.scroll( target, event.dy * Math.max( 0, count - visible ) / travel, count, visible );
 				dirty = true;
 				return;
@@ -8596,16 +10898,19 @@ export function createUi( ports: UiPorts ) {
 				}
 			}
 			if ( event.kind === "drag" && event.id === "option-video-thumb" && panel === "Option" && optionTab === 0 ) {
-				videoScroll = Math.max(
-					0,
-					Math.min( VIDEO_SCROLL_MAX, videoScroll + event.dy * VIDEO_SCROLL_MAX / 129 )
-				);
+				const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+					videoScrollMaxV1696( VIDEO_SCROLL_MAX + VIDEO_VISIBLE_ROWS ) :
+					VIDEO_SCROLL_MAX;
+				videoScroll = Math.max( 0, Math.min( max, videoScroll + event.dy * max / 129 ) );
 				videoCombo = VIDEO_COMBO_CLOSED;
 				dirty = true;
 				return;
 			}
 			if ( event.kind === "drag" && event.id === "option-input-thumb" && panel === "Option" && optionTab === 3 ) {
-				bindingScroll = Math.max( 0, Math.min( 12, bindingScroll + event.dy * 12 / 101 ) );
+				const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+					inputScrollMaxV1696( INPUT_LABEL_COUNT ) :
+					12;
+				bindingScroll = Math.max( 0, Math.min( max, bindingScroll + event.dy * max / 101 ) );
 				dirty = true;
 				return;
 			}
@@ -8632,8 +10937,11 @@ export function createUi( ports: UiPorts ) {
 				return;
 			}
 			if (
-				event.kind === "drag" && ITEM_SLOT_PREFIXES.some( prefix => event.id.startsWith( prefix ) ) &&
-				ITEM_CARRY_PANELS.includes( panel )
+				event.kind === "drag" && (ITEM_SLOT_PREFIXES.some( prefix => event.id.startsWith( prefix ) ) &&
+						(ITEM_CARRY_PANELS.includes( panel ) || event.id.startsWith( "arena-chest-item:" ) ||
+							event.id.startsWith( "magic-cube-slot:" ) && magicCubeHud.cubeSlot() !== null) ||
+					// A store offer lifts by drag only: a click still opens the purchase box.
+					panel === "Shop" && event.id.startsWith( "shop-offer:" ))
 			) {
 				const node = controls.find( c => c.id === event.id && !c.disabled && c.draggable );
 				if ( !node ) return;
@@ -8692,12 +11000,30 @@ export function createUi( ports: UiPorts ) {
 				return;
 			}
 			if ( event.kind === "drag" && event.id === "instance-drag" && view ) {
-				const layout = instanceBoxLayout( view.width, view.height, instancePrompt.position() ),
-					next = instanceBoxLayout( view.width, view.height, [
+				const frame = instanceBoxFrame( view.width, view.height, instancePrompt.position() ),
+					next = instanceBoxFrame( view.width, view.height, [ frame[0] + event.dx, frame[1] + event.dy ] );
+				instancePrompt.place( [ next[0], next[1] ] );
+				dirty = true;
+				return;
+			}
+			if ( event.kind === "drag" && event.id === "party-summon-drag" && view ) {
+				const layout = partySummonBoxLayout( view.width, view.height, partySummonPrompt.position() ),
+					next = partySummonBoxLayout( view.width, view.height, [
 						layout.frame[0] + event.dx,
 						layout.frame[1] + event.dy
 					] );
-				instancePrompt.place( [ next.frame[0], next.frame[1] ] );
+				partySummonPrompt.place( [ next.frame[0], next.frame[1] ] );
+				dirty = true;
+				return;
+			}
+			if ( event.kind === "drag" && event.id === "party-summon-window-drag" && view ) {
+				const rows = view.gameplay?.social?.summon?.rows.length ?? 0,
+					layout = partySummonWindowLayout( view.width, view.height, rows, partySummonHud.position() ),
+					next = partySummonWindowLayout( view.width, view.height, rows, [
+						layout.frame[0] + event.dx,
+						layout.frame[1] + event.dy
+					] );
+				partySummonHud.place( [ next.frame[0], next.frame[1] ] );
 				dirty = true;
 				return;
 			}
@@ -8724,11 +11050,12 @@ export function createUi( ports: UiPorts ) {
 				event.kind === "drag" && event.id === "rebirth-drag" && rebirthDue && !deathDismissed &&
 				view?.session?.phase === "world"
 			) {
-				const layout = rebirthDialog( view.width, view.height, deathPosition ),
+				const war = !!fortressReviveLines( view.gameplay?.fortress, view.gameplay?.social?.guild ),
+					layout = rebirthDialog( view.width, view.height, deathPosition, war ),
 					next = rebirthDialog( view.width, view.height, [
 						layout.frame[0] + event.dx,
 						layout.frame[1] + event.dy
-					] );
+					], war );
 				deathPosition = [ next.frame[0], next.frame[1] ];
 				dirty = true;
 				return;
@@ -8737,18 +11064,39 @@ export function createUi( ports: UiPorts ) {
 				event.kind === "drag" && event.id === "main-popup-drag" && MAIN_POPUP_PANELS.includes( panel ) &&
 				view
 			) {
+				if ( panel === "Academy" && skin.v1696() ) {
+					windowPlacement.drag( ACADEMY_V1696_PLACEMENT, event.dx, event.dy );
+					dirty = true;
+					return;
+				}
 				const x = popupPosition?.[0] ?? Math.max( 42, view.width - 388 ),
-					y = popupPosition?.[1] ?? Math.max( 0, view.height - 478 );
-				const [px, py] = mainPopupFrame( view.width, view.height, [ x + event.dx, y + event.dy ] );
+					y = popupPosition?.[1] ??
+						Math.max(
+							0,
+							view.height - 478 -
+								underBarHud.popupLift(
+									skin.v1696() &&
+										!!compactHudLayout( view.width, view.height, displayClass.coarsePointer )
+								)
+						);
+				const [px, py] = mainPopupFrame(
+					view.width,
+					view.height,
+					[ x + event.dx, y + event.dy ],
+					underBarHud.popupLift(
+						skin.v1696() && !!compactHudLayout( view.width, view.height, displayClass.coarsePointer )
+					)
+				);
 				popupPosition = [ px, py ];
 				dirty = true;
 				return;
 			}
 			if ( event.kind === "drag" && event.id === "system-drag" && panel === "System" ) {
+				const menuHeight = systemMenuHeight( systemMenuExtras().length );
 				systemX = Math.max( 0, Math.min( (view?.width ?? 214) - 214, (systemX ?? 0) + event.dx ) );
 				systemY = Math.max(
 					0,
-					Math.min( (view?.height ?? SYSTEM_MENU_HEIGHT) - SYSTEM_MENU_HEIGHT, (systemY ?? 0) + event.dy )
+					Math.min( (view?.height ?? menuHeight) - menuHeight, (systemY ?? 0) + event.dy )
 				);
 				dirty = true;
 				return;
@@ -8784,7 +11132,8 @@ export function createUi( ports: UiPorts ) {
 				return;
 			}
 			if (
-				view?.session?.phase === "world" && (event.kind === "drag" || event.kind === "scroll" && !panel) &&
+				view?.session?.phase === "world" &&
+				(event.kind === "drag" || event.kind === "scroll" && !wheelClaimedByWindow( event.x, event.y )) &&
 				((controls.some( c => c.id === "chat-text" ) && chatScroll.event( event )) ||
 					(controls.some( c => c.id === "status-panel" ) && statusScroll.event( event )))
 			) {
@@ -8800,23 +11149,14 @@ export function createUi( ports: UiPorts ) {
 					up = controls.find( c => c.id === prefix + "-up" ),
 					down = controls.find( c => c.id === prefix + "-down" );
 				if ( up && down ) {
-					const travel = Math.max( 1, down.rect[1] - up.rect[1] - 32 ),
-						range = panel === "Skills" ?
-							Math.max(
-								0,
-								(hud.data()?.skillUi.groups.filter( g => g.mastery === selectedMastery ).length ?? 0) -
-									4
-							) :
-							Math.max(
-								0,
-								(view?.gameplay?.quests ?? []).reduce(
-									( n, q ) => n + 1 + (expandedQuests.has( q.refId ) ? q.contents.length : 0),
-									0
-								) - 12
-							);
+					const travel = Math.max( 1, down.rect[1] - up.rect[1] - 32 );
 					if ( panel === "Skills" ) {
+						const range = Math.max(
+							0,
+							(hud.data()?.skillUi.groups.filter( g => g.mastery === selectedMastery ).length ?? 0) - 4
+						);
 						skillScroll = Math.max( 0, Math.min( range, skillScroll + event.dy * range / travel ) );
-					} else questPage = Math.max( 0, Math.min( range, questPage + event.dy * range / travel ) );
+					} else questList?.dragScroll( event.dy * (questList.maxScroll()) / travel );
 				}
 				dirty = true;
 				return;
@@ -8830,7 +11170,7 @@ export function createUi( ports: UiPorts ) {
 					event.y <= down.rect[1] + 16
 				) {
 					if ( panel === "Skills" ) skillScroll = Math.max( 0, skillScroll + Math.sign( event.delta ) );
-					else questPage = Math.max( 0, questPage + Math.sign( event.delta ) );
+					else questList?.scrollBy( Math.sign( event.delta ) );
 					dirty = true;
 				}
 				return;
@@ -8889,12 +11229,17 @@ export function createUi( ports: UiPorts ) {
 					const x = optionOrigin()[0] + 11 + node.rect[0], y = optionOrigin()[1] + 62 + node.rect[1];
 					if ( event.x >= x && event.x < x + node.rect[2] && event.y >= y && event.y < y + node.rect[3] ) {
 						if ( optionTab === 0 ) {
-							videoScroll = Math.max(
-								0,
-								Math.min( VIDEO_SCROLL_MAX, videoScroll + Math.sign( event.delta ) )
-							);
+							const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+								videoScrollMaxV1696( VIDEO_SCROLL_MAX + VIDEO_VISIBLE_ROWS ) :
+								VIDEO_SCROLL_MAX;
+							videoScroll = Math.max( 0, Math.min( max, videoScroll + Math.sign( event.delta ) ) );
 							videoCombo = VIDEO_COMBO_CLOSED;
-						} else bindingScroll = Math.max( 0, Math.min( 12, bindingScroll + Math.sign( event.delta ) ) );
+						} else {
+							const max = skin.v1696() && v1696Resources.resUiWindow( "optionwnd" ) ?
+								inputScrollMaxV1696( INPUT_LABEL_COUNT ) :
+								12;
+							bindingScroll = Math.max( 0, Math.min( max, bindingScroll + Math.sign( event.delta ) ) );
+						}
 						dirty = true;
 					}
 				}
@@ -9148,10 +11493,18 @@ export function createUi( ports: UiPorts ) {
 					!controls.some( c => c.id === event.id && c.rightActivate && !c.disabled )
 				) return;
 				// 564030 cancels an active carry before dispatching the pressed icon.
-				if ( carriedItem || carriedShortcut || clearHotbar ) {
+				if ( carriedItem || carriedShortcut || carriedMacroPotion || clearHotbar ) {
 					carriedItem = null;
 					carriedShortcut = null;
+					carriedMacroPotion = null;
 					clearHotbar = false;
+					dirty = true;
+					return;
+				}
+				// Port-only (SRO_V1696_SOCIAL): the v1.696 listing member card.
+				if ( event.id.startsWith( "party-match-row:" ) ) {
+					partyMatchSelection = Number( event.id.slice( 16 ) );
+					sendGameplay( { kind: "party-match-card", id: partyMatchSelection } );
 					dirty = true;
 					return;
 				}
@@ -9224,7 +11577,7 @@ export function createUi( ports: UiPorts ) {
 						dirty = true;
 						return;
 					}
-					if ( item && isAvatarItem( item.typeFlags ) ) moveAvatar( true, item.slot );
+					if ( item && isAvatarItem( item.typeFlags, item.codename ) ) moveAvatar( true, item.slot );
 					else if ( item && useInventorySlot( item.slot ) ) dirty = true;
 					return;
 				}
@@ -9265,7 +11618,7 @@ export function createUi( ports: UiPorts ) {
 				}
 				if ( event.id.startsWith( "slot:" ) && view?.gameplay ) {
 					const avatar = view.gameplay.inventory.find( i =>
-						i.slot === Number( event.id.slice( 5 ) ) && isAvatarItem( i.typeFlags )
+						i.slot === Number( event.id.slice( 5 ) ) && isAvatarItem( i.typeFlags, i.codename )
 					);
 					if ( avatar ) {
 						moveAvatar( true, avatar.slot );
@@ -9302,6 +11655,8 @@ export function createUi( ports: UiPorts ) {
 					else if ( key === "min" || key === "max" ) {
 						partyForm[key] = event.value.replace( /[^0-9]/g, "" ).slice( 0, 3 );
 					}
+				} else if ( event.id === "academy-form-detail" ) {
+					academyForm.detail = event.value.slice( 0, ACADEMY_DETAIL_MAX_LENGTH );
 				} else if ( event.id === "experimental-ui-scale" && panel === "Experimental" ) {
 					// Port-only, not native: the range control reports the slider's
 					// stop; the draft helper snaps or rejects it.
@@ -9363,20 +11718,35 @@ export function createUi( ports: UiPorts ) {
 					// room's gold; the drop, exchange and deposit spend the bag's
 					// (BR-261010-1655-2B68: an empty bag zeroed every withdrawal),
 					// and 59A430 caps a warehouse deposit at 100,000,000
-					// (0x5f5e100). SRO_RAISED_GOLD_CAPS raises that cap.
+					// (0x5f5e100). SRO_RAISED_GOLD_CAPS raises that cap. The trade
+					// table holds a u32 unless SRO_WIDE_TRADE_GOLD is on (#4264).
+					// A withdrawal rides the same native u32 (only deposits widen),
+					// so its draft clamps to that width too: a draft no confirm
+					// could send left the button dead on a room past the range
+					// (BR-261129-1959-9E49). A ground drop clamps to the item
+					// move's native ceiling over the bag's gold: an oversized
+					// draft confirmed fine and the drop silently landed at the
+					// ceiling instead of the typed amount (#4901).
 					const raw = event.value.replace( /[^0-9]/g, "" ).slice( 0, 20 ),
 						carried = BigInt( view?.gameplay?.progression?.gold ?? 0 ),
-						depositCap = storageGoldDepositLimit( view?.gameplay?.raisedGoldCaps === true ),
+						depositCap = storageGoldDepositLimit( view?.gameplay?.storageGoldDepositLimit ),
+						room = BigInt( view?.gameplay?.storage?.gold ?? 0 ),
 						limit = goldDialog === "withdraw" ?
-							BigInt( view?.gameplay?.storage?.gold ?? 0 ) :
+							(room > NATIVE_TRADE_GOLD_MAX ? NATIVE_TRADE_GOLD_MAX : room) :
 							goldDialog === "deposit" && carried > depositCap ?
 							depositCap :
+							goldDialog === "drop" && carried > NATIVE_GOLD_DROP_MAX ?
+							NATIVE_GOLD_DROP_MAX :
+							goldDialog === "exchange" && view?.gameplay?.wideTradeGold !== true &&
+								carried > NATIVE_TRADE_GOLD_MAX ?
+							NATIVE_TRADE_GOLD_MAX :
 							carried;
 					goldAmount = raw ? String( BigInt( raw ) > limit ? limit : BigInt( raw ) ) : "";
 					confirmDrop = "";
 				} else if ( event.id === "social-name" ) socialName = event.value;
 				else if ( event.id === "social-subject" ) socialSubject = event.value;
 				else if ( event.id === "social-contents" ) socialContents = event.value;
+				else if ( event.id === "guild-introduce-text" ) guildIntroduceDraft = event.value;
 				else if ( event.id === "social-amount" ) socialAmount = event.value;
 				else if ( event.id === STALL_CHAT_TEXT ) stallHud.typeChat( event.value );
 				else if ( event.id === STALL_PROMPT_TEXT ) stallHud.type( "text", event.value );
@@ -9520,7 +11890,7 @@ export function createUi( ports: UiPorts ) {
 						return;
 					}
 					if ( binding < 0 && /^F[1-4]$/.test( event.code ) ) {
-						hotbarPage = Number( event.code.slice( 1 ) ) - 1;
+						hotbarHud.setPage( Number( event.code.slice( 1 ) ) - 1 );
 						dirty = true;
 						return;
 					}
@@ -9530,7 +11900,20 @@ export function createUi( ports: UiPorts ) {
 					// F1-F4 page; a bare digit stays on the page.
 					if ( /^Digit[0-9]$/.test( event.code ) ) {
 						const key = Number( event.code.slice( 5 ) ) || 10;
-						activate( "hotbar:" + (event.space ? extendedSlot( key - 1 ) : hotbarSlot( hotbarPage, key )) );
+						// Port-only, not native (v1.696 interface, #5118): Alt digits address the second bar.
+						const altSlot = event.alt ? extendedQuickslotHud.altSlot( key ) : null;
+						if ( altSlot !== null ) {
+							activate( "hotbar:" + altSlot );
+							return;
+						}
+						activate(
+							"hotbar:" +
+								(event.space ?
+									(extendedQuickslotHud.skinSlotCount() > 51 ?
+										extPageSlot( 1, extendedQuickslotHud.extPage(), key - 1 ) :
+										extendedSlot( key - 1 )) :
+									hotbarSlot( hotbarHud.page(), key ))
+						);
 						return;
 					}
 					const names: Record<number, UiPanel> = {
@@ -9545,8 +11928,7 @@ export function createUi( ports: UiPorts ) {
 						9: "Game Guide",
 						21: "Auto Potion",
 						23: "Party Matching",
-						24: "Alchemy",
-						25: "Stall network"
+						24: "Alchemy"
 					};
 					if ( binding === 11 ) activate( "hotbar:0" );
 					else if ( binding === 31 ) activate( "academy-open" );
@@ -9558,6 +11940,13 @@ export function createUi( ports: UiPorts ) {
 						dirty = true;
 					} else if ( binding === 22 ) {
 						selectNextCompanion();
+						dirty = true;
+					} else if ( binding === STALL_NETWORK_BINDING && view.gameplay ) {
+						// The stall network window is game state, not a panel: it draws
+						// only once the worker holds it open. Setting the bare panel
+						// played the open sound over a window that never drew; the key
+						// toggles it as the Actions window's button does.
+						sendGameplay( { kind: "stall-network-open", open: !view.gameplay.stall?.network.open } );
 						dirty = true;
 					} else if ( binding >= 0 && names[binding] ) {
 						setPanel( names[binding]!, "toggle" );
@@ -9620,6 +12009,18 @@ export function createUi( ports: UiPorts ) {
 				crestRegisterAsk = null;
 				dirty = true;
 			}
+			// The Collection Book's use box dies with its bag row or the world.
+			const bookAsk = collectionBook.state().ask;
+			if (
+				bookAsk &&
+				(next.session?.phase !== "world" || next.travel ||
+					!next.gameplay?.inventory.some(
+						row => row.slot === bookAsk.slot && row.refObjId === bookAsk.refObjId
+					))
+			) {
+				collectionBook.dropAsk();
+				dirty = true;
+			}
 			quickslotTime = next.simulationTimeMs ?? now;
 			if (
 				cosHud.reconcileItemTarget(
@@ -9634,10 +12035,22 @@ export function createUi( ports: UiPorts ) {
 				)
 			) dirty = true;
 			if (
+				magicCubeHud.reconcile(
+					next.gameplay?.inventory ?? [],
+					next.session?.phase === "world" && !next.travel
+				)
+			) dirty = true;
+			// 5D8C6F: the fortress smith's talk row asks its Repair All with no
+			// shop open; that confirmation lives as long as the talk does.
+			const talkRepair = !repairHud.armed() && !next.gameplay?.shop &&
+				next.gameplay?.npcConversation?.phase === "menu" &&
+				next.gameplay.npcConversation.gid === next.gameplay.target;
+			if (
 				(repairHud.armed() || repairHud.confirmCost() !== null) &&
-				(next.session?.phase !== "world" || next.travel || !next.gameplay?.shop ||
-					next.gameplay.shop.npc !== next.gameplay.target || next.gameplay.shop.error ||
-					!((next.gameplay.targetCapabilities ?? 0) & 8))
+				(next.session?.phase !== "world" || next.travel ||
+					(!talkRepair && (!next.gameplay?.shop || next.gameplay.shop.npc !== next.gameplay.target ||
+						next.gameplay.shop.error)) ||
+					!((next.gameplay?.targetCapabilities ?? 0) & 8))
 			) {
 				repairHud.reset();
 				dirty = true;
@@ -9759,12 +12172,22 @@ export function createUi( ports: UiPorts ) {
 				// (BR-261020-1019-8648), so free the selection: the next item
 				// clicked binds as the new target.
 				if ( outcome.flags & ALCHEMY_DESTROYED ) alchemySlots = [];
+				else if ( alchemySlots.length > 1 && next.gameplay?.inventory ) {
+					// A Magic Cube stays in the bag after spending its last elixir;
+					// clear its reagent slot once empty so it cannot sit stale.
+					alchemySlots = alchemySlots.filter( ( slot, idx ) => {
+						if ( idx === 0 ) return true;
+						const row = next.gameplay!.inventory.find( r => r.slot === slot );
+						return !row || !isMagicCube( row.typeFlags ) || row.quantity > 0;
+					} );
+				}
 				dirty = true;
 			}
 			if ( alchemyEffect ) {
 				if ( !alchemyEffectCell( now - alchemyEffect.startedAt ) ) alchemyEffect = null;
 				dirty = true;
 			}
+			if ( next.gameplay?.alchemy?.preparing !== undefined ) dirty = true;
 			fortressStaffHud.observe(
 				next.session?.phase === "world" && next.gameplay?.npcConversation?.phase === "menu" &&
 					next.gameplay.target === next.gameplay.npcConversation.gid ?
@@ -9834,7 +12257,7 @@ export function createUi( ports: UiPorts ) {
 				const game = next.gameplay, references = hud.data()?.cosReferences, clock = next.simulationTimeMs ?? 0;
 				const potionState = companionPotions.state(), potionSettings = potionState.saved;
 				const potionBlocked = transportPotionBlocked( game ) || itemMall.isOpen() ||
-					!!(carriedItem || carriedShortcut);
+					!!(carriedItem || carriedShortcut || carriedMacroPotion);
 				const potionRetrying = potionState.lastSentMs !== undefined && clock >= potionState.lastSentMs &&
 					clock - potionState.lastSentMs < TRANSPORT_POTION_RETRY_MS;
 				let use: { readonly slot: number; readonly companionGid?: number; } | null = null;
@@ -9931,13 +12354,7 @@ export function createUi( ports: UiPorts ) {
 			// Every frame, unlike chat() below, which runs only when the HUD is
 			// assembled: a running bug recording's timer and cap.
 			bugReport?.recordingFrame();
-			const minimapDelta = minimapLast === null ? 0 : Math.max( 0, now - minimapLast );
-			minimapLast = now;
-			const zoom = advanceMinimapZoom( minimapZoom, minimapTarget, minimapDelta );
-			if ( zoom !== minimapZoom ) {
-				minimapZoom = zoom;
-				dirty = true;
-			}
+			if ( minimapHud.advance( now ) ) dirty = true;
 			const consoleDelta = consoleLast ? Math.max( 0, (now - consoleLast) / 1000 ) : 0;
 			consoleLast = now;
 			if ( consolePhase === 1 || consolePhase === 2 ) dirty = true;
@@ -9983,7 +12400,8 @@ export function createUi( ports: UiPorts ) {
 				view?.blindHeld !== next.blindHeld
 			) dirty = true;
 			if (
-				focus === "chat-text" || focus === "gm-input" || focus === "gold-amount" || focus === "shop-quantity"
+				focus === "chat-text" || focus === "gm-input" || focus === "gold-amount" || focus === "shop-quantity" ||
+				focus === "item-mall-search"
 			) {
 				if ( !caretDue ) {
 					caretDue = now + 200;
@@ -10005,7 +12423,52 @@ export function createUi( ports: UiPorts ) {
 				layoutResourcesRevision++;
 			}
 			const guideNeeded = next.session?.phase === "world";
+			if ( !guideNeeded ) extendedQuickslotHud.dismiss(); // Port-only, not native (v1.696 interface, #5118): release Alt keys outside the world.
 			if ( guideResources.step( guideNeeded, next.gameplay?.levelCap ) ) dirty = true;
+			// Port-only, not native (v1.696 interface, #5118): admit the preview resources.
+			// The skin under its own name: the skin window's state shadows
+			// `skin` inside the step's frame scope.
+			const interfaceSkin = skin;
+			const v1696Ui = interfaceSkin.v1696();
+			if ( v1696Resources.step( v1696Ui ) ) dirty = true;
+			// The native quest list window's layouts (issue #4245):
+			// demand while the world is up (the tracker can show at any
+			// time), build the owner once they decode, feed it the view.
+			if ( next.session?.phase === "world" ) {
+				if ( resLayoutResources.step( true, collectionBook.on() ) ) dirty = true;
+				if ( !questList && resLayoutResources.data() ) {
+					const layouts = resLayoutResources.data()!;
+					questList = createQuestList( layouts.questList, layouts.questMiniList );
+				}
+				if ( questList ) {
+					questList.observe( {
+						quests: next.gameplay?.quests ?? [],
+						presentation: guideResources.data()?.questPresentation,
+						playerLevel: next.gameplay?.progression?.level ?? 0,
+						timers: questTimers
+					} );
+					const lut = questList.tracked();
+					if ( lut.length === 0 ) trackedQuest = 0;
+					else if ( !lut.includes( trackedQuest ) ) trackedQuest = lut[0]!;
+					// The owner's answers the callers must service:
+					// the helper-full refusal posts the helper copy as
+					// a system message; content/locate are serviced at
+					// the control click itself.
+					for ( const action of questList.actions() ) {
+						if ( action.kind === "helper-full" ) {
+							hudMessages.append( hudCopy( "UIIT_CTL_QUEST_HELPER_FULL" ), 0xffff7070 );
+						}
+					}
+					// A refused reward claim answers with the window's error
+					// line, once per refusal.
+					const refusal = next.gameplay?.questRefusal,
+						refusalKey = refusal ? refusal.refId + ":" + refusal.reason : "";
+					if ( refusalKey && refusalKey !== rewardRefusalKey ) {
+						rewardRefusalKey = refusalKey;
+						hudMessages.append( hudCopy( "UIIT_STT_QUESTREWARD_ERROR" ), 0xffff7070 );
+					}
+				}
+			}
 			guildManagerHud.observeSoldiers(
 				next.session?.phase === "world" && next.gameplay?.npcConversation?.phase === "menu" ?
 					next.gameplay.npcConversation.gid :
@@ -10105,7 +12568,9 @@ export function createUi( ports: UiPorts ) {
 			}
 			if ( !stallState?.network.open ) stallHud.resetNetwork();
 			// 69FBB0: the exchange opens beside the inventory tab.
-			if ( exchangeHud.opened( !!next.gameplay?.exchange?.open ) && panel !== "Inventory" ) {
+			const exchangeOpened = exchangeHud.opened( !!next.gameplay?.exchange?.open );
+			if ( exchangeOpened && interfaceSkin.v1696() ) exchangeOpenNotes( next );
+			if ( exchangeOpened && panel !== "Inventory" ) {
 				setPanel( "Inventory" );
 				dirty = true;
 			}
@@ -10118,7 +12583,7 @@ export function createUi( ports: UiPorts ) {
 				dirty = true;
 				tooltipMemo = null;
 			}
-			if ( resources.step( paths, now ) ) {
+			if ( resources.step( paths, now, windowMissing ) ) {
 				dirty = true;
 				layoutResourcesRevision++;
 			}
@@ -10214,8 +12679,14 @@ export function createUi( ports: UiPorts ) {
 				next.entities.find( e => e.gid === next.gameplay?.localGid && e.appearanceState?.[2] === 1 )?.gid ?? 0 :
 				0;
 			if ( berserkGid !== berserkActor ) {
+				// A region change drops the local entity for a moment while the server's
+				// Berserk runs on: when it returns before the minute could have ended, the
+				// gauge resumes where it was instead of restarting full (port presentation).
+				const resumed = berserkGid && berserkLostAt >= 0 && now - berserkLostAt < BERSERK_RESUME_WINDOW_MS &&
+					berserkLostAt - berserkStarted < BERSERK_RESUME_ELAPSED_MS;
+				if ( !berserkGid ) berserkLostAt = now;
+				else if ( !resumed ) berserkStarted = now;
 				berserkActor = berserkGid;
-				berserkStarted = now;
 				dirty = true;
 			}
 			const nextBerserkFrame = berserkActor ? Math.floor( Math.min( 63000, now - berserkStarted ) / 50 ) : -1;
@@ -10387,6 +12858,15 @@ export function createUi( ports: UiPorts ) {
 			resurrectionPrompt.sync( proposer );
 			const instanceLeader = phase === "world" || retainedWorld ? next.gameplay?.social?.instance?.gid ?? 0 : 0;
 			instancePrompt.sync( instanceLeader );
+			const summonLeader = phase === "world" || retainedWorld ? next.gameplay?.social?.summonPrompt?.gid ?? 0 : 0;
+			partySummonPrompt.sync( summonLeader );
+			if ( partySummonHud.sync( phase === "world" || retainedWorld ? next.gameplay?.social : null ) ) {
+				dirty = true;
+			}
+			if ( partyRecallHud.sync( phase === "world" || retainedWorld ? next.gameplay?.social : null ) ) {
+				dirty = true;
+			}
+			if ( partyRecallHud.tick( uiNow ) ) dirty = true;
 			if ( phase !== "disconnected" ) disconnectPosition = null;
 			const gachaVisible = phase === "world" && !!next.gameplay?.gacha?.visible;
 			if ( gachaVisible && !gachaWasVisible ) {
@@ -10449,7 +12929,8 @@ export function createUi( ports: UiPorts ) {
 			else {
 				// 572770 reads the selected/dragged control; 561D50 checks the
 				// Item Mall child (69B2E0), not arbitrary nonmodal windows.
-				const blocked = !!(carriedItem || carriedShortcut), itemMallOpen = itemMall.isOpen();
+				const blocked = !!(carriedItem || carriedShortcut || carriedMacroPotion),
+					itemMallOpen = itemMall.isOpen();
 				if ( autoPotionInput.sync( blocked, itemMallOpen ) ) {
 					sendGameplay( { kind: "auto-potion-input", blocked, itemMallOpen } );
 				}
@@ -10463,6 +12944,120 @@ export function createUi( ports: UiPorts ) {
 				phase === "world" &&
 				uniqueRankHud.reconcile( next.gameplay, experimental.state().saved.uniqueDamageRank )
 			) dirty = true;
+			if ( phase === "world" ) {
+				// Port-only (#3531): the Unique Status alerts. The notify
+				// list belongs to the character in the world; a marked
+				// unique's spawn (and death, when allowed) raises the
+				// in-game line and, once the player allowed it on Save,
+				// the browser's notification. (The panel itself follows
+				// the menu's gating, like the Event Calendar's.)
+				uniqueStatusHud.attach( next.session?.character ?? "" );
+				const alertFlips = uniqueStatusHud.reconcile(
+					next.gameplay?.uniqueStatus,
+					experimental.state().saved.uniqueStatus
+				);
+				for ( const flip of alertFlips ) {
+					sendGameplay( {
+						kind: "local-notice",
+						notice: { key: "", value: 0, text: uniqueStatusAlertText( flip ) }
+					} );
+					notifyBrowserUnique( flip, uniqueStatusHud.savedSettings().browser );
+					dirty = true;
+				}
+			}
+			// Port-only (#3532): the calendar fetches only while its panel is open.
+			eventCalendar.frame( apiBase, Date.now(), panel === "Event Calendar" );
+			// Port-only (#4962): the changelog fetches only while its panel is open.
+			changelogHud.frame( Date.now(), panel === "Changelog" );
+			// Port-only (#3530): the honor window reads the worker's feed
+			// while the row is on; off, the feed is dropped.
+			jobHonor.reconcile(
+				phase === "world" ? next.gameplay?.jobHonor : null,
+				experimental.state().saved.jobHonor,
+				Date.now()
+			);
+			// The v1.188 Collection Book (#4898): the shard's snapshot and the
+			// published catalogue. With either missing the window is not
+			// offered and what it held is dropped.
+			if (
+				collectionBook.reconcile(
+					phase === "world" ? next.gameplay?.collectionBook : null,
+					hud.data()?.collectionBook ?? null
+				)
+			) dirty = true;
+			// Port-only (#3255): the attendance window reads the worker's
+			// feed while the row is on; off, the feed is dropped.
+			attendance.reconcile(
+				phase === "world" ? next.gameplay?.attendance : null,
+				experimental.state().saved.attendanceCalendar,
+				Date.now()
+			);
+			// Port-only (#3648): the Styria windows read the worker's
+			// feed; a fresh result opens its window once, and the
+			// manager's conversation opening raises the registration.
+			styria.reconcile(
+				phase === "world" ? next.gameplay?.styria : null,
+				phase === "world" ? next.gameplay?.styriaResult : null,
+				Date.now()
+			);
+			if ( styria.resultPending() ) {
+				styria.markResultShown();
+				if ( panel !== "Styria Clash" ) setPanel( "Styria Clash" );
+			}
+			const styriaChoicesNow = styriaConversationChoices(
+				phase === "world" ? next.gameplay?.npcConversation : undefined
+			);
+			const styriaConversationOpen = styriaChoicesNow.apply !== undefined ||
+				styriaChoicesNow.cancel !== undefined;
+			if ( styriaConversationOpen && !styriaConversationWasOpen && panel !== "Styria Clash" ) {
+				setPanel( "Styria Clash" );
+			}
+			styriaConversationWasOpen = styriaConversationOpen;
+			// Port-only (#3910): the arena windows read the worker's feed
+			// while the Experimental row is on. A page the feed opens (the
+			// armed match's rank, a fresh result) raises the panel; a panel
+			// the player closed closes its page.
+			{
+				const pageBefore = battleArena.state().page;
+				battleArena.reconcile(
+					phase === "world" && next.gameplay?.battleArenaOn === true ? next.gameplay.battleArena : null
+				);
+				const pageNow = battleArena.state().page;
+				if ( pageNow !== null && pageNow !== pageBefore ) {
+					if ( panel !== "Battle Arena" ) setPanel( "Battle Arena" );
+				} else if ( pageNow !== null && panel !== "Battle Arena" ) battleArena.close();
+			}
+			if ( phase === "signed-out" || phase === "character-select" ) serverEventHud.reset();
+			if ( phase === "world" ) {
+				const before = serverEventHud.shown();
+				serverEventHud.reconcile( next.gameplay?.serverEventGauge );
+				if ( serverEventHud.shown() !== before ) dirty = true;
+			}
+			// Port-only, not native (v1.696 interface, #5118): a skin switch closes the
+			// windows the skin redraws; they reopen in the other skin when opened again.
+			if ( v1696Windows.skinChanged() ) {
+				const skinPanel = panel === "Auto Potion" || panel === "Attendance Calendar" || panel === "Guild" ||
+					panel === "Blocking";
+				if ( skinPanel && setPanel( "" ) ) dirty = true;
+				// The About editor and its pages live in the later
+				// interface (#3917): a skin switch closes the editor
+				// and returns the guild window to its first tab, so
+				// the v1.150 window never inherits a later tab.
+				if ( !skin.v1696() && guildTab > 5 ) guildTab = 0;
+				guildIntroduceOpen = false;
+				if ( sroMacroHud.state().window !== "none" ) {
+					sroMacroHud.close();
+					dirty = true;
+				}
+			}
+			// Port-only (#3907): the macro windows close with the row or the world.
+			if ( sroMacroHud.state().window !== "none" ) {
+				sroMacroHud.reconcile(
+					phase === "world" ? next.gameplay?.sroMacro : undefined,
+					experimental.state().saved.sroMacro
+				);
+				if ( sroMacroHud.state().window === "none" ) dirty = true;
+			}
 			// Port-only (#3529): the market closes with the world, or when the
 			// shard does not run it; a write's answer refreshes what it changed.
 			if ( marketHud.isOpen() && (phase !== "world" || next.gameplay?.consignment !== true) ) {
@@ -10525,27 +13120,40 @@ export function createUi( ports: UiPorts ) {
 					persistWindowPositions();
 					guildWarHud.reset( true );
 					uniqueRankHud.reset();
+					uniqueStatusHud.reset();
+					uniqueHistoryHud.reset();
+					dynamicRankingHud.reset();
+					titleWindowHud.reset();
+					eventCalendar.reset();
+					changelogHud.reset();
+					jobHonor.reset();
+					attendance.reset();
+					styria.reset();
+					battleArena.reset();
+					collectionBook.reset();
+					styriaConversationWasOpen = false;
+					sroMacroHud.reset();
 					windowPlacement.reset();
 					itemMall.reset();
 					carriedShortcut = null;
+					carriedMacroPotion = null;
 					if ( panel === "Option" ) audioPreference( audioSaved, false );
 					chatFeedbackObserved = -1;
 					focusRequest = undefined;
 					speech.reset();
 					academyWasVisible = false;
 					academyHud.reset();
-					rememberedMainPopup = "Character";
+					mainPopupHud.remember( "Character" );
 					chatScroll.reset();
 					statusScroll.reset();
-					chatHidden = false;
-					whispersOpen = false;
-					statusFilterOpen = false;
-					minimapZoom = minimapTarget = 160;
-					minimapLast = null;
-					abilityDetails = false;
-					chatRows = 2;
+					chatHud.state().chatHidden = false;
+					chatHud.state().whispersOpen = false;
+					chatHud.state().statusFilterOpen = false;
+					minimapHud.reset();
+					playerGaugeHud.resetAbilityDetails();
+					chatHud.state().chatRows = 2;
 					chatTab = 0;
-					statusRows = 2;
+					chatHud.state().statusRows = 2;
 					mapHud.reset();
 					guideObserved = 0;
 					guideRequested = 0;
@@ -10580,7 +13188,7 @@ export function createUi( ports: UiPorts ) {
 					confirmSocial = "";
 					selectedSkill = 0;
 					skillPage = 0;
-					hotbarPage = 0;
+					hotbarHud.setPage( 0 );
 					trainingMode = false;
 					clearHotbar = false;
 					selectedQuest = 0;
@@ -10588,7 +13196,7 @@ export function createUi( ports: UiPorts ) {
 					minimapQueryKey = "";
 					confirmAbandon = false;
 					questPage = 0;
-					chatPage = 0;
+					chatHud.state().chatPage = 0;
 					chatText = "";
 					chatTarget = "";
 					inventoryPage = 0;
@@ -10605,7 +13213,11 @@ export function createUi( ports: UiPorts ) {
 					guideX = Math.trunc( next.width / 2 ) - 210;
 					guideY = Math.trunc( next.height / 2 ) - 226;
 				}
-				const extended = hud.data()?.extended[Number( extVertical ) * 2 + Number( extDouble )];
+				const extended = hud.data()
+					?.extended[
+						Number( extendedQuickslotHud.state().extVertical ) * 2 +
+						Number( extendedQuickslotHud.state().extDouble )
+					];
 				if ( extPosition && extended ) {
 					// 548490 sizes the widget root from header ID10, not the protruding slots.
 					const header = Object.values( extended ).find( node => node.id === 10 )!;
@@ -10699,13 +13311,14 @@ export function createUi( ports: UiPorts ) {
 				hover,
 				focus,
 				copy: hudCopy,
-				buttonFamily: hud.buttonFamily,
-				fitWindowLabels: () => experimental.state().saved.fitWindowLabels,
-				greyDisabledTabs: () => experimental.state().saved.greyDisabledTabs
+				buttonFamily: hud.buttonFamily
 			};
 			const itemSlots: ItemSlotContext = {
 				gameplay: next.gameplay,
-				gender: next.session?.characters?.find( row => row.name === next.session?.character )?.gender,
+				sex: wearerSex(
+					next.gameplay?.localSex,
+					next.session?.characters?.find( row => row.name === next.session?.character )?.gender
+				),
 				simulationTimeMs: next.simulationTimeMs ?? 0,
 				warningPhase: equipmentWarningPhase,
 				iconPath,
@@ -10725,14 +13338,16 @@ export function createUi( ports: UiPorts ) {
 			// always has). The underbar's scale is the width's (its art is
 			// exactly UNDERBAR_WIDTH wide), so the chat and the party reserve
 			// follow the scaled bar without waiting for its measurement.
-			const visibleChatRows = compact ? (compact.overlay === "chat" ? chatRows : 0) : chatRows,
+			const visibleChatRows = compact ?
+					(compact.overlay === "chat" ? chatHud.state().chatRows : 0) :
+					chatHud.state().chatRows,
 				chatStrip = compact && compact.overlay !== "chat" ?
 					0 :
 					visibleChatRows > 0 ?
 					CHAT_STRIP_FRAME + visibleChatRows * CHAT_STRIP_ROW :
 					CHAT_STRIP_INPUT;
 			const underbarScale = !compact && w < UNDERBAR_WIDTH ? w / UNDERBAR_WIDTH : 1,
-				underbarHeight = compact ? compact.bottom : UNDERBAR_HEIGHT * underbarScale;
+				underbarHeight = compact ? compact.bottom : underBarHud.height( false ) * underbarScale;
 			const partyFloor = compact ?
 				h - compact.bottom - chatStrip - PARTY_CHAT_GAP :
 				h - underbarHeight - chatStrip - PARTY_CHAT_GAP;
@@ -10950,7 +13565,7 @@ export function createUi( ports: UiPorts ) {
 						[ chrome.showHgp, ratios.hgp, "am_hgp", 56 ]
 					] as const;
 					for ( const [shown, ratio, name, dy] of gauges ) {
-						const path = "/assets/images/Media_extracted/interface/animal/" + name + ".png";
+						const path = nativeImage( "Media/interface/animal/" + name + ".ddj" );
 						const size = resources.size( path );
 						if ( !shown || ratio === null ) continue;
 						paths.push( path );
@@ -10974,7 +13589,10 @@ export function createUi( ports: UiPorts ) {
 						helpText: name,
 						rect: r,
 						kind: "button",
-						rightActivate: true
+						rightActivate: true,
+						// CIFCOSStatus's slot carries message 0x27 to the window it
+						// is released over; only a store reads it (5B6CA0).
+						draggable: true
 					} );
 				} );
 				const context = cosCommandContext(), record = context.record;
@@ -10989,7 +13607,7 @@ export function createUi( ports: UiPorts ) {
 						commands.length
 					) :
 					nativeLayout;
-				const animal = "/assets/images/Media_extracted/interface/animal/";
+				const animal = "Media/interface/animal/";
 				if ( cosHud.open() ) {
 					commands.forEach( ( command, i ) => {
 						const row = layout.rows[i]!, size = resources.size( row.frame );
@@ -11013,15 +13631,19 @@ export function createUi( ports: UiPorts ) {
 						} );
 					} );
 				}
-				const board = animal + "am_ctrl_tab.png", boardSize = resources.size( board );
+				const board = nativeImage( animal + "am_ctrl_tab.ddj" ), boardSize = resources.size( board );
 				paths.push( board );
 				if ( boardSize ) image( [ layout.board[0], layout.board[1], boardSize[0], boardSize[1] ], board );
 				// The control's rect comes from the base art and every state is
 				// requested up front: switching to a not-yet-loaded focus image
 				// must not drop the control under the cursor (it flickered).
 				const id = "cos-command-toggle",
-					base = animal + (cosHud.open() ? "am_ctrl_close" : "am_ctrl_open"),
-					states = [ base + ".png", base + "_focus.png", base + "_press.png" ],
+					base = animal + (cosHud.open() ? "am_ctrl_close" : "am_ctrl_open") + ".ddj",
+					states = [
+						nativeImage( base ),
+						nativeImageState( base, "_focus" ),
+						nativeImageState( base, "_press" )
+					],
 					wanted = states[pressed === id && hover === id ? 2 : hover === id ? 1 : 0]!,
 					toggle = resources.has( wanted ) ? wanted : states[0]!,
 					toggleSize = resources.size( states[0]! );
@@ -11043,20 +13665,7 @@ export function createUi( ports: UiPorts ) {
 				key: readonly unknown[],
 				build: () => void
 			) {
-				const product = cache.read( key, () => {
-					const q = quads.length, c = controls.length, b = blocks.length, p = paths.length;
-					build();
-					return {
-						quads: quads.splice( q ),
-						controls: controls.splice( c ),
-						blocks: blocks.splice( b ),
-						paths: paths.splice( p )
-					};
-				} );
-				quads.push( ...product.quads );
-				controls.push( ...product.controls );
-				blocks.push( ...product.blocks );
-				paths.push( ...product.paths );
+				return hudDraw.retainedHud( drawFrame, cache, key, build );
 			}
 			/*
 			================
@@ -11071,21 +13680,7 @@ export function createUi( ports: UiPorts ) {
 				oy: number,
 				fraction: number
 			) {
-				const value = gauges.read( slot, identity, fraction );
-				if ( !node.texture ) return;
-				paths.push( node.texture );
-				if ( resources.has( node.texture ) ) {
-					quads.push(
-						...gaugeFill(
-							authoredRect( node, ox, oy ),
-							node.uv,
-							node.texture,
-							value.current,
-							value.target,
-							full
-						)
-					);
-				}
+				return hudDraw.authoredGauge( drawFrame, slot, identity, node, ox, oy, fraction );
 			}
 			/*
 			================
@@ -11155,8 +13750,14 @@ export function createUi( ports: UiPorts ) {
 			function drawTransientBanners( top?: number ) {
 				// Port-only (#1976): only a seal drop's notice takes its
 				// tier's weight (noticeBannerRow); every other notice on
-				// this row keeps the native plate untouched.
-				const noticeRow = noticeBannerRow( notificationBanner );
+				// this row keeps the native plate untouched. A reinforcement
+				// success wears the later client's violet plate (#3260)
+				// while its art is published, on the same notice row as
+				// every other line (NOTICE_ROW_Y).
+				const noticeRow = noticeBannerRow(
+					notificationBanner,
+					centreBannerPaths.every( p => !!resources.size( p ) )
+				);
 				const rows = [
 					{
 						value: uniqueBanner.value( hudCopy ),
@@ -11171,7 +13772,7 @@ export function createUi( ports: UiPorts ) {
 						value: notificationBanner.value( hudCopy ),
 						alpha: notificationBanner.alpha(),
 						paths: noticeRow.paths,
-						y: 100,
+						y: noticeRow.y,
 						color: noticeRow.color,
 						textRgb: noticeRow.textRgb,
 						frame: noticeRow.frame
@@ -11188,6 +13789,9 @@ export function createUi( ports: UiPorts ) {
 				];
 				if ( top !== undefined ) rows.sort( ( a, b ) => a.y - b.y );
 				let bottom = top ?? 0;
+				// The centre plate's art loads ahead of the first success
+				// line, the way the notice art does through its own row.
+				paths.push( ...centreBannerPaths );
 				for ( const row of rows ) {
 					paths.push( ...row.paths );
 					if ( row.alpha <= 0 ) continue;
@@ -11383,7 +13987,7 @@ export function createUi( ports: UiPorts ) {
 					...(native ?
 						{
 							textInsets: node.client,
-							textAlign: hAlign === 2 ? "right" : hAlign === 1 ? "center" : "left"
+							textAlign: authoredEditAlign( hAlign )
 						} :
 						{})
 				} );
@@ -11746,52 +14350,53 @@ export function createUi( ports: UiPorts ) {
 			}
 			/*
 			================
+			inventorySortButton
+
+			Port-only, not native (SRO_INVENTORY_SORT): the sort
+			button of a container's window, left of its close button at
+			(closeX, closeY). It shows pressed while that container is sorted
+			and is disabled while any is. The control is placed whether or not
+			the art has loaded, so it never drops from under the cursor.
+			================
+			*/
+			function inventorySortButton(
+				closeX: number,
+				closeY: number,
+				container: import("@/engine/contracts/gameplay").InventorySortContainer
+			) {
+				if ( !view?.gameplay?.inventorySort ) return;
+				const id = INVENTORY_SORT_ID + container,
+					running = view?.gameplay?.inventorySorting,
+					sorting = running === container,
+					face = INVENTORY_SORT_FACES[sorting || (pressed === id && hover === id) ? 2 : hover === id ? 1 : 0],
+					r: UiRect = [
+						closeX - INVENTORY_SORT_CLOSE_GAP - INVENTORY_SORT_SIZE,
+						closeY,
+						INVENTORY_SORT_SIZE,
+						INVENTORY_SORT_SIZE
+					];
+				paths.push( ...INVENTORY_SORT_FACES );
+				const drawn = resources.has( face ) ? face : INVENTORY_SORT_FACES[0];
+				if ( resources.has( drawn ) ) image( r, drawn );
+				blocks.push( r );
+				controls.push( { id, label: "Sort", rect: r, kind: "button", disabled: running !== undefined } );
+			}
+			/*
+			================
 			mainPopup
 			================
 			*/
 			function mainPopup( page: MainPopupPage, popup: ReturnType<typeof mainPopupGeometry> ) {
-				const main = hud.data()!.windows.ifmainpopup!;
-				const { caption, backing, frame } = popup, [px, py] = frame;
-				blocks.push( frame );
-				quads.push(
-					...frameRing( frame, FRAME, PARTS.map( p => resources.size( FRAME + p + ".png" ) ), full )
-				);
-				controls.push( {
-					id: "main-popup-drag",
-					label: hudCopy( caption ),
-					kind: "button",
-					draggable: true,
-					rect: [ px + 10, py, 367, 34 ]
-				} );
-				closeButton(
-					px + 362,
-					py + 10,
-					page === "Inventory" && panel !== "Inventory" ? "companion-close" : panelCloseId( page )
-				);
-				quads.push(
-					...text.quads( hudCopy( caption ), [ px + 10, py + 12, 367, 12 ], full, white, {
-						hAlign: 1,
-						vAlign: 0
-					} )
-				);
-				authoredImage( main.GDR_MAINPOPUP_LEFT_DECO_STATIC!, px, py );
-				if ( backing ) authoredImage( backing, px, py );
-				for (
-					const [name, destination] of [
-						[ "CHAR", "Character" ],
-						[ "INV", "Inventory" ],
-						[ "SKILL", "Skills" ],
-						[ "ACT", "Actions" ],
-						[ "PARTY", "Party" ],
-						[ "QUEST", "Quests" ],
-						[ "APPRENTICE", "Academy" ]
-					] as const
-				) authoredButton( main["GDR_BTN_" + name]!, px, py, "select-window:" + destination, destination );
+				hudView.panel = panel;
+				hudView.hudData = hud.data();
+				hudView.inventorySortButton = inventorySortButton;
+				mainPopupHud.draw( drawFrame, hudView, page, popup );
 			}
 			const x = Math.max( 0, Math.round( (w - 380) / 2 ) ), y = Math.max( 0, Math.round( (h - 520) / 2 ) );
 			const operationStatus = next.frontend?.creation?.status ?? next.frontend?.status;
 			diagnosticError = next.worldError ?? next.resourceError ?? next.session?.error ?? game?.error ??
-				game?.chat?.error ?? next.frontend?.error ?? guideResources.error() ?? minimapResources.error() ??
+				game?.chat?.error ?? next.frontend?.error ?? guideResources.error() ?? resLayoutResources.error() ??
+				minimapResources.error() ??
 				hud.error() ?? text.error() ?? resources.error() ?? null;
 			// CPSTitle 73E7B0 replaces timer 1000 with a 15000 ms deadline. A camera
 			// phase never renews it; 7425E0 retires the title process after its fade.
@@ -11835,8 +14440,10 @@ export function createUi( ports: UiPorts ) {
 				const f = next.frontend!;
 				request = {
 					key: f.phase + ":" + f.generation,
-					background: ROOT + "interface/loading/loading_charactercustom" +
-						(f.phase === "loading-create" && f.race === 1 ? "" : "_europe") + ".png",
+					background: nativeImage(
+						ROOT + "interface/loading/loading_charactercustom" +
+							(f.phase === "loading-create" && f.race === 1 ? "" : "_europe") + ".ddj"
+					),
 					progress: f.loadingProgress ?? 0,
 					complete: false,
 					startup: f.phase === "loading-title",
@@ -11875,7 +14482,7 @@ export function createUi( ports: UiPorts ) {
 				const dock = phase === "character-select" || phase === "loading-roster";
 				request = {
 					key: dock ? "awaiting-dock" : "awaiting-title",
-					background: ROOT + "interface/loading/loading_charactercustom_europe.png",
+					background: nativeImage( ROOT + "interface/loading/loading_charactercustom_europe.ddj" ),
 					progress: 0,
 					complete: false,
 					startup: !dock,
@@ -11892,7 +14499,14 @@ export function createUi( ports: UiPorts ) {
 			const worldVisible = (phase === "world" || retainedWorld) && !loading && next.worldReady &&
 				(!next.frontend || next.frontend.phase === "world");
 			worldShown = worldVisible;
-			if ( !(phase === "world" || retainedWorld) ) windowWarm.reset();
+			// Port-only (#3925): the maintenance notice reads the schedule
+			// only while the title screens are up and its row is on.
+			const noticeOn = experimental.state().saved.maintenanceNotice;
+			maintenanceHud.frame( apiBase, now, noticeOn && !worldVisible );
+			const maintenanceLine = noticeOn ? maintenanceHud.notice() ?? undefined : undefined;
+			if ( !(phase === "world" || retainedWorld) ) {
+				windowWarm.reset();
+			}
 			// One unseen window build per idle frame; see window-warm.ts.
 			const warming = windowWarm.begin(
 				worldVisible && !!hud.data() && !!game?.progression && panel === "" && !carriedItem && !shopOpenRequest
@@ -11904,6 +14518,9 @@ export function createUi( ports: UiPorts ) {
 				if ( warming === "Skills" ) windowWarm.add( skillWindowWarmPaths() );
 			}
 			if ( worldVisible && hud.data() ) {
+				// Every window's declared chrome joins the session demand at
+				// world entry (#5467): no first open decodes its own art.
+				windowWarm.declare( windowWarmArt( hud.data()!.actions ) );
 				if ( chatFeedbackObserved < 0 ) {
 					chatFeedbackObserved = Math.max(
 						0,
@@ -11939,7 +14556,8 @@ export function createUi( ports: UiPorts ) {
 							offset: serverOffset,
 							now,
 							message: error,
-							credentialsLocked: loginReplyPending || phase === "authenticating"
+							credentialsLocked: loginReplyPending || phase === "authenticating",
+							notice: maintenanceLine
 						},
 						roster,
 						selectedCharacter
@@ -11971,7 +14589,8 @@ export function createUi( ports: UiPorts ) {
 						offset: serverOffset,
 						now,
 						message: error,
-						credentialsLocked: loginReplyPending || phase === "authenticating"
+						credentialsLocked: loginReplyPending || phase === "authenticating",
+						notice: maintenanceLine
 					},
 					roster,
 					selectedCharacter
@@ -11987,582 +14606,46 @@ export function createUi( ports: UiPorts ) {
 				blocks.push( full );
 				rect( full, [ 0, 0, 0, 1 ] );
 			} else {
-				const gauge = next.berserkGauge;
 				const character = roster.find( c => c.name === next.session?.character ), hudData = hud.data();
-				if ( compact && hudData ) {
-					const player = hudData.root.GDR_PLAYER_MINI_INFO!.rect;
-					targetBottom = player[1] + player[3] + 4;
-				}
-				if ( hudData ) {
-					const hpMax = game?.progression?.stats?.maxHp ?? local?.maxHp ?? character?.maxHp,
-						mpMax = game?.progression?.stats?.maxMp ?? local?.maxMp ?? character?.maxMp;
-					const protection = shieldGauge(
-						next.entities.find( e => e.gid === game?.localGid ),
-						(local?.hp ?? 0) / Math.max( 1, hpMax ?? 1 ),
-						next.simulationTimeMs ?? 0
-					);
-					const warning = (options.hpWarning && vitalWarning( local?.hp, hpMax )) ||
-						(options.mpWarning && vitalWarning( local?.mp, mpMax ));
-					cautionVisible = !!warning;
-					const hpGauge = gauges.read(
-							"mini-hp",
-							game?.localGid ?? 0,
-							protection.health,
-							"empty"
-						),
-						mpGauge = gauges.read(
-							"mini-mp",
-							game?.localGid ?? 0,
-							(local?.mp ?? 0) / Math.max( 1, mpMax ?? 1 ),
-							"empty"
-						);
-					retainedHud( playerLayoutCache, [
-						hudData,
-						layoutResourcesRevision,
-						w,
-						h,
-						hover,
-						pressed,
-						focus,
-						abilityDetails,
-						options.hpWarning,
-						options.mpWarning,
-						warning ? Math.floor( now / 100 ) % 8 : -1,
-						local?.hp,
-						protection.amount,
-						protection.shield,
-						local?.mp,
-						hpMax,
-						mpMax,
-						hpGauge.current,
-						hpGauge.target,
-						mpGauge.current,
-						mpGauge.target,
-						game?.localGid,
-						game?.target === game?.localGid,
-						game?.fortress,
-						// GDR_PMI_PK and its tooltip (6B5150).
-						game?.pkStatus,
-						game?.social?.guild,
-						game?.guide?.country,
-						next.session?.character,
-						game?.progression?.level ?? character?.level,
-						game?.progression?.statPoints,
-						gauge?.displayed,
-						berserkActor,
-						berserkFrame,
-						...(abilityDetails ? Object.values( game?.progression?.stats ?? {} ) : [])
-					], () => {
-						const root = hudData.root.GDR_PLAYER_MINI_INFO!, p = hudData.player, [px, py] = root.rect;
-						authoredImage( root, 0, 0 );
-						blocks.push( authoredRect( root, 0, 0 ) );
-						// GDR_PMI_SELECT (ID 200) frames the whole panel while the local
-						// character is the target, as GDR_QPS_SELECT frames a party slot.
-						if ( game?.localGid && game.target === game.localGid ) {
-							authoredImage( p.GDR_PMI_SELECT!, px, py );
-						}
-						// Clicking the panel anywhere but its buttons selects your own
-						// character, so a targeted buff or heal can be aimed at yourself.
-						// The buttons are pushed after this control and sit above it.
-						if ( game?.localGid ) {
-							controls.push( {
-								id: "self-target",
-								label: "Select yourself",
-								kind: "button",
-								rect: authoredRect( root, 0, 0 )
-							} );
-						}
-						for ( const vital of [ "HP", "MP" ] as const ) {
-							const current = vital === "HP" ? local?.hp : local?.mp,
-								max = vital === "HP" ?
-									(game?.progression?.stats?.maxHp ?? local?.maxHp ?? character?.maxHp) :
-									(game?.progression?.stats?.maxMp ?? local?.maxMp ?? character?.maxMp);
-							if ( current !== undefined && max !== undefined ) {
-								const node = p["GDR_PMI_GAUGE_" + vital]!,
-									path = ROOT + "interface/playerminiinfo/pmi_" + vital.toLowerCase() + ".png",
-									value = vital === "HP" ? hpGauge : mpGauge;
-								paths.push( path );
-								if ( resources.has( path ) ) {
-									quads.push(
-										...gaugeFill(
-											authoredRect( node, px, py ),
-											node.uv,
-											path,
-											value.current,
-											value.target,
-											full
-										)
-									);
-								}
-								if ( vital === "HP" && protection.shield > 0 ) {
-									const r = authoredRect( node, px, py );
-									quads.push(
-										...shieldGaugeFill( [
-											r[0] + r[2] * protection.start,
-											r[1],
-											r[2] * protection.shield,
-											r[3]
-										], full )
-									);
-								}
-								const hpText = `${Math.max( 0, Math.min( current, max ) )} / ${max}`;
-								if ( vital === "HP" && protection.shield > 0 ) {
-									authoredText(
-										{ ...p["GDR_PMI_TXT_HP"]!, color: [ 0, 0, 0, 1 ] },
-										px + 1,
-										py + 1,
-										hpText
-									);
-								}
-								authoredText( p["GDR_PMI_TXT_" + vital]!, px, py, hpText );
-							}
-						}
-						// Native caution atlas: eight 128x32 cells, four columns, 100ms per cell.
-						for ( const vital of [ "HP", "MP" ] as const ) {
-							const hp = vital === "HP",
-								node = p["GDR_PMI_EFFECT_" + vital]!,
-								current = hp ? local?.hp : local?.mp,
-								max = hp ?
-									(game?.progression?.stats?.maxHp ?? local?.maxHp ?? character?.maxHp) :
-									(game?.progression?.stats?.maxMp ?? local?.maxMp ?? character?.maxMp);
-							paths.push( node.texture );
-							if (
-								(hp ? options.hpWarning : options.mpWarning) && vitalWarning( current, max ) &&
-								resources.has( node.texture )
-							) {
-								const frame = Math.floor( now / 100 ) % 8;
-								rect( authoredRect( node, px, py ), white, node.texture, [
-									(frame % 4) / 4,
-									Math.floor( frame / 4 ) / 2,
-									.25,
-									.5
-								] );
-							}
-						}
-						authoredImage( p.GDR_PMI_PICTURE!, px, py, PICTURE_CLIP_PLAYER );
-						if ( game?.localGid ) {
-							const picture = authoredRect( p.GDR_PMI_PICTURE!, px, py );
-							quads.push( {
-								portraitGid: game.localGid,
-								texture: "__portrait",
-								rect: picture,
-								uv: [ 0, 0, 1, 1 ],
-								color: white,
-								clip: full,
-								mask: pictureClip( PICTURE_CLIP_PLAYER, picture )
-							} );
-						}
-						const country = game?.guide?.country;
-						if ( country === 0 || country === 1 ) {
-							authoredImage(
-								p.GDR_PMI_RACE_MARK!,
-								px,
-								py,
-								ROOT + "interface/ifcommon/com_kindred_" + (country === 0 ? "china" : "europe") + ".png"
-							);
-						}
-						authoredButton(
-							p.GDR_PMI_BTN_CINFO!,
-							px,
-							py,
-							"ability-details",
-							hudCopy( "UIIT_STT_CHARACTER_ABILITY_VIEW_OFF" ) || "See/hide major ability"
-						);
-						if ( abilityDetails ) {
-							authoredImage( p.GDR_PMI_STA_CINFOBG!, px, py );
-							blocks.push( authoredRect( p.GDR_PMI_STA_CINFOBG!, px, py ) );
-							const stats = game?.progression?.stats,
-								values = stats ?
-									playerAbilityValues( stats, game?.progression?.level ?? character?.level ?? 1 ) :
-									{};
-							for (
-								const key of [
-									"STR",
-									"INT",
-									"PHYATT",
-									"MAGATT",
-									"PHYDEF",
-									"MAGDEF",
-									"HIT",
-									"PARRY",
-									"PHYBAL",
-									"MAGBAL"
-								]
-							) {
-								const node = p["GDR_PMI_TXT_" + key];
-								if ( node ) authoredText( node, px, py, hudCopy( node.text ) || node.text );
-								const value = values[key + "DAT"];
-								if ( value !== undefined ) {
-									authoredText( p["GDR_PMI_TXT_" + key + "DAT"]!, px, py, value );
-								}
-							}
-						}
-						// 6B5150: GDR_PMI_PK shows while any PK counter is non-zero.
-						const pkTip = game?.pkStatus && pkStatusTooltip( game.pkStatus, hudCopy );
-						if ( pkTip && p.GDR_PMI_PK ) {
-							authoredImage( p.GDR_PMI_PK, px, py, ROOT + "icon/etc/stwin_pk.png" );
-							const rect = authoredRect( p.GDR_PMI_PK, px, py );
-							controls.push( { id: "GDR_PMI_PK", kind: "region", label: pkTip, helpText: pkTip, rect } );
-							blocks.push( rect );
-						}
-						if ( game?.fortress ) {
-							for (
-								const indicator of fortressMiniIndicators(
-									game.fortress,
-									!!game.social?.guild,
-									hudCopy
-								)
-							) {
-								const node = p[indicator.control];
-								if ( !node ) continue;
-								authoredImage( node, px, py, indicator.image ?? node.texture );
-								const rect = authoredRect( node, px, py );
-								controls.push( {
-									id: indicator.control,
-									kind: "region",
-									label: indicator.text,
-									helpText: indicator.text,
-									rect
-								} );
-								blocks.push( rect );
-							}
-						}
-						authoredText( p.GDR_PMI_TXT_ID!, px, py, next.session?.character ?? "" );
-						const level = game?.progression?.level ?? character?.level;
-						if ( level !== undefined ) {
-							authoredText(
-								p.GDR_PMI_TXT_LEVEL!,
-								px,
-								py,
-								(hudCopy( "UIIT_STT_LV_LEVEL" ) || "Lv %d").replace( "%d", String( level ) )
-							);
-						}
-						if ( berserkActor ) {
-							const animation = berserkHud( now - berserkStarted ),
-								burn = ROOT + "interface/playerminiinfo/pmi_jahwan_burn.png",
-								size = resources.size( burn );
-							paths.push( burn );
-							for ( let i = 0; i < 5; i++ ) {
-								const circle = p["GDR_PMI_CIRCLE" + i]!;
-								if ( resources.has( circle.texture ) && animation.circles[i]! > 0 ) {
-									rect(
-										authoredRect( circle, px, py ),
-										[ 1, 1, 1, animation.circles[i]! ],
-										circle.texture,
-										circle.uv
-									);
-								}
-								if ( size && animation.fire[i]! > 0 ) {
-									const frame = (animation.frame + i * 2) % 12, columns = Math.floor( size[0] / 16 );
-									rect(
-										authoredRect( p["GDR_PMI_DECO_HWAN_SLOT" + i]!, px, py ),
-										[ 1, 1, 1, animation.fire[i]! ],
-										burn,
-										[
-											(frame % columns) * 16 / size[0],
-											Math.floor( frame / columns ) * 28 / size[1],
-											16 / size[0],
-											28 / size[1]
-										]
-									);
-								}
-							}
-							for ( const name of [ "GDR_PMI_HWAN_EFF_FACE", "GDR_PMI_HWAN_EFF_GLOW" ] ) {
-								const n = p[name]!;
-								if ( resources.has( n.texture ) && animation.glow > 0 ) {
-									rect( authoredRect( n, px, py ), [ 1, 1, 1, animation.glow ], n.texture, n.uv );
-								}
-							}
-						} else {for ( let i = 0; i < Math.min( 5, gauge?.displayed ?? 0 ); i++ ) {
-								authoredImage( p["GDR_PMI_CIRCLE" + (4 - i)]!, px, py );
-							}}
-						if (
-							gauge?.displayed === 5 &&
-							next.entities.find( e => e.gid === game?.localGid )?.appearanceState?.[2] !== 1
-						) authoredButton( p.GDR_PMI_BTN_JAHWAN!, px, py, "berserk", "Berserk" );
-						if ( (game?.progression?.statPoints ?? 0) > 0 ) {
-							authoredButton(
-								p.GDR_PMI_BTN_STATUP!,
-								px,
-								py,
-								"select-window:Character-stats",
-								"Character"
-							);
-						}
-					} );
-				}
-				// CIFPetMiniInfo (6B3AD0 / 6B34C0): the attack pet's panel, child 100
-				// of the player mini window.
-				const attackCosGid = game?.cosRecords?.find( r => cosClass( r.band ) === COS_CLASS_ATTACK )?.gid;
-				const pet = hudData && game ?
-					petMiniInfo(
-						game.cosRecords,
-						hudData.cosReferences,
-						game.petTraining,
-						attackCosGid !== undefined ?
-							next.entities.find( e => e.gid === attackCosGid )?.petResolve :
-							undefined,
-						next.simulationTimeMs ?? 0
-					) :
-					null;
-				const petPanel = hudData?.player.GDR_PMI_PET_MINI_INFO, petLayout = hudData?.windows.ifpetminiinfo;
-				if ( hudData && pet && petPanel && petLayout ) {
-					if ( compact ) {
-						const player = hudData.root.GDR_PLAYER_MINI_INFO!.rect;
-						const petBounds = authoredRect( petPanel, player[0], player[1] );
-						targetBottom = Math.max( targetBottom, petBounds[1] + petBounds[3] + 4 );
-					}
-					if ( experimental.state().saved.petClickOpensWindow ) {
-						const player = hudData.root.GDR_PLAYER_MINI_INFO!.rect;
-						controls.push( {
-							id: "pet-mini-open",
-							label: pet.name?.length ? pet.name : hudCopy( "UIIT_STT_COSNEWUI_TITLE" ),
-							kind: "button",
-							rect: authoredRect( petPanel, player[0], player[1] )
-						} );
-					}
-					const [px, py] = hudData.root.GDR_PLAYER_MINI_INFO!.rect,
-						hpPath = ROOT + "interface/playerminiinfo/pmi_pet_hp.png",
-						hgpPath = ROOT + "interface/playerminiinfo/pmi_pet_hgp.png",
-						facePath = PICTURE_CLIP_PET,
-						icon = iconPath( pet.icon ),
-						protection = shieldGauge(
-							next.entities.find( e => e.gid === pet.gid ),
-							pet.hp ?? 0,
-							next.simulationTimeMs ?? 0
-						),
-						hpGauge = gauges.read( "pet-mini-hp", pet.gid, protection.health, "empty" ),
-						hgpGauge = gauges.read( "pet-mini-hgp", pet.gid, pet.hgp, "empty" ),
-						cautionFrame = pet.caution ? Math.floor( now / 100 ) % 8 : -1,
-						petControlStart = controls.length;
-					retainedHud( petLayoutCache, [
-						hudData,
-						layoutResourcesRevision,
-						pet.gid,
-						pet.name,
-						pet.level,
-						protection.amount,
-						protection.shield,
-						icon,
-						hpGauge.current,
-						hpGauge.target,
-						hgpGauge.current,
-						hgpGauge.target,
-						cautionFrame,
-						petBuffState,
-						game?.skillCatalog
-					], () => {
-						authoredImage( petPanel, px, py );
-						const [qx, qy] = authoredRect( petPanel, px, py );
-						blocks.push( authoredRect( petPanel, px, py ) );
-						// 6B3760 backs the picture with pmi_pet_face, an opaque black disc,
-						// and 6B3AD0 sets the icon drawn over it, as the player window's
-						// portrait sits over pmi_face. Drawn last, the disc hid the icon.
-						authoredImage( petLayout.GDR_PET_MINI_PICTURE!, qx, qy, facePath );
-						if ( icon ) {
-							paths.push( icon );
-							if ( resources.has( icon ) ) {
-								const picture = authoredRect( petLayout.GDR_PET_MINI_PICTURE!, qx, qy );
-								quads.push( {
-									rect: picture,
-									texture: icon,
-									uv: [ 0, 0, 1, 1 ],
-									color: white,
-									clip: full,
-									mask: pictureClip( facePath, picture )
-								} );
-							}
-						}
-						authoredText(
-							petLayout.GDR_PET_MINI_TXT_NAME!,
-							qx,
-							qy,
-							pet.name?.length ? pet.name : hudCopy( "UIIT_STT_COSNEWUI_TITLE" )
-						);
-						authoredText(
-							petLayout.GDR_PET_MINI_TXT_LEVEL!,
-							qx,
-							qy,
-							hudCopy( "UIIT_STT_LV_LEVEL" ).replace( "%d", String( pet.level ) )
-						);
-						// A zero-size CIFGauge takes its texture's size (112x8).
-						for (
-							const [node, path, value] of [
-								[ petLayout.GDR_PET_MINI_GAUGE_HP!, hpPath, hpGauge ],
-								[ petLayout.GDR_PET_MINI_GAUGE_HGP!, hgpPath, hgpGauge ]
-							] as const
-						) {
-							paths.push( path );
-							if ( !resources.has( path ) ) continue;
-							const size = resources.size( path ), [gx, gy] = authoredRect( node, qx, qy );
-							if ( !size ) continue;
-							const [gw, gh] = size;
-							quads.push(
-								...gaugeFill( [ gx, gy, gw, gh ], node.uv, path, value.current, value.target, full )
-							);
-							if ( path === hpPath && protection.shield > 0 ) {
-								quads.push(
-									...shieldGaugeFill(
-										[ gx + gw * protection.start, gy, gw * protection.shield, gh ],
-										// Retail 112x8 texture: 3px transparent padding plus a 1px black frame.
-										[ gx + 1, gy + 1, gw - 5, gh - 5 ]
-									)
-								);
-							}
-						}
-						// Native caution atlas: eight 128x32 cells, four columns, 100ms per cell.
-						const caution = petLayout.GDR_PET_MINI_EFFECT_HP!;
-						paths.push( caution.texture );
-						if ( cautionFrame >= 0 && resources.has( caution.texture ) ) {
-							rect( authoredRect( caution, qx, qy ), white, caution.texture, [
-								(cautionFrame % 4) / 4,
-								Math.floor( cautionFrame / 4 ) / 2,
-								.25,
-								.5
-							] );
-						}
-						// 6B3A00 / 6B3920: GDR_PET_MINI_BUFF (child 30, 7x17, 14x14, 1+1 rows).
-						// Both pass NULL (0) as the CICharactor* to AddAbnormal / OnTickAndRender,
-						// so abnormal cells carry no grade.
-						if ( petLayout.GDR_PET_MINI_BUFF ) {
-							const buff = authoredRect( petLayout.GDR_PET_MINI_BUFF, qx, qy );
-							buffViewer(
-								"pet-buff:",
-								buffViewerIcons(
-									petBuffViewer(),
-									petBuffState,
-									pet.gid,
-									skillsOf( game?.skillCatalog ),
-									{ unlevelled: true }
-								),
-								buff[0],
-								buff[1]
-							);
-						}
-					} );
-					if ( compact ) {
-						for ( let i = petControlStart; i < controls.length; i++ ) {
-							targetBottom = Math.max( targetBottom, controls[i]!.rect[1] + controls[i]!.rect[3] + 4 );
-						}
-					}
-				}
-				if ( hudData && game && hudData.root.GDR_MAGICSTATEBOARD ) {
-					const origin = authoredRect( hudData.root.GDR_MAGICSTATEBOARD, 0, 0 );
-					if ( game.buffSlots?.length ) paths.push( "/assets/images/Media_extracted/icon/buf_effect.png" );
-					const ownerPet = game.cosRecords?.some( pet => pet.gid === game.petTraining?.gid && pet.hp > 0 ) ?
-						game.petTraining :
-						undefined;
-					for (
-						const icon of buffBoard(
-							game,
-							next.simulationTimeMs ?? 0,
-							boardSuppressed,
-							ownerPet,
-							true,
-							hudCopy
-						)
-					) {
-						if ( !icon.path ) continue;
-						const r: UiRect = [ origin[0] + icon.x, origin[1] + icon.y, 20, 20 ];
-						paths.push( icon.path );
-						if ( icon.departure ) {
-							const sprite = "/assets/images/Media_extracted/icon/buf_effect.png",
-								frame = icon.departure.frame;
-							paths.push( sprite );
-							const color = [ 1, 1, 1, icon.departure.alpha ] as const;
-							if ( resources.has( icon.path ) ) rect( r, color, icon.path );
-							// 6E7B40: 50x52 cell from a 512x64 sheet, centered on the 20px slot.
-							if ( resources.has( sprite ) ) {
-								rect( [ r[0] - 15, r[1] - 16, 50, 52 ], color, sprite, [
-									frame * 50 / 512,
-									0,
-									50 / 512,
-									52 / 64
-								] );
-							}
-							blocks.push( r );
-							continue;
-						}
-						if ( resources.has( icon.path ) ) rect( r, white, icon.path, icon.uv );
-						if ( icon.ready ) {
-							const gold = [ 1, 0.78, 0.2, 1 ] as const;
-							for (
-								const edge of [
-									[ r[0] - 1, r[1] - 1, 22, 1 ],
-									[ r[0] - 1, r[1] + 20, 22, 1 ],
-									[ r[0] - 1, r[1], 1, 20 ],
-									[ r[0] + 20, r[1], 1, 20 ]
-								] as UiRect[]
-							) rect( edge, gold );
-						}
-						if ( icon.stack !== undefined ) {
-							const badges = petStackQuads( icon.stack, r, full );
-							for ( const quad of badges ) if ( quad.texture ) paths.push( quad.texture );
-							quads.push( ...badges );
-						}
-						if ( icon.suppressed ) {
-							for ( const layer of admittanceOverlay() ) {
-								paths.push( layer );
-								if ( resources.has( layer ) ) rect( r, white, layer );
-							}
-						}
-						controls.push( {
-							id: icon.id,
-							label: icon.label,
-							helpText: icon.helpText,
-							helpSource: icon.helpSource,
-							// A package slot is clicked open (6E2840, the board's
-							// vtable +0x70 left-button handler), as is the saved
-							// Academy buff's pass slot; the rest only hover.
-							kind: icon.id.startsWith( "count-job:" ) || icon.passBuff ? "button" : "region",
-							rightActivate: !!icon.cancel,
-							rect: r
-						} );
-						blocks.push( r );
-						// 6E7FA0 @0x6E7FE3 builds every gauge from one rect, {0, slot height, slot
-						// width, 4}, so the kind-3 slot's two controls overlay rather than stack:
-						// id 2 (+0x388) carries s_stateodd_time02_gauge and the primary window,
-						// id 3 (+0x38C) carries s_stateodd_time_gauge and the second window, and
-						// only the first control receives the s_stateodd_time backing.
-						if ( icon.fraction !== null ) {
-							const bg = buffTimerRoot + "s_stateodd_time.png", two = icon.secondary !== undefined;
-							const first = buffTimerRoot +
-								(two ? "s_stateodd_time02_gauge.png" : "s_stateodd_time_gauge.png");
-							const gauge: UiRect = [ r[0], r[1] + 20, 20, 4 ];
-							paths.push( bg, first );
-							if ( resources.has( bg ) ) rect( gauge, white, bg );
-							if ( resources.has( first ) && icon.fraction > 0 ) {
-								rect( [ gauge[0], gauge[1], 20 * icon.fraction, 4 ], white, first, [
-									0,
-									0,
-									icon.fraction,
-									1
-								] );
-							}
-							if ( two && icon.secondary !== null && icon.secondary !== undefined ) {
-								const second = buffTimerRoot + "s_stateodd_time_gauge.png";
-								paths.push( second );
-								if ( resources.has( second ) && icon.secondary > 0 ) {
-									rect( [ gauge[0], gauge[1], 20 * icon.secondary, 4 ], white, second, [
-										0,
-										0,
-										icon.secondary,
-										1
-									] );
-								}
-							}
-						}
-					}
-				}
-				if ( hudData && game?.flagWar?.timerEndsAt ) {
+				guideIconsHud.beginFrame( w );
+				hudView.hudData = hudData;
+				hudView.game = game;
+				hudView.compact = compact;
+				hudView.character = character;
+				hudView.next = next;
+				hudView.local = local;
+				hudView.options = options;
+				hudView.now = now;
+				hudView.layoutResourcesRevision = layoutResourcesRevision;
+				hudView.berserkActor = berserkActor;
+				hudView.berserkFrame = berserkFrame;
+				hudView.berserkStarted = berserkStarted;
+				hudView.petBuffState = petBuffState;
+				// Carry the upper HUD bottom and pet presence into the later target layout.
+				hudView.targetBottom = targetBottom;
+				hudView.cautionVisible = cautionVisible;
+				targetBottom = playerGaugeHud.draw( drawFrame, hudView );
+				cautionVisible = hudView.cautionVisible;
+				hudView.boardSuppressed = boardSuppressed;
+				hudView.simulationTimeMs = next.simulationTimeMs ?? 0;
+				buffBoardHud.draw( drawFrame, hudView );
+				// The plate's owner: the flag war's mission timer, or (port-only,
+				// #3910, the Experimental row) the Battle Arena's match clock,
+				// which the later client arms on the same CIFTimerWnd (VSRO
+				// 89FE64 on the begin, 89D1C4 on every match state).
+				const timerEndsAt = game?.flagWar?.timerEndsAt || game?.battleArena?.match?.timerEndsAt || 0;
+				if ( hudData && timerEndsAt ) {
 					const plate = hudData.windows.iftimerwnd;
 					if ( plate ) {
 						// CIFTimerWnd (ginterface GDR_TIMER_WND, iftimerwnd statics):
-						// the flag war timer's digits. The native red tint under a
-						// minute is mode-2 only (0x5184DD); the flag war arms
-						// mode 1, so the digits stay plain at every remainder.
-						const origin = authoredRect( hudData.root.GDR_TIMER_WND!, 0, 0 ),
-							reading = flagWarTimerReading( game.flagWar.timerEndsAt - quickslotTime );
+						// the timer's digits. The native red tint under a minute
+						// is mode-2 only (0x5184DD); neither the flag war nor the
+						// arena (VSRO 89FEA4 arms it without the mode setter)
+						// sets it, so the digits stay plain at every remainder.
+						// The viewport layout moves the plate beside the minimap
+						// (6A0BC0); the statics keep their offsets inside it.
+						const origin = timerPlateOrigin( w, authoredRect( hudData.root.GDR_TIMER_WND!, 0, 0 )[2] ),
+							reading = flagWarTimerReading( timerEndsAt - quickslotTime );
 						authoredImage(
 							plate.GDR_TIMER_MIN_0_STA!,
 							origin[0],
@@ -12598,504 +14681,36 @@ export function createUi( ports: UiPorts ) {
 						);
 					}
 				}
-				if ( hudData && game?.social?.leader ) {
-					const origin = authoredRect( hudData.root.GDR_QUICKPARTYBOARD!, 0, 0 ),
-						slot = hudData.windows.ifquickpartyslot!,
-						localPose = partyLocalPose( game, next.entities );
-					for ( const shadeImage of partyShadeImages() ) paths.push( ROOT + shadeImage );
-					// Port-only, not native: at the original's smallest screen mode and
-					// above, the board wraps exactly as authored. Below it the fixed
-					// 230px bottom reserve would wrap every row into its own column
-					// marching across the screen, so the board is placed without its
-					// buff rows in a bounded left band and scaled into it.
-					const nativeBoard = !compact && h >= DESKTOP_HEIGHT;
-					let partyMark: readonly [number, number, number] | null = null,
-						partyTop = origin[1],
-						partyHeight = 0,
-						partyWidth = 0;
-					let rows: ReturnType<typeof partyOverlay>;
-					if ( nativeBoard ) {
-						rows = partyOverlay( game, next.entities, h, origin[0], origin[1], options.partyBuffs );
-					} else {
-						const bandWidth = Math.min( w, PARTY_BAND_MAX_WIDTH ) - origin[0];
-						partyTop = compact ? Math.max( origin[1], targetBottom ) : origin[1];
-						partyHeight = Math.max( 1, partyFloor - partyTop );
-						partyWidth = Math.max( 1, bandWidth );
-						partyMark = [ quads.length, controls.length, blocks.length ];
-						rows = partyOverlay(
-							game,
-							next.entities,
-							h,
-							origin[0],
-							partyTop,
-							false,
-							partyColumns( partyMembers( game ).length, bandWidth, partyHeight )
-						);
-					}
-					for ( const row of rows ) {
-						const [x, y] = row.position;
-						authoredImage(
-							{ ...hudData.windows.ifquickpartywnd!.GDR_QPB_SLOT_0!, rect: [ 0, 0, 122, 40 ] },
-							x,
-							y
-						);
-						// The authored selection image has an opaque interior. Treat it
-						// as row backing so selecting a member cannot cover their data.
-						if ( row.entity && row.entity.gid === game.target ) authoredImage( slot.GDR_QPS_SELECT!, x, y );
-						authoredText( slot.GDR_QPS_TXT_ID!, x, y, row.member.name );
-						const protection = shieldGauge( row.entity, row.hp, next.simulationTimeMs ?? 0 );
-						authoredGauge(
-							"quick-party-hp:" + row.member.id,
-							row.member.id,
-							slot.GDR_QPS_GAUGE_HP!,
-							x,
-							y,
-							protection.health
-						);
-						if ( protection.shield > 0 ) {
-							const r = authoredRect( slot.GDR_QPS_GAUGE_HP!, x, y );
-							quads.push(
-								...shieldGaugeFill( [
-									r[0] + r[2] * protection.start,
-									r[1],
-									r[2] * protection.shield,
-									r[3]
-								], full )
-							);
-						}
-						authoredGauge(
-							"quick-party-mp:" + row.member.id,
-							row.member.id,
-							slot.GDR_QPS_GAUGE_MP!,
-							x,
-							y,
-							row.mp
-						);
-						const race = row.member.country ?? row.entity?.countryByte9c;
-						if ( race === 0 || race === 1 ) {
-							authoredImage(
-								slot.GDR_QPS_PARTY_RACE_MARK!,
-								x,
-								y,
-								ROOT + "interface/ifcommon/com_kindred_" + (race === 0 ? "china" : "europe") + "16.png"
-							);
-						}
-						if ( row.leader ) authoredImage( slot.GDR_QPS_PARTY_LEADER!, x, y );
-						const picture = authoredRect( slot.GDR_QPS_PICTURE!, x, y );
-						paths.push( PICTURE_CLIP_QUICK_PARTY );
-						quads.push( {
-							portraitGid: partyPortraitGid( row.member.id ),
-							texture: "__portrait",
-							rect: picture,
-							uv: [ 0, 0, 1, 1 ],
-							color: white,
-							clip: full,
-							mask: pictureClip( PICTURE_CLIP_QUICK_PARTY, picture )
-						} );
-						// 5BD0A0: a visible member is measured at its live pose, one
-						// out of view at its roster record.
-						const shade = localPose ?
-							partyShadeImage(
-								partyDistanceShade( localPose, row.entity ?? partyRosterPose( row.member ) )
-							) :
-							null;
-						if ( shade ) authoredImage( slot.GDR_QPS_STATUS!, x, y, ROOT + shade );
-						if ( row.entity ) {
-							const r: UiRect = [ x, y, 122, 40 ];
-							controls.push( {
-								id: "party-target:" + row.entity.gid,
-								label: row.member.name,
-								kind: "button",
-								rect: r,
-								selected: row.entity.gid === game.target
-							} );
-							blocks.push( r );
-						}
-						// The member's two main masteries: roster data, so they show for a member
-						// out of view and without the buff preference.
-						for ( const entry of row.masteries ) {
-							const mastery = hudData.skillUi.masteries.find( m => m.id === entry.id );
-							if ( !mastery ) continue;
-							const path = iconPath( mastery.icon ), r: UiRect = [ ...entry.rect ];
-							if ( path ) image( r, path );
-							controls.push( {
-								id: "party-mastery:" + row.member.id + ":" + entry.id,
-								label: hudCopy( mastery.name ),
-								helpText: hudCopy( mastery.name ),
-								kind: "region",
-								rect: r
-							} );
-						}
-						// 5BA840 passes no character, so party abnormal cells carry no grade.
-						const buff = authoredRect( slot.GDR_QPS_PARTY_BUFF!, x, y ),
-							state = partyBuffStates.get( row.member.id );
-						if ( options.partyBuffs && nativeBoard && row.entity && state ) {
-							buffViewer(
-								"party-buff:" + row.member.id + ":",
-								buffViewerIcons(
-									partyBuffViewer(),
-									state,
-									row.entity.gid,
-									skillsOf( game.skillCatalog ),
-									{ unlevelled: true }
-								),
-								buff[0],
-								buff[1]
-							);
-						}
-					}
-					if ( partyMark ) {
-						fitUiGroup(
-							quads,
-							controls,
-							partyMark[0],
-							partyMark[1],
-							[ origin[0], partyTop, partyWidth, partyHeight ],
-							full,
-							{ blocks, firstBlock: partyMark[2], leaveWhenFits: true }
-						);
-						if ( compact ) {
-							// The touch layout's left stack (pets overlay, telemetry,
-							// banners) continues below the fitted board.
-							let boardBottom = partyTop;
-							for ( let i = partyMark[0]; i < quads.length; i++ ) {
-								boardBottom = Math.max( boardBottom, quads[i]!.rect[1] + quads[i]!.rect[3] );
-							}
-							targetBottom = Math.max( targetBottom, boardBottom );
-						}
-					}
-				}
-				// The chat is part of the native HUD a fine pointer keeps, so it
-				// stays drawn under the scaled underbar. In the touch layout it
-				// stays behind the "chat" overlay, exactly as before #2406:
-				// showing it without the overlay would be a product change,
-				// not a degradation of the native layout.
-				if ( hudData && panel !== "Chat" && (!compact || compact.overlay === "chat") ) {
-					const lines = game?.chat?.lines ?? [],
-						key: unknown[] = [
-							hudData,
-							layoutResourcesRevision,
-							w,
-							h,
-							chatRows,
-							compact?.bottom,
-							chatTab,
-							chatText,
-							hover,
-							pressed,
-							chatScroll.offset(),
-							chatHidden,
-							caretVisible,
-							focus === "chat-text",
-							selection[0] ?? 0,
-							selection[1] ?? 0,
-							composing
-						];
-					key.push( experimental.state().saved.noticeLinks );
-					key.push( experimental.state().saved.eventChatTab );
-					// Port-only (#3358): the contributor roster retags lines.
-					key.push( ...(game?.contributorTitles ?? []) );
-					// Port-only item links: the row and the input's labels change the layout.
-					key.push( chatLinksOn() );
-					key.push( ...chatLinkHud.labels( "chat-text" ) );
-					for ( const line of lines ) {
-						key.push(
-							line.channel,
-							line.name,
-							line.gid,
-							line.text,
-							line.outgoing,
-							line.notice?.name,
-							line.notice?.item,
-							line.links
-						);
-					}
-					const output = chatLayoutCache.read(
-						key,
-						() =>
-							chatLayout( {
-								chatTimestamps: experimental.state().saved.chatTimestamps,
-								contributorTitles: game?.contributorTitles,
-								noticeLinks: experimental.state().saved.noticeLinks,
-								chatItemLinks: chatLinksOn(),
-								inputLabels: chatLinkHud.labels( "chat-text" ),
-								eventTab: experimental.state().saved.eventChatTab,
-								compact: compact ?
-									{
-										bottom: compact.bottom,
-										maxRows: Math.max( 1, Math.floor( (h - compact.bottom - 100) / 56 ) )
-									} :
-									underbarScale < 1 ?
-									// The chat bottom rides the scaled underbar; this compact
-									// branch only re-anchors it, the width stays the native
-									// 399 whenever the window holds it.
-									{ bottom: underbarHeight, maxRows: 6 } :
-									undefined,
-								layout: hudData.chat,
-								width: w,
-								height: h,
-								rows: chatRows,
-								tab: chatTab,
-								input: chatText,
-								lines,
-								welcome: hudCopy( "UIIT_STT_STARTING_MSG" ),
-								copy: hudCopy,
-								size: resources.size,
-								text: ( value, r, c, color, style ) => text.quads( value, r, c, color, style ),
-								hover,
-								pressed,
-								offset: chatScroll.offset(),
-								hidden: chatHidden,
-								measure: ( value, style ) => text.run( value, style?.fontStyle ?? 0 ).width,
-								wrapCache: chatWrapCache,
-								editState: {
-									caretVisible,
-									caretHeight: text.height() + 2,
-									focused: focus === "chat-text",
-									start: selection[0] ?? 0,
-									end: selection[1] ?? 0,
-									composing
-								}
-							} )
-					);
-					chatScroll.geometry( output.scrolling );
-					quads.push( ...output.quads );
-					paths.push( ...output.paths );
-					controls.push( ...output.controls );
-					blocks.push( ...output.blocks );
-				}
-				if ( hudData ) {
-					if ( !compact ) drawTransientBanners();
-					const regionArt = hudData.root.GDR_REGION_INFO_VIEW;
-					if ( regionArt?.texture ) paths.push( regionArt.texture );
-					const banner = regionBanner.value();
-					if ( banner && regionReady ) {
-						quads.push(
-							...regionBannerQuads(
-								banner,
-								regionBanner.alpha(),
-								w,
-								h,
-								text.quads,
-								text.extentHeight( 4 ),
-								regionArt
-							)
-						);
-					}
-					const lines = hudMessages.step(
-						now,
-						hudData.tips,
-						game?.progression?.level ?? character?.level ?? 1,
-						game?.guide?.country,
-						game?.notices ?? [],
-						hudCopy,
-						options.guide,
-						statusFilters
-					);
-					if ( !compact || compact.overlay === "status" ) {
-						const output = statusLayoutCache.read(
-							[
-								hudData,
-								layoutResourcesRevision,
-								w,
-								h,
-								compact?.top,
-								statusRows,
-								hover,
-								pressed,
-								statusScroll.offset(),
-								!!compact || statusFilterOpen || !options.hideSystemMessages,
-								...lines.flatMap( row => [ row.value, row.colorArgb ] )
-							],
-							() =>
-								systemMessageLayout(
-									hudData.status,
-									w,
-									compact ? compact.top + 90 : h,
-									compact ? Math.min( statusRows, 1 ) : statusRows,
-									lines,
-									resources.size,
-									( value, r, c, color ) =>
-										text.quads( value, r, c, color, {
-											fontIndex: 0,
-											fontStyle: 0,
-											hAlign: 0,
-											vAlign: 0
-										} ),
-									hover,
-									pressed,
-									statusScroll.offset(),
-									value => text.run( value ).width,
-									!!compact || statusFilterOpen || !options.hideSystemMessages,
-									compact ? { width: Math.min( 353, w - 8 ) } : {}
-								)
-						);
-						statusScroll.geometry( output.scrolling );
-						quads.push( ...output.quads );
-						paths.push( ...output.paths );
-						controls.push( ...output.controls );
-						blocks.push( ...output.blocks );
-					}
-				}
-				if ( target && hudData ) {
-					// A companion's spawn carries no max HP: native reads its
-					// reference's +0x1B0, and an owned one's HP from its record.
-					const record = target.kind === "cos" ?
-						game?.cosRecords?.find( r => r.gid === target.gid ) :
-						undefined;
-					const maxHp = target.maxHp ??
-						(target.kind === "cos" ?
-							petReference(
-								hudData.cosReferences.get( target.refObjId ),
-								game?.petTraining?.gid === target.gid ? game.petTraining : undefined,
-								target.petResolve,
-								next.simulationTimeMs ?? 0,
-								record?.level
-							)?.maxHp :
-							undefined);
-					// The local character, selected from its portrait, wears the
-					// player layout (5814D0 handles the local CICUser too).
-					const shown = target.kind === "local-player" ? { ...target, kind: "player" as const } : target;
-					// CIFTargetNPC_SetTargetAndLayout (5823B0) shows the 168x4 gauge for
-					// every non-combat COS, grab pets included.
-					const hp = game?.vitals.find( v => v.gid === target.gid )?.hp ?? record?.hp,
-						nativeOutput = targetStatus(
-							hudData.targets,
-							maxHp === target.maxHp ? shown : { ...shown, maxHp },
-							game?.progression?.level ?? character?.level ?? 1,
-							hp,
-							hudCopy,
-							value => text.run( value ).width,
-							targetGradeIcon
-						);
-					const playerRect = hudData.root.GDR_PLAYER_MINI_INFO!.rect;
-					const compactOutput = compact && nativeOutput ?
-						compactTargetStatus( nativeOutput, shown.kind, w - playerRect[0] - playerRect[2] - 8 ) :
-						null;
-					const output = compactOutput ?? nativeOutput;
-					if ( output ) {
-						targetGradeIcon = output.gradeIcon;
-						// A narrow target shares the player's row; neither bitmap font is shrunk.
-						const tx = compactOutput ? w - output.width - 4 : Math.trunc( (w - output.width) / 2 );
-						let ty = compact && !compactOutput && tx < playerRect[0] + playerRect[2] + 4 ?
-							playerRect[1] + playerRect[3] + 4 :
-							7;
-						if ( compact && pet && petPanel && petLayout ) {
-							const petRect = authoredRect( petPanel, playerRect[0], playerRect[1] );
-							if (
-								tx < petRect[0] + petRect[2] + 4 && tx + output.width + 4 > petRect[0] &&
-								ty < petRect[1] + petRect[3] + 4 && ty + output.height + 4 > petRect[1]
-							) ty = petRect[1] + petRect[3] + 4;
-						}
-						compactTelemetryTop = ty + output.height + 4;
-						targetBottom = Math.max( targetBottom, compactTelemetryTop );
-						blocks.push( [ tx, ty, output.width, output.height ] );
-						if ( compactOutput ) {
-							controls.push( {
-								id: "target-info",
-								kind: "region",
-								label: compactOutput.helpText,
-								helpText: compactOutput.helpText,
-								rect: [ tx, ty, output.width, output.height ]
-							} );
-						}
-						for ( const image of output.images ) {
-							if (
-								image.fraction !== undefined &&
-								(target.kind === "monster" || target.kind === "cos" || target.kind === "player" ||
-									target.kind === "local-player")
-							) {
-								const protection = shieldGauge( target, image.fraction, next.simulationTimeMs ?? 0 );
-								authoredGauge( "target-hp", target.gid, image.node, tx, ty, protection.health );
-								if ( protection.shield > 0 ) {
-									const r = authoredRect( image.node, tx, ty );
-									quads.push(
-										...shieldGaugeFill( [
-											r[0] + r[2] * protection.start,
-											r[1],
-											r[2] * protection.shield,
-											r[3]
-										], full )
-									);
-								}
-							} else authoredImage( image.node, tx, ty, undefined, image.fraction );
-						}
-						for ( const row of output.texts ) {
-							if ( !compactOutput ) authoredText( row.node, tx, ty, row.value );
-							else {
-								const box = authoredClientRect( row.node, tx, ty );
-								quads.push( ...text.quads( row.value, box, box, row.node.color, {
-									fontIndex: row.node.fontIndex,
-									hAlign: row.node.hAlign,
-									vAlign: row.node.vAlign,
-									overflow: "ellipsis"
-								} ) );
-							}
-						}
-						authoredButton( output.close, tx, ty, "clear-target", "Clear target" );
-						if ( output.remove && structureRemoveAction( target ) ) {
-							// The compact layout keeps the delete glyph left of its close.
-							const remove = compactOutput ?
-								{ ...output.remove, rect: [ output.width - 40, 7, 16, 16 ] as UiRect } :
-								output.remove;
-							authoredButton( remove, tx, ty, "target-structure-remove", "Remove structure" );
-						}
-						// 5814D0 moves GDR_TW_BUFF to (window x, frame bottom + 1).
-						if ( game && [ "monster", "cos", "player" ].includes( target.kind ) ) {
-							const buffStart = controls.length, nativeBuffLayout = targetBuffViewer();
-							const buffLayout = compactOutput ?
-								{
-									...nativeBuffLayout,
-									columns: Math.max( 1, Math.floor( output.width / nativeBuffLayout.pitch ) )
-								} :
-								nativeBuffLayout;
-							buffViewer(
-								"target-buff:",
-								buffViewerIcons(
-									buffLayout,
-									targetBuffState,
-									target.gid,
-									skillsOf( game.skillCatalog )
-								),
-								tx,
-								ty + output.height + 1
-							);
-							if ( target.kind === "player" ) {
-								const bottom = controls.slice( buffStart ).reduce(
-									( bottom, control ) => Math.max( bottom, control.rect[1] + control.rect[3] + 5 ),
-									ty + output.height + 1
-								);
-								for ( const icon of targetPetBuffs( game, target.gid, next.simulationTimeMs ?? 0 ) ) {
-									const r: UiRect = [ tx + icon.x, bottom + icon.y, 20, 20 ];
-									paths.push( icon.path );
-									if ( resources.has( icon.path ) ) rect( r, white, icon.path, icon.uv );
-									controls.push( {
-										id: "target-" + icon.id,
-										label: icon.label,
-										helpText: icon.helpText,
-										kind: "region",
-										rect: r
-									} );
-									blocks.push( r );
-								}
-							}
-							for ( let i = buffStart; i < controls.length; i++ ) {
-								compactTelemetryTop = Math.max(
-									compactTelemetryTop,
-									controls[i]!.rect[1] + controls[i]!.rect[3] + 8
-								);
-							}
-							targetBottom = Math.max( targetBottom, compactTelemetryTop );
-						}
-					}
-				}
+				hudView.partyFloor = partyFloor;
+				hudView.partyBuffStates = partyBuffStates;
+				hudView.targetBottom = targetBottom;
+				targetBottom = partyBoardHud.draw( drawFrame, hudView );
+				hudView.panel = panel;
+				hudView.chatText = chatText;
+				hudView.chatTab = chatTab;
+				hudView.caretVisible = caretVisible;
+				hudView.composing = composing;
+				hudView.selection = selection;
+				hudView.underbarScale = underbarScale;
+				hudView.underbarHeight = underbarHeight;
+				hudView.regionReady = regionReady;
+				hudView.transientBanners = drawTransientBanners;
+				hudView.target = target;
+				chatHud.draw( drawFrame, hudView );
+				hudView.targetBuffState = targetBuffState;
+				hudView.targetBottom = targetBottom;
+				hudView.compactTelemetryTop = compactTelemetryTop;
+				targetBottom = targetWindowHud.draw( drawFrame, hudView );
+				compactTelemetryTop = hudView.compactTelemetryTop;
 				if ( compact && hudData ) {
 					// Banners own a separate strip below player, pet, target buffs and telemetry.
 					compactTelemetryTop = Math.max( targetBottom, compactTelemetryTop );
 					targetBottom = drawTransientBanners( compactTelemetryTop + HUD_TOOLS_HEIGHT + 12 );
 				}
 				const barX = compact ? 0 : Math.trunc( (w - UNDERBAR_WIDTH) / 2 ),
-					barY = compact ? compact.top : h - UNDERBAR_HEIGHT;
+					barY = compact ? compact.top : h - underBarHud.height( false );
+				hudView.barX = barX;
+				hudView.barY = barY;
 				// Port-only, not native: a fine pointer on a window narrower than the
 				// underbar keeps the native bottom HUD; the whole strip
 				// (bar, slots, pets, whisper list, system filter, queue chip) scales
@@ -13104,147 +14719,14 @@ export function createUi( ports: UiPorts ) {
 				const barStrip = compact || w >= UNDERBAR_WIDTH ?
 					null :
 					[ quads.length, controls.length, blocks.length ] as const;
-				if ( hudData && !compact ) {
-					retainedHud( barLayoutCache, [
-						hudData,
-						layoutResourcesRevision,
-						w,
-						h,
-						hover,
-						pressed,
-						focus,
-						hotbarPage,
-						game?.progression?.experience,
-						game?.progression?.level,
-						game?.progression?.skillExperience,
-						game?.progression?.skillPoints,
-						spGauge.current(),
-						spGauge.target()
-					], () => {
-						const bar = hudData.bar, root = hudData.root.GDR_UNDERBAR!;
-						authoredImage( root, barX - root.rect[0], barY - root.rect[1] );
-						blocks.push( [ barX, barY, 800, 52 ] );
-						for ( const name of [ "GDR_DECORATE_1", "GDR_DECORATE_2", "GDR_DECORATE_3" ] ) {
-							authoredImage( bar[name]!, barX, barY );
-						}
-						authoredButton( bar.GDR_BTN_MENU!, barX, barY, "hud-menu", "Menu" );
-						authoredButton( bar.GDR_BTN_OPTION!, barX, barY, "toggle-window:System", "System" );
-						authoredButton( bar.GDR_BTN_COMMUNITY!, barX, barY, "toggle-window:Guild", "Community" );
-						// CIFButton 7 (ub_mall_button, with focus and press art): a
-						// region never activates, so the mall opened only from F10.
-						authoredButton(
-							bar.GDR_BTN_ITEM_MALL!,
-							barX,
-							barY,
-							"item-mall",
-							hudCopy( "UIIT_STT_SILKMALL_SHORT_KEY" )
-						);
-						// CIFUnderBar's message map (initialized by BB2C90): control 13
-						// (QUICKSLOTUP) runs 572760, page + 1; control 12 (QUICKSLOTDOWN)
-						// runs 572750, page - 1. Both wrap through 571E40.
-						authoredButton( bar.GDR_BTN_QUICKSLOTUP!, barX, barY, "hotbar-next", "Next quickslot bar" );
-						authoredButton(
-							bar.GDR_BTN_QUICKSLOTDOWN!,
-							barX,
-							barY,
-							"hotbar-prev",
-							"Previous quickslot bar"
-						);
-						authoredText( bar.GDR_STATIC_QUICKSLOT!, barX, barY, "F" + (hotbarPage + 1) );
-						const required = levels.get( game?.progression?.level ?? 0 )?.[0];
-						paths.push( EXPERIENCE_BAR );
-						if (
-							required && game?.progression?.experience !== undefined && resources.has( EXPERIENCE_BAR )
-						) quads.push( ...experienceBar( game.progression.experience, required, barX, barY, full ) );
-						if ( game?.progression?.experience !== undefined && game.progression.level !== undefined ) {
-							authoredText(
-								bar.GDR_STATIC_EXP!,
-								barX,
-								barY,
-								experienceReadout( game.progression.experience, game.progression.level, levels )
-							);
-						}
-						const sp = bar.GDR_GAUGE_SP!;
-						paths.push( sp.texture );
-						if ( resources.has( sp.texture ) ) {
-							quads.push(
-								...gaugeFill(
-									authoredRect( sp, barX, barY ),
-									sp.uv,
-									sp.texture,
-									spGauge.current(),
-									spGauge.target(),
-									full
-								)
-							);
-						}
-						if ( game?.progression?.skillPoints !== undefined ) {
-							authoredSkillPoints( bar.GDR_STATIC_SP!, barX, barY, game.progression.skillPoints );
-						}
-					} );
-				} else if ( hudData && compact && compact.exp ) {
-					const expW = compact.exp[2];
-					retainedHud( barLayoutCache, [
-						hudData,
-						layoutResourcesRevision,
-						w,
-						h,
-						game?.progression?.experience,
-						game?.progression?.level,
-						game?.progression?.skillExperience,
-						game?.progression?.skillPoints,
-						expW >= 406 ? spGauge.current() : 0,
-						expW >= 406 ? spGauge.target() : 0
-					], () => {
-						const bar = hudData.bar, [expX, expY, , expH] = compact.exp!;
-						rect( [ expX, expY + 2, 200, 16 ], [ 0, 0, 0, 0.55 ] );
-						blocks.push( [ expX, expY, expW, expH ] );
-						const required = levels.get( game?.progression?.level ?? 0 )?.[0];
-						paths.push( EXPERIENCE_BAR );
-						if (
-							required && game?.progression?.experience !== undefined && resources.has( EXPERIENCE_BAR )
-						) {
-							quads.push(
-								...experienceBar( game.progression.experience, required, expX - 18, expY - 27, full )
-							);
-						}
-						if ( game?.progression?.experience !== undefined && game.progression.level !== undefined ) {
-							authoredText(
-								bar.GDR_STATIC_EXP!,
-								expX - 18,
-								expY - 27,
-								experienceReadout( game.progression.experience, game.progression.level, levels )
-							);
-						}
-						if ( expW >= 406 ) {
-							const sp = bar.GDR_GAUGE_SP!, spOx = expX + 208 - 17, spOy = expY + 4 - 9;
-							rect( [ expX + 208, expY + 5, 144, 10 ], [ 0, 0, 0, 0.55 ] );
-							paths.push( sp.texture );
-							if ( resources.has( sp.texture ) ) {
-								quads.push(
-									...gaugeFill(
-										authoredRect( sp, spOx, spOy ),
-										sp.uv,
-										sp.texture,
-										spGauge.current(),
-										spGauge.target(),
-										full
-									)
-								);
-							}
-							if ( game?.progression?.skillPoints !== undefined ) {
-								authoredSkillPoints( bar.GDR_STATIC_SP!, spOx, spOy, game.progression.skillPoints );
-							}
-						} else if ( expW >= 256 && game?.progression?.skillPoints !== undefined ) {
-							authoredSkillPoints(
-								bar.GDR_STATIC_SP!,
-								expX + 208 - 167,
-								expY + 4 - 9,
-								game.progression.skillPoints
-							);
-						}
-					} );
-				}
+				hudView.hudData = hudData;
+				hudView.game = game;
+				hudView.compact = compact;
+				hudView.layoutResourcesRevision = layoutResourcesRevision;
+				hudView.hotbarPage = hotbarHud.page();
+				underBarHud.draw( drawFrame, hudView );
+				hudView.guildTab = guildTab;
+				guideIconsHud.drawLetterAlarm( drawFrame, hudView );
 				if (
 					hudData && game?.cosRecords?.length &&
 					(!compact || compact.overlay === "pets" && compact.top > targetBottom)
@@ -13270,287 +14752,16 @@ export function createUi( ports: UiPorts ) {
 						);
 					}
 				}
-				if ( hudData && whispersOpen && (!compact || compact.overlay === "chat") ) {
-					const wx = 0,
-						wy = compact ?
-							Math.max( 80, compact.top - 200 ) :
-							h - underbarHeight - chatStrip,
-						node = hudData.chat.GDR_WHISPERLIST!;
-					authoredImage( node, wx, wy );
-					const r = authoredRect( node, wx, wy );
-					blocks.push( r );
-					quads.push(
-						...text.quads( hudCopy( "UIIT_CTL_WHISPER_LIST" ), [ r[0], r[1] + 7, r[2], 14 ], full, white, {
-							hAlign: 1
-						} )
-					);
-					const names = [
-						...new Set(
-							(game?.chat?.lines ?? []).filter( line => line.channel === 2 && line.name ).map( line =>
-								line.name!
-							)
-						)
-					].slice( -6 );
-					names.forEach( ( name, i ) => {
-						const row: UiRect = [ r[0] + 8, r[1] + 38 + i * 14, 110, 14 ];
-						quads.push( ...text.quads( name, row, r, white ) );
-						controls.push( { id: "whisper-name:" + name, label: name, rect: row, kind: "button" } );
-					} );
-				}
-				if ( hudData && statusFilterOpen && (!compact || compact.overlay === "status") ) {
-					const sx = w - 357,
-						sy = compact ? Math.max( 80, compact.top - 200 ) : h - 90 - (statusRows * 42 + 33),
-						node = hudData.status.GDR_SYETEM_MESSAGE_OPTBOARD!,
-						r = authoredRect( node, sx, sy );
-					authoredImage( node, sx, sy );
-					blocks.push( r );
-					quads.push(
-						...text.quads(
-							hudCopy( "UIIT_PAG_CHATTING_SYS_MSG_FILTER" ),
-							[ r[0] + 8, r[1] + 16, 131, 14 ],
-							r,
-							white
-						)
-					);
-					const keys = [ "GAIN", "BATTLE", "STATE", "PARTY", "GAME_SYS" ],
-						categories = [ "gain", "fight", "status", "party", "game" ],
-						ys = [ 46, 67, 87, 107, 128 ];
-					categories.forEach( ( category, i ) => {
-						const ty = r[1] + ys[i]!,
-							check: UiRect = [ r[0] + 114, ty - 2, 16, 16 ],
-							path = ROOT + "interface/ifcommon/com_checkbutton_" +
-								(statusFilters.has( category ) ? "on" : "off") + ".png";
-						paths.push( path );
-						if ( resources.has( path ) ) rect( check, white, path );
-						quads.push(
-							...text.quads(
-								hudCopy( "UIIT_STT_CHATTING_" + keys[i] + "_MSG" ),
-								[ r[0] + 16, ty, 93, 14 ],
-								r,
-								white
-							)
-						);
-						controls.push( {
-							id: "status-filter:" + category,
-							label: hudCopy( "UIIT_STT_CHATTING_" + keys[i] + "_MSG" ),
-							rect: check,
-							kind: "button",
-							selected: statusFilters.has( category )
-						} );
-					} );
-				}
-				/*
-				================
-				quickSlotCell
-				================
-				*/
-				function quickSlotCell(
-					slot: number,
-					r: UiRect,
-					label: string,
-					options: { locked?: boolean; iconAlpha?: number; } = {}
-				) {
-					// Different attack pets reuse the same band GID; refresh by reference identity.
-					const attackPet = game?.cosRecords?.find( record =>
-						record.band === 3 && !record.dead && record.hp > 0
-					);
-					if ( !attackPet ) petTrainingAskedRef = 0;
-					const stateAsk = petStateAsk(
-						petStateAsked,
-						attackPet,
-						game?.petTraining?.gid,
-						Date.now()
-					);
-					petStateAsked = stateAsk.next;
-					if ( stateAsk.ask && attackPet ) {
-						petTrainingAskedRef = attackPet.refObjId;
-						sendGameplay( {
-							kind: "cos-training",
-							gid: attackPet.gid,
-							operation: PET_TRAINING_OP.state,
-							arg: 2
-						} );
-					}
-					const { locked = false, iconAlpha = 1 } = options;
-					const binding = game?.quickSlots?.find( row => row.slot === slot ),
-						skill = binding?.kind === 0x49 ? training.skill( binding.payload ) : undefined;
-					const item = binding ?
-						game?.inventory.find( item => item.slot === quickSlotItemSlot( binding ) ) :
-						undefined;
-					const action = binding?.kind === 0x4a ?
-						offeredActions( hudData?.actions ?? [], experimental.state().saved.autoSelect ).find( a =>
-							a.id === (binding.payload & 0xffffff)
-						) :
-						undefined;
-					const petDesign = binding?.kind === 0x4a && binding.payload > PET_SKILL_SHORTCUT_BASE ?
-						petSkillDesign( binding.payload - PET_SKILL_SHORTCUT_BASE ) :
-						undefined;
-					const petAvailable = !!(petDesign && binding && game &&
-						quickSlotCommand( binding, game ));
-					// A kind 0x25 binding wears the command bar's own icon and
-					// label (cos-command.ts), greyed while the command is off.
-					const petCommand = binding?.kind === 0x25 ? binding.payload : undefined,
-						petContext = petCommand !== undefined ? cosCommandContext() : undefined,
-						petLabel = petCommand !== undefined ? cosCommandLabel( petCommand, petContext! ) : "";
-					const name = skill ?
-						localization.text( skill.nameSymbol, skill.name ) :
-						item ?
-						(item.name ?? String( item.refObjId )) + " x" + item.quantity :
-						petDesign ?
-						petDesign.name :
-						petLabel ?
-						hudCopy( petLabel ) :
-						action ?
-						hudCopy( action.name ) :
-						binding?.kind === 0x4e ?
-						"Quickslot page " + (binding.payload + 1) :
-						binding ?
-						"Unavailable" :
-						"Empty";
-					controls.push( {
-						id: "hotbar:" + slot,
-						label: label + ": " + name,
-						kind: "button",
-						rect: r,
-						rightActivate: !!binding,
-						draggable: !!binding && !locked
-					} );
-					blocks.push( r );
-					const icon = petDesign ?
-						petSkillIcon( petDesign ) :
-						petCommand !== undefined ?
-						cosCommandIcon( petCommand, petContext! ) :
-						iconPath( skill?.icon ?? item?.icon ?? action?.icon );
-					// A held press outlines the slot; a denied one shakes and tints it.
-					const feedback = skill ? skillPressFeedback( game, skill.id, r, full, quickslotTime ) : undefined;
-					if ( icon ) {
-						paths.push( icon );
-						const ir: UiRect = feedback?.offsetX ? [ r[0] + feedback.offsetX, r[1], r[2], r[3] ] : r;
-						if ( resources.has( icon ) ) {
-							rect(
-								ir,
-								[ 1, 1, 1, petDesign && !petAvailable ? iconAlpha * 0.35 : iconAlpha ],
-								icon,
-								petDesign ? petSkillIconUV( petDesign ) : undefined
-							);
-						}
-					}
-					const cooldown = skill ?
-						// Character and pet timers use the same presentation below.
-						skillCooldown( game?.skillCooldowns ?? [], skill.id, skill.cooldownGroup ?? 0, quickslotTime ) :
-						null;
-					if ( petDesign && petAvailable && game?.petTraining ) {
-						const timer = petCooldownQuads( game.petTraining, petDesign.row, quickslotTime, r, full );
-						for ( const q of timer ) if ( q.texture ) paths.push( q.texture );
-						quads.push( ...timer.filter( q => !q.texture || resources.has( q.texture ) ) );
-					}
-					if ( petDesign && petAvailable && game?.petTraining ) {
-						const entry = game.petTraining.skills.find( s => s.id === petDesign.id );
-						if ( entry ) {
-							const badges = petStackQuads(
-								petSkillStack( game.petTraining, petDesign, entry ),
-								r,
-								full
-							);
-							for ( const q of badges ) if ( q.texture ) paths.push( q.texture );
-							quads.push( ...badges.filter( q => !q.texture || resources.has( q.texture ) ) );
-						}
-					}
-					if ( skill ) {
-						paths.push( ...quickslotTimerPaths() );
-						const timer = quickslotCooldownQuads(
-							game?.skillCooldowns ?? [],
-							skill.id,
-							skill.cooldownGroup ?? 0,
-							quickslotTime,
-							r,
-							full
-						);
-						quads.push( ...timer.filter( q => resources.has( q.texture ) ) );
-						if ( feedback ) quads.push( ...feedback.quads );
-					}
-					if ( item ) {
-						itemEffects( "hotbar:" + slot, item, r );
-						paths.push( ...quickslotTimerPaths() );
-						quads.push(
-							...quickslotItemCooldownQuads(
-								game?.itemCooldowns ?? [],
-								item,
-								quickslotTime,
-								r,
-								full
-							).filter( q => resources.has( q.texture ) )
-						);
-					}
-					itemCount( item, r );
-				}
-				if ( compact ) {
-					const tools = [
-						[ "hud-menu", "Menu" ],
-						[ "toggle-window:System", "Opts" ],
-						[ "toggle-window:Guild", "Guild" ],
-						[ "item-mall", "Mall" ],
-						[ "compact-chat", "Chat" ],
-						[ "compact-status", "Log" ],
-						[ "compact-extra", "Extra" ],
-						[ "compact-map", "Map" ],
-						[ "compact-pets", "Pets" ],
-						[ "hotbar-prev", "<" ],
-						[ "hotbar-next", ">" ]
-					];
-					tools.forEach( ( [id, caption], index ) => {
-						const r = compact.tools[index]!;
-						button( id!, caption!, r[0], r[1] + 8, r[2], false, id === "compact-" + compact.overlay );
-						controls[controls.length - 1] = { ...controls[controls.length - 1]!, rect: r };
-						blocks.push( r );
-					} );
-				}
-				for ( let n = 0; n <= 10; n++ ) {
-					const node = hudData?.bar["GDR_TMPQS_" + n];
-					if ( !node ) continue;
-					if ( compact ) {
-						const r = compact.slots[n]!;
-						const backing = hudData!.root.GDR_UNDERBAR!;
-						image( [ r[0] + 2, r[1] + 2, 40, 40 ], backing.texture, white, [
-							(node.rect[0] - 4) / backing.rect[2],
-							(node.rect[1] - 4) / backing.rect[3],
-							40 / backing.rect[2],
-							40 / backing.rect[3]
-						] );
-						blocks.push( r );
-					}
-					quickSlotCell(
-						hotbarSlot( hotbarPage, n ),
-						compact ?
-							[ compact.slots[n]![0] + 6, compact.slots[n]![1] + 6, 32, 32 ] :
-							authoredRect( node, barX, barY ),
-						n === 0 ? "M" : String( n % 10 )
-					);
-					const number = hudData!.bar["GDR_QS_NUMBER_" + (n === 0 ? "M" : n % 10)];
-					if ( number ) {
-						const r = compact?.slots[n];
-						authoredImage( number, r ? r[0] + 6 - node.rect[0] : barX, r ? r[1] + 6 - node.rect[1] : barY );
-					}
-				}
-				// The skill that casts next, over shortcut slot 1 (skill-press-feedback.ts).
-				const slotOne = hudData?.bar.GDR_TMPQS_1;
-				if ( slotOne ) {
-					const chip = skillQueueChip(
-						game,
-						compact ?
-							[ compact.slots[1]![0] + 6, compact.slots[1]![1] + 6, 32, 32 ] :
-							authoredRect( slotOne, barX, barY ),
-						full,
-						quickslotTime
-					);
-					const icon = chip ? iconPath( training.skill( game!.skillQueue!.skill )?.icon ) : undefined;
-					if ( chip && icon ) {
-						paths.push( icon );
-						quads.push( ...chip.under );
-						if ( resources.has( icon ) ) rect( chip.icon, [ 1, 1, 1, chip.alpha ], icon );
-						quads.push( ...chip.over );
-					}
-				}
+				hudView.chatStrip = chatStrip;
+				chatHud.drawPopups( drawFrame, hudView );
+				hudView.quickslotTime = quickslotTime;
+				hudView.itemSlots = itemSlots;
+				hudView.training = training;
+				// Port-only, not native (v1.696 interface, #5118): lend later bar geometry without a setter.
+				hudView.underMenuBar = underBarHud.active( !!compact ) ?
+					{ layout: underBarHud.layout( false )!, origin: [ barX, barY ] } :
+					null;
+				hotbarHud.draw( drawFrame, hudView );
 				if ( barStrip ) {
 					// The bounds are the strip's own extent at the width's scale, so
 					// fitUiGroup lands the group bottom-center anchored exactly where
@@ -13580,127 +14791,7 @@ export function createUi( ports: UiPorts ) {
 						);
 					}
 				}
-				if ( hudData && (!compact || compact.overlay === "extra") ) {
-					const compactMark = beginWindow();
-					const layout = hudData.extended[Number( extVertical ) * 2 + Number( extDouble )]!;
-					const header = Object.values( layout ).find( n => n.id === 10 )!;
-					if ( !extPosition ) {
-						extPosition = windowPlacement.takeRemembered( "extendedQuickslot", w, h, [
-							header.rect[2],
-							header.rect[3]
-						] ) ??
-							(compact ? null : [ w - header.rect[2] - 26, 181 ]);
-					}
-					const [ex, ey] = compact ?
-							extendedCompactOrigin( w, h, header.rect[2], header.rect[3] ) :
-							[ extPosition![0], extPosition![1] ],
-						alpha = extTransparent ? 110 / 255 : 1;
-					controls.push( {
-						id: "ext-drag",
-						label: "Move extended quickslot bar",
-						kind: "button",
-						rect: authoredRect( header, ex, ey ),
-						draggable: !extPositionLock
-					} );
-					for ( const node of authoredPaintOrder( layout ) ) {
-						// 548700 sets alpha 0x6E on the bar's own boards and on its slot
-						// proxies (ids 100-109), but a proxy draws nothing itself: 548E70
-						// moves the linked under-bar slot onto it and renders that slot
-						// (A00F20), whose alpha is its own times its real parent's, the
-						// opaque under-bar (5405D0 reads 53CF20). Icons stay opaque; only
-						// the frames below fade.
-						if ( node.id >= 100 ) {
-							if ( extOpen ) {
-								quickSlotCell(
-									extendedSlot( node.id - 100 ),
-									authoredRect( node, ex, ey ),
-									String( node.id - 99 ),
-									{ locked: extSlotLock }
-								);
-							}
-							continue;
-						}
-						const firstQuad = quads.length;
-						if ( node.id >= 20 ) { if ( extOpen ) authoredImage( node, ex, ey ); }
-						else if ( node.id === 10 ) authoredImage( node, ex, ey );
-						else if ( node.id >= 11 && node.id <= 14 ) {
-							const ids = [ "ext-options", "ext-horizontal", "ext-vertical", "ext-open" ],
-								labels = [
-									"Extended quickslot options",
-									"Horizontal quickslots",
-									"Vertical quickslots",
-									extOpen ? "Collapse quickslots" : "Expand quickslots"
-								];
-							authoredButton( node, ex, ey, ids[node.id - 11]!, labels[node.id - 11]! );
-						}
-						if ( extTransparent ) {
-							for ( let i = firstQuad; i < quads.length; i++ ) {
-								const q = quads[i]!;
-								quads[i] = { ...q, color: [ q.color[0], q.color[1], q.color[2], q.color[3] * alpha ] };
-							}
-						}
-					}
-					if ( extOptions ) {
-						const option = hudData.windows.ifextquickslotoption!,
-							frame = Object.values( hudData.extended[4]! )[0]!,
-							ox = Math.max(
-								0,
-								Math.min( w - 290, extVertical ? (ex < w / 2 ? ex + header.rect[2] : ex - 290) : ex )
-							),
-							oy = Math.max(
-								0,
-								Math.min( h - 223, extVertical ? ey : ey < h / 2 ? ey + header.rect[3] : ey - 223 )
-							);
-						nativeFrame( frame, ox, oy, hudCopy( frame.text ), "ext-options-close" );
-						for ( const node of authoredPaintOrder( option ) ) {
-							const index = node.id - 25;
-							if ( index >= 0 && index < 4 ) {
-								const values = extDraft,
-									ids = [ "ext-transparent", "ext-slot-lock", "ext-position-lock", "ext-double" ];
-								const r = authoredRect( node, ox, oy ),
-									path = ROOT + "interface/ifcommon/com_checkbutton_" +
-										(values[index] ? "on" : "off") + ".png";
-								image( r, path );
-								controls.push( {
-									id: ids[index]!,
-									label: [
-										"Transparency",
-										"Lock shortcuts",
-										"Lock position",
-										"Two rows or columns"
-									][index]!,
-									kind: "button",
-									rect: r,
-									selected: values[index]
-								} );
-							} else if ( node.id === 35 || node.id === 36 ) {
-								authoredLabeledButton(
-									node,
-									ox,
-									oy,
-									node.id === 35 ? "ext-options-ok" : "ext-options-apply",
-									hudCopy( node.text )
-								);
-							} else authoredChrome( node, ox, oy );
-						}
-					}
-					if ( compact ) {
-						// The fit still scales the group to the band height, but a
-						// dragged bar carries its band with it: the band top follows
-						// the stored position instead of pinning the bar at 80.
-						const bandHeight = Math.max( 1, compact.top - 80 ),
-							bandTop = Math.min( ey, Math.max( 0, h - bandHeight ) );
-						fitUiGroup(
-							quads,
-							controls,
-							compactMark[0],
-							compactMark[1],
-							[ 0, bandTop, w, bandHeight ],
-							full,
-							{ blocks, firstBlock: compactMark[2], disableDrag: compactWindowDrag }
-						);
-					}
-				}
+				extendedQuickslotHud.draw( drawFrame, hudView );
 				if ( clearHotbar ) {
 					button(
 						"hotbar-clear",
@@ -13724,10 +14815,18 @@ export function createUi( ports: UiPorts ) {
 					hover,
 					hudData,
 					trackedQuest,
+					locatedQuest: questList?.lastLocated() ?? undefined,
+					fortressHolder: fortressStaffView().holder,
 					minimapResources,
 					caveMaps: minimapResources.caveMaps(),
 					mapTeleport,
 					reverseScrollHud,
+					// Port-only, not native (v1.696 interface, #5118): the
+					// renewal world map chrome (worldmapguide_renewal.2dt),
+					// with its quest row's own note.
+					later: interfaceSkin.v1696() ?
+						{ questNote: interfaceSkin.text( "UIIT_STT_WORLDMAP_LEVEL_QUEST_LIST", "" ) } :
+						null,
 					text,
 					resources,
 					paths,
@@ -13741,138 +14840,26 @@ export function createUi( ports: UiPorts ) {
 					closeButton,
 					image
 				} );
-				if ( hudData && (!compact || compact.overlay === "map") ) {
-					const mapMark = [ quads.length, controls.length, blocks.length ] as const;
-					const root = hudData.root.GDR_MINIMAP!,
-						nodes = hudData.minimap,
-						mx = Math.max( 0, w - 129 ),
-						my = compact ? Math.max( hudData.root.GDR_PLAYER_MINI_INFO!.rect[3] + 4, targetBottom ) : 0;
-					hudCorner = [ mx, my, root.rect[2], root.rect[3] ];
-					authoredImage( root, mx - root.rect[0], my - root.rect[1] );
-					blocks.push( hudCorner );
-					const inner = authoredRect( nodes.GDR_MINIMAP_ALPHA!, mx, my ),
-						mask = { texture: nodes.GDR_MINIMAP_ALPHA!.texture, rect: inner };
-					paths.push( mask.texture );
-					if ( pose ) {
-						const cx = inner[0] + inner[2] / 2, cy = inner[1] + inner[3] / 2;
-						/*
-						================
-						sprite
-						================
-						*/
-						const sprite = ( r: UiRect, path: string, rotation = 0 ) => {
-							paths.push( path );
-							if ( resources.has( path ) && resources.has( mask.texture ) ) {
-								quads.push( {
-									rect: r,
-									texture: path,
-									uv: [ 0, 0, 1, 1 ],
-									color: white,
-									clip: inner,
-									mask,
-									rotation
-								} );
-							}
-						};
-						const floor = minimapResources.dungeons()?.get( pose.regionId )?.find( f =>
-							f.floorIndex === game?.navigationFloor
-						);
-						for ( const tile of minimapTiles( pose, minimapZoom, floor, minimapResources.art() ) ) {
-							sprite( [ cx + tile.x, cy + tile.y, minimapZoom, minimapZoom ], tile.path );
-						}
-						const markers = [ ...minimapMarkers( pose, game, next.entities, minimapZoom, inner[2] / 2 ) ];
-						for (
-							const id of questMarkerTargets(
-								game?.quests,
-								trackedQuest,
-								experimental.state().saved.questTrackerMarkers
-							)
-						) {
-							const target = minimapResources.positions()?.get( id );
-							if ( !target || !minimapSameFloor( pose, target, game ?? null ) ) continue;
-							const offset = minimapOffset( pose, target, minimapZoom );
-							if ( offset ) markers.push( minimapEdge( offset, "quest" ) );
-						}
-						markers.push( ...minimapHunting( pose, game, next.entities, minimapZoom ) );
-						for ( const marker of markers ) {
-							sprite(
-								[
-									cx + marker.x - marker.size / 2,
-									cy + marker.y - marker.size / 2,
-									marker.size,
-									marker.size
-								],
-								marker.path,
-								marker.rotation
-							);
-						}
-						sprite(
-							[ cx - 8, cy - 8, 16, 16 ],
-							ROOT + "interface/minimap/mm_sign_character.png",
-							minimapRotation( pose.angle )
-						);
-					}
-					if ( pose ) {
-						const [xText, yText] = minimapCoordinates( pose );
-						const roomLabels = minimapResources.rooms()?.get( pose.regionId ),
-							roomLabel = game?.navigationRoom !== undefined && roomLabels ?
-								roomLabels[game.navigationRoom] :
-								undefined,
-							areaName = minimapAreaName( {
-								dungeon: roomLabels !== undefined,
-								roomLabel,
-								outdoorName: hudData.zones[String( pose.regionId )] ?? "",
-								zones: hudData.zones,
-								strings: hudData.strings,
-								lastRoomName: minimapRoomName
-							} );
-						if ( roomLabels !== undefined ) minimapRoomName = areaName;
-						authoredText( nodes.GDR_MINIMAP_TEXT_AREANAME!, mx, my, areaName );
-						authoredText( nodes.GDR_MINIMAP_TEXT_POS_X!, mx, my, xText );
-						authoredText( nodes.GDR_MINIMAP_TEXT_POS_Y!, mx, my, yText );
-						const floor = minimapResources.dungeons()?.get( pose.regionId )?.find( f =>
-								f.floorIndex === game?.navigationFloor
-							),
-							node = nodes.GDR_MINIMAP_DUNGEON_FLOOR_INFO;
-						if ( floor && node ) {
-							authoredImage( node, mx, my );
-							authoredText(
-								node,
-								mx,
-								my,
-								hudData.zones[floor.floorLabel] ?? hudData.strings[floor.floorLabel] ?? ""
-							);
-						}
-					}
-					authoredButton( nodes.GDR_MINIMAP_ZOOMIN!, mx, my, "minimap-in", "Zoom in" );
-					authoredButton( nodes.GDR_MINIMAP_ZOOMOUT!, mx, my, "minimap-out", "Zoom out" );
-					authoredButton( nodes.GDR_MINIMAP_BTN_TOG_MAP!, mx, my, "toggle-window:Map", "Map" );
-					if ( compact ) {
-						fitUiGroup(
-							quads,
-							controls,
-							mapMark[0],
-							mapMark[1],
-							[ 0, my, w, Math.max( 1, compact.top - my ) ],
-							full,
-							{ blocks, firstBlock: mapMark[2], sourceBounds: hudCorner }
-						);
-					}
-				}
+				// No earlier branch assigns hudCorner; the minimap returns its only value.
+				hudView.pose = pose;
+				hudView.trackedQuest = trackedQuest;
+				hudView.targetBottom = targetBottom;
+				hudCorner = minimapHud.draw( drawFrame, hudView );
 				if ( panel === "System" && hudData ) {
 					const admission = beginWindow();
 					// Clamp at render like the drag does: a position stored on a
 					// larger viewport must not strand the menu off screen after
 					// the window shrinks.
+					const menuHeight = systemMenuHeight( systemMenuExtras().length );
 					const sx = Math.max( 0, Math.min( w - 214, systemX ?? Math.trunc( (w - 214) / 2 ) ) ),
 						sy = Math.max(
 							0,
-							Math.min( h - SYSTEM_MENU_HEIGHT, systemY ?? Math.trunc( (h - SYSTEM_MENU_HEIGHT) / 2 ) )
+							Math.min( h - menuHeight, systemY ?? Math.trunc( (h - menuHeight) / 2 ) )
 						);
 					systemX = sx;
 					systemY = sy;
 					const authored = hudData.windows.ifsystemwnd!,
-						layout = systemMenu( authored, sx, sy ),
+						layout = systemMenu( authored, sx, sy, systemMenuExtras() ),
 						inner = authored.GDR_SYSTEM_FRAME!,
 						tile = authored.GDR_SYSTEM_BGTILE!;
 					blocks.push( layout.frame );
@@ -13883,12 +14870,12 @@ export function createUi( ports: UiPorts ) {
 						draggable: true,
 						rect: [ sx + 10, sy, 193, 34 ]
 					} );
-					paths.push( tile.texture, ...PARTS.map( p => inner.texture + p + ".png" ) );
+					paths.push( tile.texture, ...PARTS.map( p => nativeImageFile( inner.texture + p ) ) );
 					quads.push(
 						...frameRing(
 							layout.frame,
-							FRAME,
-							PARTS.map( p => resources.size( FRAME + p + ".png" ) ),
+							frameParts().map( framePart( FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -13896,8 +14883,8 @@ export function createUi( ports: UiPorts ) {
 					quads.push(
 						...frameRing(
 							layout.inner,
-							inner.texture,
-							PARTS.map( p => resources.size( inner.texture + p + ".png" ) ),
+							frameParts().map( p => nativeImageFile( inner.texture + p ) ),
+							PARTS.map( p => resources.size( nativeImageFile( inner.texture + p ) ) ),
 							full
 						)
 					);
@@ -13909,7 +14896,10 @@ export function createUi( ports: UiPorts ) {
 					);
 					closeButton( sx + 188, sy + 10, panelCloseId( "System" ) );
 					for ( const node of layout.buttons ) {
-						const id = node.id === EXPERIMENTAL_MENU_ID ? "open-window:Experimental" : node.id === 10 ?
+						const entry = SYSTEM_MENU_ENTRIES[node.id];
+						const id = node.id === EXPERIMENTAL_MENU_ID ? "open-window:Experimental" : entry ?
+							entry.action :
+							node.id === 10 ?
 							"open-window:Option" :
 							node.id === 11 ?
 							"open-window:Game Guide" :
@@ -13921,531 +14911,499 @@ export function createUi( ports: UiPorts ) {
 							sx,
 							sy,
 							id,
-							node.id === EXPERIMENTAL_MENU_ID ? "Experimental" : hudCopy( node.text )
+							node.id === EXPERIMENTAL_MENU_ID ?
+								"Experimental" :
+								entry ?
+								entry.label :
+								hudCopy( node.text )
 						);
+						// The Collection Book's row (#4898): the later client's
+						// own underbar marker (ub_new_icon_collection) before
+						// the collected label.
+						if ( node.id === COLLECTION_BOOK_MENU_ID && hudData.collectionBook ) {
+							const icon = collectionBookImagePath(
+								hudData.collectionBook,
+								hudData.collectionBook.underbarIcon
+							);
+							image( [
+								sx + node.rect[0] + 4,
+								sy + node.rect[1] + (node.rect[3] - 20) / 2,
+								20,
+								20
+							], icon );
+						}
 					}
 					endWindow( admission );
 				}
-				if ( panel === "Auto Potion" && hudData ) {
+				if ( panel === "Event Calendar" && hudData ) {
 					const admission = beginWindow();
-					const companionEnabled = experimental.state().saved.transportAutoPotion;
-					const companionTab = companionEnabled && companionPotions.state().tab === "companion";
-					// Port-only: an expanded dialog must not inherit a clipped native origin.
-					const placed = windowPlacement.read( "window-drag:Auto Potion" );
-					if ( companionEnabled && placed && (placed[0] < 0 || placed[1] < 0) ) {
-						windowPlacement.drag( "window-drag:Auto Potion", 0, 0 );
-					}
-					const dialogWidth = companionEnabled ? 414 : 394,
-						dialogHeight = companionEnabled ? (companionTab ? 524 : 674) : 520;
-					const [originX, originY] = windowOrigin( "Auto Potion", [
-							Math.max( 0, (w - dialogWidth) / 2 ),
-							Math.max( 0, (h - (companionEnabled ? 674 : 520)) / 2 ),
-							dialogWidth,
-							dialogHeight
-						] ),
-						// Bitmap tile joins must land on pixels, including odd-sized viewports.
-						px = Math.round( originX ),
-						py = Math.round( originY ),
-						layout = { ...hudData.windows.ifautopotion! },
-						slot = { ...hudData.windows.ifautopotionslot! };
-					if ( companionEnabled ) {
-						// Only x moves: the box keeps its authored y of 8 so the value static
-						// (authored y 11) puts its ink 6px under the box's top edge, as retail does.
-						slot.GDR_AUTOPOTION_SLOT_DATA_BOX = {
-							...slot.GDR_AUTOPOTION_SLOT_DATA_BOX!,
-							rect: [ 85, slot.GDR_AUTOPOTION_SLOT_DATA_BOX!.rect[1], 0, 0 ]
-						};
-					}
-					if ( companionEnabled ) {
-						// Port-only layout: the owner's 394 x 542 tabbed mockup, in native pixels.
-						const positions: Record<string, UiRect> = {
-							GDR_AUTO_POTION_FRAME_1: [ 13, 62, 388, dialogHeight - 75 ],
-							GDR_AUTO_POTION_FRAME_2: [ 24, 75, 366, 114 ],
-							GDR_AUTO_POTION_BG_1: [ 25, 74, 364, dialogHeight - 99 ],
-							GDR_AUTO_POTION_SLOT_HP: [ 23, 201, 367, 73 ],
-							GDR_AUTO_POTION_SLOT_MP: [ 23, 281, 367, 73 ],
-							GDR_AUTO_POTION_ABNORMAL_CHECKBOX: [ 30, 529, 16, 16 ],
-							GDR_AUTO_POTION_ABNORMAL_NAME: [ 53, 531, 105, 16 ],
-							GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_STA: [ 156, 531, 45, 12 ],
-							GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_STA: [ 270, 531, 50, 12 ],
-							GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_COMBOBOX: [ 208, 527, 57, 20 ],
-							GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_COMBOBOX: [ 326, 527, 57, 20 ],
-							GDR_AUTO_POTION_DELAY_CHECKBOX: [ 30, 567, 16, 16 ],
-							GDR_AUTO_POTION_DELAY_NAME: [ 53, 570, 180, 16 ],
-							GDR_AUTO_POTION_DELAY_VERTSPINCTRL: [ 326, 564, 58, 25 ]
-						};
-						layout.GDR_AUTO_POTION_SLOT_VIGORHP = {
-							...layout.GDR_AUTO_POTION_SLOT_HP!,
-							rect: [ 23, 361, 367, 73 ]
-						};
-						layout.GDR_AUTO_POTION_SLOT_VIGORMP = {
-							...layout.GDR_AUTO_POTION_SLOT_MP!,
-							rect: [ 23, 441, 367, 73 ]
-						};
-						for (
-							const name of [
-								"NAME",
-								"DATA",
-								"DATA_UNIT_STA",
-								"QUICKSLOT_BELT_STA",
-								"QUICKSLOT_STA",
-								"QUICKSLOT_BELT_COMBOBOX",
-								"QUICKSLOT_COMBOBOX",
-								"SLIDERCTRL",
-								"CENTER_STA",
-								"MAX_STA"
-							]
-						) {
-							const key = "GDR_AUTOPOTION_SLOT_" + name, node = slot[key]!;
-							const shift = name === "NAME" ?
-								-2 :
-								name === "DATA" || name === "DATA_UNIT_STA" ?
-								31 :
-								name === "CENTER_STA" ?
-								10 :
-								20;
-							slot[key] = {
-								...node,
-								rect: [
-									node.rect[0] +
-									(name === "SLIDERCTRL" ? 0 : name === "QUICKSLOT_COMBOBOX" ? 21 : shift),
-									node.rect[1],
-									name === "NAME" ? 56 : name === "SLIDERCTRL" ? 354 : node.rect[2],
-									node.rect[3]
-								]
-							};
-						}
-						for ( const [name, rect] of Object.entries( positions ) ) {
-							layout[name] = { ...layout[name]!, rect };
-						}
-					}
-					// GDR_AUTO_POTION's authored caption (ginterface).
-					windowBox( hudCopy( "UIIT_PAG_MACROPOTION_TITLE" ), px, py, dialogWidth, dialogHeight );
-					closeButton( px + dialogWidth - 25, py + 10, panelCloseId( "Auto Potion" ) );
-					if ( companionEnabled ) {
-						for (
-							const [index, key, caption] of [ [ 0, "character", "Character" ], [
-								1,
-								"companion",
-								"Companion"
-							] ] as const
-						) {
-							const selected = companionPotions.state().tab === key;
-							const r: UiRect = [ px + 24 + index * 74, py + 40, 72, 24 ];
-							image( r, ROOT + "interface/ifcommon/com_long_tab_" + (selected ? "on" : "off") + ".png" );
+					// Port-only, not native (#3532): the window's drawing is
+					// hud/event-calendar-view.ts's ops; admission, the chrome
+					// and the op-to-quad loop stay here.
+					const [px, py] = windowOrigin( "Event Calendar", [
+						(w - EVENT_CALENDAR_WIDTH) / 2,
+						(h - EVENT_CALENDAR_HEIGHT) / 2,
+						EVENT_CALENDAR_WIDTH,
+						EVENT_CALENDAR_HEIGHT
+					] );
+					windowBox( "Event Calendar", px, py, EVENT_CALENDAR_WIDTH, EVENT_CALENDAR_HEIGHT );
+					closeButton( px + EVENT_CALENDAR_WIDTH - 26, py + 10, panelCloseId( "Event Calendar" ) );
+					const ops = eventCalendarView( {
+						origin: [ px, py ],
+						tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+						state: eventCalendar.state(),
+						serverNowMs: eventCalendar.serverNowMs( Date.now() )
+					} );
+					paths.push( ...eventCalendarPictures( ops ) );
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						} else {
+							if ( op.texture && resources.has( op.texture ) ) rect( op.rect, op.color, op.texture );
 							controls.push( {
-								id: "potion-tab:" + key,
-								label: caption,
-								rect: r,
+								id: op.id,
+								label: op.label,
+								rect: op.rect,
 								kind: "button",
-								selected
+								selected: op.selected,
+								disabled: false
 							} );
+						}
+					}
+					endWindow( admission );
+				}
+				if ( panel === "Achievements" && hudData ) {
+					const admission = beginWindow();
+					// Port-only, not native (#4962): the window's drawing is
+					// hud/achievements-view.ts's ops; admission, the chrome
+					// and the op-to-quad loop stay here.
+					const [px, py] = windowOrigin( "Achievements", [
+						(w - ACHIEVEMENTS_WIDTH) / 2,
+						(h - ACHIEVEMENTS_HEIGHT) / 2,
+						ACHIEVEMENTS_WIDTH,
+						ACHIEVEMENTS_HEIGHT
+					] );
+					windowBox( "Achievements", px, py, ACHIEVEMENTS_WIDTH, ACHIEVEMENTS_HEIGHT );
+					closeButton( px + ACHIEVEMENTS_WIDTH - 26, py + 10, panelCloseId( "Achievements" ) );
+					const ops = achievementsView( {
+						origin: [ px, py ],
+						tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+						level: game?.progression?.level ?? null
+					} );
+					paths.push( ...achievementsPictures( ops ) );
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						}
+					}
+					endWindow( admission );
+				}
+				if ( panel === "Changelog" && hudData ) {
+					const admission = beginWindow();
+					// Port-only, not native (#4962): the window's drawing is
+					// hud/changelog-view.ts's ops; admission, the chrome
+					// and the op-to-quad loop stay here.
+					const [px, py] = windowOrigin( "Changelog", [
+						(w - CHANGELOG_WIDTH) / 2,
+						(h - CHANGELOG_HEIGHT) / 2,
+						CHANGELOG_WIDTH,
+						CHANGELOG_HEIGHT
+					] );
+					windowBox( "Changelog", px, py, CHANGELOG_WIDTH, CHANGELOG_HEIGHT );
+					closeButton( px + CHANGELOG_WIDTH - 26, py + 10, panelCloseId( "Changelog" ) );
+					const ops = changelogView( {
+						origin: [ px, py ],
+						tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+						state: changelogHud.state()
+					} );
+					paths.push( ...changelogPictures( ops ) );
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						}
+					}
+					endWindow( admission );
+				}
+				if ( panel === "Job Honor Rank" && hudData ) {
+					const admission = beginWindow();
+					// Port-only, not native (#3530): the window's drawing is
+					// hud/job-honor-view.ts's ops; admission, the chrome and
+					// the op-to-quad loop stay here.
+					const [px, py] = windowOrigin( "Job Honor Rank", [
+						(w - JOB_HONOR_WIDTH) / 2,
+						(h - JOB_HONOR_HEIGHT) / 2,
+						JOB_HONOR_WIDTH,
+						JOB_HONOR_HEIGHT
+					] );
+					windowBox( "Job Honor Rank", px, py, JOB_HONOR_WIDTH, JOB_HONOR_HEIGHT );
+					closeButton( px + JOB_HONOR_WIDTH - 26, py + 10, panelCloseId( "Job Honor Rank" ) );
+					const ops = jobHonorView( {
+						origin: [ px, py ],
+						tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+						state: jobHonor.state( Date.now() )
+					} );
+					paths.push( ...jobHonorPictures( ops ) );
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						} else {
+							if ( op.texture && resources.has( op.texture ) ) rect( op.rect, op.color, op.texture );
+							controls.push( {
+								id: op.id,
+								label: op.label,
+								rect: op.rect,
+								kind: "button",
+								selected: op.selected,
+								disabled: false
+							} );
+						}
+					}
+					endWindow( admission );
+				}
+				if ( panel === "Attendance Calendar" && hudData ) {
+					/*
+					================
+					drawV1696AttendancePanel
+
+					Port-only, not native (v1.696 interface, #5118): the attendance
+					window under the later skin, over the v1.150 state and click ids.
+					False keeps the v1.150 window for this frame (the skin is off, the
+					layout is still loading, or no feed has arrived).
+					================
+					*/
+					function drawV1696AttendancePanel(): boolean {
+						if ( !v1696Windows.enabled() || !hudData ) return false;
+						const admission = beginWindow();
+						const drawn = drawV1696Attendance( drawFrame, {
+							windows: v1696Windows,
+							copy: v1696Copy,
+							state: attendance.state( Date.now() )
+						} );
+						if ( !drawn ) {
+							// Nothing drew: drop the admitted common paths before v1.150 admits its own.
+							drawFrame.paths.length = admission[3];
+							return false;
+						}
+						endWindow( admission );
+						return true;
+					}
+					if ( !drawV1696AttendancePanel() ) {
+						const admission = beginWindow();
+						// Port-only, not native (#3255): the window's drawing is
+						// hud/attendance-view.ts's ops; admission, the chrome and
+						// the op-to-quad loop stay here.
+						const [px, py] = windowOrigin( "Attendance Calendar", [
+							(w - ATTENDANCE_WIDTH) / 2,
+							(h - ATTENDANCE_HEIGHT) / 2,
+							ATTENDANCE_WIDTH,
+							ATTENDANCE_HEIGHT
+						] );
+						windowBox( "Attendance Calendar", px, py, ATTENDANCE_WIDTH, ATTENDANCE_HEIGHT );
+						closeButton( px + ATTENDANCE_WIDTH - 26, py + 10, panelCloseId( "Attendance Calendar" ) );
+						const ops = attendanceView( {
+							origin: [ px, py ],
+							tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+							state: attendance.state( Date.now() )
+						} );
+						paths.push( ...attendancePictures( ops ) );
+						for ( const op of ops ) {
+							if ( op.kind === "tile" ) {
+								quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+							} else if ( op.kind === "rect" ) {
+								rect( op.rect, op.color );
+							} else if ( op.kind === "text" ) {
+								quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+									hAlign: op.hAlign,
+									vAlign: op.vAlign
+								} ) );
+							} else {
+								if ( op.texture && resources.has( op.texture ) ) rect( op.rect, op.color, op.texture );
+								controls.push( {
+									id: op.id,
+									label: op.label,
+									rect: op.rect,
+									kind: "button",
+									selected: op.selected,
+									disabled: op.disabled
+								} );
+							}
+						}
+						endWindow( admission );
+					}
+				}
+				if ( panel === "Styria Clash" && hudData ) {
+					const admission = beginWindow();
+					// Port-only, not native (#3648 slice 5): the window's
+					// drawing is hud/styria-view.ts's ops; admission, the
+					// chrome and the op-to-quad loop stay here.
+					const [px, py] = windowOrigin( "Styria Clash", [
+						(w - STYRIA_WIDTH) / 2,
+						(h - STYRIA_HEIGHT) / 2,
+						STYRIA_WIDTH,
+						STYRIA_HEIGHT
+					] );
+					windowBox( "Styria Clash", px, py, STYRIA_WIDTH, STYRIA_HEIGHT );
+					closeButton( px + STYRIA_WIDTH - 26, py + 10, panelCloseId( "Styria Clash" ) );
+					const ops = styriaView( {
+						origin: [ px, py ],
+						tile: hudData.windows.ifoption!.GDR_OPTION_BGTILE!.texture,
+						state: styria.state( Date.now() ),
+						copy: hudCopy,
+						choices: styriaConversationChoices( next.gameplay?.npcConversation )
+					} );
+					paths.push( ...styriaPictures( ops ) );
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						} else {
+							if ( op.texture && resources.has( op.texture ) ) rect( op.rect, op.color, op.texture );
+							controls.push( {
+								id: op.id,
+								label: op.label,
+								rect: op.rect,
+								kind: "button",
+								selected: op.selected,
+								disabled: false
+							} );
+						}
+					}
+					endWindow( admission );
+				}
+				/*
+				================
+				paintArenaOps
+				paintCollectionOps
+
+				Each later window's own picture admission, then the shared
+				op loop.
+				================
+				*/
+				function paintArenaOps( ops: readonly BattleArenaOp[] ) {
+					paths.push( ...battleArenaPictures( ops ) );
+					paintWindowOps( ops );
+				}
+				function paintCollectionOps( ops: readonly CollectionBookOp[] ) {
+					paths.push( ...collectionBookPictures( ops ) );
+					paintWindowOps( ops );
+				}
+				/*
+				================
+				paintWindowOps
+
+				The later client's window ops onto the frame: the Battle
+				Arena's (#3910, hud/battle-arena-view.ts) and the Collection
+				Book's (#4898, hud/collection-book-view.ts) share the shapes,
+				which the arena's op union names (pictures, msgbox2 and
+				black-square rings, text, buttons). The caller admits its
+				window's own pictures first.
+				================
+				*/
+				function paintWindowOps( ops: readonly BattleArenaOp[] ) {
+					for ( const op of ops ) {
+						if ( op.kind === "tile" ) {
+							quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+						} else if ( op.kind === "image" ) {
+							if ( resources.has( op.path ) ) rect( op.rect, white, op.path );
+						} else if ( op.kind === "frame" ) {
+							paths.push( ...PARTS.map( p => nativeImage( op.prefix + p + ".ddj" ) ) );
 							quads.push(
-								...text.quads(
-									caption,
-									r,
-									full,
-									selected ? white : [ 191 / 255, 184 / 255, 162 / 255, 1 ],
-									{ hAlign: 1, vAlign: 1 }
+								...frameRing(
+									op.rect,
+									frameParts().map( framePart( op.prefix ) ),
+									PARTS.map( p => resources.size( nativeImage( op.prefix + p + ".ddj" ) ) ),
+									full
 								)
 							);
-						}
-					}
-					const bg = layout.GDR_AUTO_POTION_BG_1!;
-					paths.push( bg.texture );
-					quads.push(
-						...normalTile( authoredRect( bg, px, py ), bg.texture, resources.size( bg.texture ), full )
-					);
-					for ( const name of [ "GDR_AUTO_POTION_FRAME_1", "GDR_AUTO_POTION_FRAME_2" ] ) {
-						const node = layout[name]!, r = authoredRect( node, px, py );
-						paths.push( ...PARTS.map( p => node.texture + p + ".png" ) );
-						quads.push(
-							...frameRing(
-								r,
-								node.texture,
-								PARTS.map( p => resources.size( node.texture + p + ".png" ) ),
-								full
-							)
-						);
-					}
-					if ( companionEnabled ) {
-						const heading = companionTab ? "Companion recovery settings" : "Auto recovery settings";
-						const body = companionTab ?
-							"Set the % of your transport or attack pet HP gage for auto recovery. Both companions share the pet HP potion and universal pill quick slots below." :
-							"Set the % of the HP, MP, or Vigor gage to the preferred value, then auto potion recovery will be in use. Remove the check to disable a category.";
-						rect( [ px + 30, py + 81, 354, 102 ], [ 8 / 255, 10 / 255, 9 / 255, .35 ] );
-						quads.push(
-							...text.quads( heading, [ px + 43, py + 91, 330, 17 ], full, [
-								239 / 255,
-								218 / 255,
-								164 / 255,
-								1
-							] )
-						);
-						const description = text.guide(
-							guideTokens( body ),
-							[ px + 43, py + 110, 330, 74 ],
-							full,
-							white,
-							resources.size
-						);
-						quads.push( ...description.quads );
-						paths.push( ...description.paths );
-					} else {
-						const desc = layout.GDR_AUTO_POTION_DESC_PML!,
-							descRect = authoredRect( desc, px, py ),
-							descOut = text.guide(
-								guideTokens( hudCopy( desc.text ) ),
-								descRect,
-								descRect,
-								desc.color,
-								resources.size
-							);
-						quads.push( ...descOut.quads );
-						paths.push( ...descOut.paths );
-					}
-					/*
-					================
-					check
-					================
-					*/
-					const check = (
-						node: AuthoredControl,
-						x: number,
-						y: number,
-						id: string,
-						enabled: boolean,
-						caption: string
-					) => {
-						const r = authoredRect( node, x, y ),
-							path = ROOT + "interface/ifcommon/com_checkbutton_" + (enabled ? "on" : "off") + ".png";
-						image( r, path );
-						controls.push( { id, label: caption, rect: r, kind: "button", selected: enabled } );
-					};
-					/*
-================
-drawRail
-
-Keep retail arrow end-caps unscaled; widen only the middle rail.
-================
-					*/
-					const drawRail = ( rail: AuthoredControl, sx: number, sy: number ) => {
-						const r = authoredRect( rail, sx, sy );
-						if ( companionEnabled ) {
-							const size = resources.size( rail.texture );
-							if ( size ) {
-								for (
-									const [offset, width, source, sourceWidth] of [ [ 0, 20, 0, 20 ], [
-										20,
-										314,
-										20,
-										294
-									], [ 334, 20, 314, 20 ] ] as const
-								) {
-									image( [ r[0] + offset, r[1], width, 21 ], rail.texture, white, [
-										source / size[0],
-										0,
-										sourceWidth / size[0],
-										21 / size[1]
-									] );
-								}
-							}
-						} else authoredImage( rail, sx, sy );
-					};
-					const combos: { key: string; part: string; r: UiRect; selected: number; count: number; }[] = [];
-					if ( !companionTab ) {
-						const keys = companionEnabled ?
-							([ "hp", "mp", "vigorHp", "vigorMp", "cure" ] as const) :
-							([ "hp", "mp", "cure" ] as const);
-						for ( const key of keys ) {
-							const vigor = key === "vigorHp" || key === "vigorMp";
-							const caption = vigor ? (key === "vigorHp" ? "Vigor HP" : "Vigor MP") : key.toUpperCase();
-							const entry = autoPotionEntry(
-									vigor ? companionPotions.state().draft[key] : potionDraft[key]
-								),
-								page = key === "cure" ? potionDraft.curePage : Math.floor( (entry.slot - 1) / 10 ),
-								n = key === "cure" ? potionDraft.cureKey + 1 : (entry.slot - 1) % 10 + 1;
-							if ( key !== "cure" ) {
-								const parent = layout["GDR_AUTO_POTION_SLOT_" + key.toUpperCase()]!,
-									sx = px + parent.rect[0],
-									sy = py + parent.rect[1];
-								check(
-									slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
-									sx,
-									sy,
-									"potion-enable:" + key,
-									entry.enabled,
-									caption
-								);
-								authoredText( slot.GDR_AUTOPOTION_SLOT_NAME!, sx, sy, caption );
-								authoredImage( slot.GDR_AUTOPOTION_SLOT_DATA_BOX!, sx, sy );
-								authoredText( slot.GDR_AUTOPOTION_SLOT_DATA!, sx, sy, String( entry.percent ) );
-								authoredText( slot.GDR_AUTOPOTION_SLOT_DATA_UNIT_STA!, sx, sy, "%" );
-								for ( const tail of [ "QUICKSLOT_STA", "QUICKSLOT_BELT_STA" ] ) {
-									const node = slot["GDR_AUTOPOTION_SLOT_" + tail]!;
-									authoredText( node, sx, sy, hudCopy( node.text ) );
-								}
-								const rail = slot.GDR_AUTOPOTION_SLOT_SLIDERCTRL!, r = authoredRect( rail, sx, sy );
-								drawRail( rail, sx, sy );
-								for ( const delta of [ -1, 1 ] ) {
-									controls.push( {
-										id: "potion-step:" + key + ":" + delta,
-										label: caption + (delta < 0 ? " decrease" : " increase"),
-										kind: "button",
-										rect: [ delta < 0 ? r[0] : r[0] + r[2] - 20, r[1] + 2, 20, 16 ],
-										disabled: !entry.enabled ||
-											(delta < 0 ? entry.percent <= 1 : entry.percent >= 100)
-									} );
-								}
-								controls.push( {
-									id: "potion-percent:" + key,
-									disabled: !entry.enabled,
-									label: caption + " threshold",
-									kind: "range",
-									rect: [ r[0] + 20, r[1] + 2, companionEnabled ? 314 : 292, 16 ],
-									min: 1,
-									max: 100,
-									value: String( entry.percent )
-								} );
-								const thumb = ROOT + "interface/ifcommon/com_scroll_button.png";
-								paths.push( thumb );
-								if ( entry.enabled && resources.has( thumb ) ) {
-									rect(
-										[
-											r[0] + 20 +
-											(Math.max( 1, entry.percent ) - 1) / 99 * (companionEnabled ? 296 : 276),
-											r[1] + 2,
-											16,
-											16
-										],
-										white,
-										thumb
-									);
-								}
-								for (
-									const [tail, value] of [ [ "MIN", "1" ], [ "CENTER", "50" ], [
-										"MAX",
-										"100"
-									] ] as const
-								) authoredText( slot["GDR_AUTOPOTION_SLOT_" + tail + "_STA"]!, sx, sy, value );
-								combos.push( {
-									key,
-									part: "page",
-									r: authoredRect( slot.GDR_AUTOPOTION_SLOT_QUICKSLOT_BELT_COMBOBOX!, sx, sy ),
-									selected: page,
-									count: 4
-								}, {
-									key,
-									part: "key",
-									r: authoredRect( slot.GDR_AUTOPOTION_SLOT_QUICKSLOT_COMBOBOX!, sx, sy ),
-									selected: n,
-									count: 10
-								} );
-							} else {
-								check(
-									layout.GDR_AUTO_POTION_ABNORMAL_CHECKBOX!,
-									px,
-									py,
-									"potion-enable:cure",
-									entry.enabled,
-									hudCopy( "UIIT_STT_MACROPOTION_ABNORMAL" )
-								);
-								for ( const tail of [ "NAME", "QUICKSLOT_STA", "QUICKSLOT_BELT_STA" ] ) {
-									const node = layout["GDR_AUTO_POTION_ABNORMAL_" + tail]!;
-									authoredText( node, px, py, hudCopy( node.text ) );
-								}
-								combos.push( {
-									key,
-									part: "page",
-									r: authoredRect( layout.GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_COMBOBOX!, px, py ),
-									selected: page,
-									count: 4
-								}, {
-									key,
-									part: "key",
-									r: authoredRect( layout.GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_COMBOBOX!, px, py ),
-									selected: n,
-									count: 10
-								} );
-							}
-						}
-						check(
-							layout.GDR_AUTO_POTION_DELAY_CHECKBOX!,
-							px,
-							py,
-							"potion-delay",
-							!!(potionDraft.timing & 128),
-							hudCopy( "UIIT_STT_MACROPOTION_DELAY" )
-						);
-						authoredText(
-							layout.GDR_AUTO_POTION_DELAY_NAME!,
-							px,
-							py,
-							hudCopy( "UIIT_STT_MACROPOTION_DELAY" )
-						);
-						/*
-					================
-					spinState
-					================
-					*/
-						const delayRect = authoredRect( layout.GDR_AUTO_POTION_DELAY_VERTSPINCTRL!, px, py ),
-							spinState = ( id: string ) => pressed === id && hover === id ? 2 : hover === id ? 1 : 0,
-							spin = verticalSpinChrome(
-								delayRect,
+						} else if ( op.kind === "stretch" ) {
+							// A CNIFStretch's six pieces (0x5648D0): corners and sides.
+							const ring = stretchRing(
+								op.rect,
+								stretchRingParts().map( p => nativeImage( op.prefix + p + ".ddj" ) ),
 								resources.size,
-								full,
-								spinState( "potion-time-up" ),
-								spinState( "potion-time-down" )
+								full
 							);
-						paths.push( ...spin.paths );
-						quads.push(
-							...spin.quads,
-							...text.quads( ((potionDraft.timing & 127) / 10).toFixed( 1 ), spin.textRect, full, white, {
-								hAlign: 0,
-								vAlign: 1
-							} )
-						);
-						controls.push(
-							{
-								id: "potion-time",
-								label: hudCopy( "UIIT_STT_MACROPOTION_DELAY" ),
-								kind: "region",
-								rect: spin.textRect,
-								value: ((potionDraft.timing & 127) / 10).toFixed( 1 )
-							},
-							{ id: "potion-time-up", label: "Increase potion delay", kind: "button", rect: spin.up },
-							{ id: "potion-time-down", label: "Decrease potion delay", kind: "button", rect: spin.down }
-						);
-					}
-					for ( const [name, id] of [ [ "OK", "potion-save" ], [ "CANCEL", "potion-cancel" ] ] as const ) {
-						const node = layout["GDR_AUTO_POTION_" + name + "_BTN"]!;
-						authoredLabeledButton(
-							node,
-							companionEnabled ? px + (name === "OK" ? 125 : 213) - node.rect[0] : px,
-							companionEnabled ? py + dialogHeight - 60 - node.rect[1] : py,
-							id,
-							hudCopy( node.text )
-						);
-					}
-					if ( companionTab ) {
-						const settings = companionPotions.state().draft;
-						for (
-							const [index, key, label] of [ [ 0, "transport", "Transport HP" ], [
-								1,
-								"attack",
-								"Attack pet HP"
-							] ] as const
-						) {
-							const entry = autoPotionEntry( settings[key] ), sx = px + 23, sy = py + 205 + index * 86;
-							check(
-								slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
-								sx,
-								sy,
-								"companion-potion-enable:" + key,
-								entry.enabled,
-								label
-							);
-							quads.push( ...text.quads( label, [ sx + 30, sy + 10, 230, 16 ], full, white ) );
-							authoredImage( slot.GDR_AUTOPOTION_SLOT_DATA_BOX!, px + 241, sy );
-							quads.push(
-								// The value keeps GDR_AUTOPOTION_SLOT_DATA's authored y (11) under the box.
-								...text.quads( String( entry.percent ), [ px + 331, sy + 11, 25, 12 ], full, white, {
-									hAlign: 2
-								} )
-							);
-							quads.push( ...text.quads( "%", [ px + 364, sy + 10, 14, 12 ], full, white ) );
-							const rail = slot.GDR_AUTOPOTION_SLOT_SLIDERCTRL!, r = authoredRect( rail, sx, sy );
-							drawRail( rail, sx, sy );
+							paths.push( ...ring.paths );
+							quads.push( ...ring.quads );
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, op.clip ?? full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						} else {
+							const face = battleArenaButtonTexture( op, hover, pressed );
+							const art = resources.has( face ) ? face : op.texture;
+							if ( art && resources.has( art ) ) rect( op.rect, op.color, art );
 							controls.push( {
-								id: "companion-potion-percent:" + key,
-								label: label + " threshold",
-								kind: "range",
-								rect: [ r[0] + 20, r[1] + 2, 314, 16 ],
-								min: 1,
-								max: 100,
-								value: String( entry.percent ),
-								disabled: !entry.enabled
-							} );
-							for ( const delta of [ -1, 1 ] ) {
-								controls.push( {
-									id: "companion-potion-step:" + key + ":" + delta,
-									label: label + (delta < 0 ? " decrease" : " increase"),
-									kind: "button",
-									rect: [ delta < 0 ? r[0] : r[0] + r[2] - 20, r[1] + 2, 20, 16 ],
-									disabled: !entry.enabled || (delta < 0 ? entry.percent <= 1 : entry.percent >= 100)
-								} );
-							}
-							const thumb = ROOT + "interface/ifcommon/com_scroll_button.png";
-							if ( entry.enabled ) {
-								image( [ r[0] + 20 + (entry.percent - 1) / 99 * 296, r[1] + 2, 16, 16 ], thumb );
-							}
-							for (
-								const [tail, value] of [ [ "MIN", "1" ], [ "CENTER", "50" ], [ "MAX", "100" ] ] as const
-							) authoredText( slot["GDR_AUTOPOTION_SLOT_" + tail + "_STA"]!, sx, sy, value );
-						}
-						for (
-							const [index, key, label] of [ [ 0, "hp", "Pet HP potion" ], [
-								1,
-								"cure",
-								"Universal pill"
-							] ] as const
-						) {
-							const sy = py + 381 + index * 38, entry = autoPotionEntry( settings.bindings[key] );
-							if ( key === "cure" ) {
-								check(
-									slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
-									px + 23,
-									sy - 6,
-									"companion-potion-enable:cure",
-									entry.enabled,
-									label
-								);
-							}
-							quads.push( ...text.quads( label, [ px + 53, sy + 4, 110, 16 ], full, white ) );
-							for (
-								const [tail, x, width] of [ [ "QUICKSLOT_BELT_STA", 156, 45 ], [
-									"QUICKSLOT_STA",
-									270,
-									50
-								] ] as const
-							) {
-								const node = slot["GDR_AUTOPOTION_SLOT_" + tail]!;
-								authoredText( { ...node, rect: [ x, 4, width, 12 ] }, px, sy, hudCopy( node.text ) );
-							}
-							const selected = key === "cure" ?
-								settings.bindings.curePage :
-								Math.floor( (entry.slot - 1) / 10 );
-							const number = key === "cure" ? settings.bindings.cureKey + 1 : (entry.slot - 1) % 10 + 1;
-							combos.push( {
-								key: key === "hp" ? "companionHp" : "companionCure",
-								part: "page",
-								r: [ px + 208, sy, 57, 20 ],
-								selected,
-								count: 4
-							}, {
-								key: key === "hp" ? "companionHp" : "companionCure",
-								part: "key",
-								r: [ px + 326, sy, 57, 20 ],
-								selected: number,
-								count: 10
+								id: op.id,
+								label: op.label,
+								rect: op.rect,
+								kind: "button",
+								selected: op.selected,
+								disabled: false
 							} );
 						}
 					}
+				}
+				if ( panel === "Battle Arena" && hudData ) {
+					const admission = beginWindow();
+					// Port-only, not native (#3910): the later client's arena
+					// windows (hud/battle-arena-view.ts) where the later client
+					// opens them, in their own msgbox2 frame; the rule select's
+					// confirm is a confirm box over it (5840A8).
+					const state = battleArena.state();
+					const [ww, wh] = battleArenaWindowSize( state.page );
+					const [ax, ay] = battleArenaWindowOrigin( state.page, w, h );
+					const [px, py] = windowOrigin( "Battle Arena:" + (state.page ?? "rule"), [ ax, ay, ww, wh ] );
+					paintArenaOps( battleArenaView( {
+						origin: [ px, py ],
+						state,
+						copy: hudCopy,
+						completionWidth: text.run( hudCopy( "UIIT_CTL_ARENA_JOIN_WINDOW_COMPLETION" ), 0 ).width,
+						measure: value => text.run( value, 0 ).width,
+						members: battleArenaGuildMembers( next.gameplay?.social?.guild )
+					} ) );
+					closeButton( px + ww - 26, py + 10, panelCloseId( "Battle Arena" ) );
+					endWindow( admission );
+					const question = battleArenaConfirmLine( { state, copy: hudCopy } );
+					if ( question ) {
+						const mark = beginWindow();
+						controls = drawFrame.controls = [];
+						blocks.push( full );
+						simpleMessageBox( {
+							title: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+							lines: [ question ],
+							yes: "battle-arena-confirm-yes",
+							no: "battle-arena-confirm-no"
+						} );
+						endWindow( [ mark[0], 0, mark[2], mark[3] ], "modal:" + panel );
+						blocks.push( full );
+					}
+				}
+				// Port-only (#3910): the score window, and the rank window
+				// unless the rule is Flag, while an arena match stands.
+				if ( hudData && phase === "world" ) {
+					// Port-only, not native (v1.696 interface, #5118): the later rank includes one empty strip.
+					paintArenaOps( battleArenaHudOps( {
+						screenWidth: w,
+						state: battleArena.state(),
+						v1696: v1696Ui
+					} ) );
+				}
+				if ( panel === "Collection Book" && hudData ) {
+					const admission = beginWindow();
+					// The v1.188 Collection Book (#4898): the later client's own
+					// nifcollectionwnd window (hud/collection-book-view.ts) in
+					// the HUD's window chrome, with the story window beside it
+					// while a registered slot is open. A build whose import never
+					// ran has no layout; the chrome still opens and closes.
+					const layouts = resLayoutResources.collection();
+					const [ww, wh] = collectionBookWindowSize( layouts?.window ?? null );
+					const [px, py] = windowOrigin( "Collection Book", [ (w - ww) / 2, (h - wh) / 2, ww, wh ] );
+					windowBox( hudCopy( "UIIT_PAG_COLLECTION_WINDOW" ), px, py, ww, wh );
+					closeButton( px + ww - 26, py + 10, panelCloseId( "Collection Book" ) );
+					if ( layouts ) {
+						const state = collectionBook.state();
+						let storyOrigin: readonly [number, number] | null = null;
+						if ( state.story !== null ) {
+							const [sw, sh] = collectionBookStorySize( layouts.story );
+							const [sx, sy] = windowOrigin( "Collection Book: story", [
+								Math.max( 0, (w - sw) / 2 ),
+								Math.max( 0, (h - sh) / 2 ),
+								sw,
+								sh
+							] );
+							storyOrigin = [ sx, sy ];
+							windowBox( hudCopy( "UIIT_PAG_COLLECTION_SCENARIO_BOOK" ), sx, sy, sw, sh );
+						}
+						paintCollectionOps( collectionBookView( {
+							origin: [ px, py ],
+							state,
+							copy: hudCopy,
+							measure: value => text.run( value, 0 ).width,
+							window: layouts.window,
+							story: layouts.story,
+							storyOrigin
+						} ) );
+					}
+					endWindow( admission );
+				}
+				// Port-only (#3648 slice 5): the score strip over the
+				// world while a Styria match runs.
+				if ( hudData && phase === "world" ) {
+					const strip = styriaStripOps( {
+						origin: [ (w - STYRIA_STRIP_WIDTH) / 2, 10 ],
+						state: styria.state( Date.now() )
+					} );
+					for ( const op of strip ) {
+						if ( op.kind === "rect" ) rect( op.rect, op.color );
+						else if ( op.kind === "text" ) {
+							quads.push( ...text.quads( op.value, op.rect, full, op.color, {
+								hAlign: op.hAlign,
+								vAlign: op.vAlign
+							} ) );
+						}
+					}
+				}
+				if ( panel === "Auto Potion" && hudData ) {
+					/*
+					================
+					potionComboLists
 
-					for ( const combo of combos ) {
-						comboBox(
-							combo.r,
-							"potion-combo:" + combo.key + ":" + combo.part,
-							combo.key + " " + combo.part,
-							combo.part === "page" ?
-								combo.selected < 0 ? "" : "F" + (combo.selected + 1) :
-								combo.selected === 0 ?
-								"" :
-								String( combo.selected % 10 )
+					The T dialog's combo boxes and the one open list, drawn over
+					whichever window (v1.150 authored chrome or the later skin) placed
+					them this frame.
+					================
+					*/
+					function potionComboLists( combos: readonly V1696PotionCombo[] ) {
+						for ( const combo of combos ) {
+							comboBox(
+								combo.r,
+								"potion-combo:" + combo.key + ":" + combo.part,
+								combo.key + " " + combo.part,
+								combo.part === "page" ?
+									combo.selected < 0 ? "" : "F" + (combo.selected + 1) :
+									combo.selected === 0 ?
+									"" :
+									String( combo.selected % 10 )
+							);
+						}
+						const open = combos.find( combo =>
+							potionCombo === "potion-combo:" + combo.key + ":" + combo.part
 						);
-					}
-					const open = combos.find( combo => potionCombo === "potion-combo:" + combo.key + ":" + combo.part );
-					if ( open ) {
+						if ( !open ) return;
 						const r = open.r,
 							first = open.count > 4 ? Math.min( open.count - 4, Math.round( potionComboOffset ) ) : 0,
 							visible = Math.min( 4, open.count ),
@@ -14477,33 +15435,624 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								selected: value === open.selected
 							} );
 						}
-						if ( open.count > 4 ) {
-							const scroll = chatScrollbar(
-								"potion-combo",
-								[ list[0] + list[2] - 16, list[1] + 16, 16, list[3] - 48 ],
-								open.count,
-								4,
-								open.count - 4 - first,
-								resources.size,
-								full,
-								hover,
-								pressed
-							);
-							paths.push( ...scroll.paths );
-							quads.push( ...scroll.quads );
-							controls.push(
-								...scroll.controls.map( c => ({
-									...c,
-									disabled: c.id.endsWith( "-up" ) ?
-										first === 0 :
-										c.id.endsWith( "-down" ) ?
-										first + 4 === open.count :
-										false
-								}) )
+						if ( open.count <= 4 ) return;
+						const scroll = chatScrollbar(
+							"potion-combo",
+							[ list[0] + list[2] - 16, list[1] + 16, 16, list[3] - 48 ],
+							open.count,
+							4,
+							open.count - 4 - first,
+							resources.size,
+							full,
+							hover,
+							pressed
+						);
+						paths.push( ...scroll.paths );
+						quads.push( ...scroll.quads );
+						controls.push(
+							...scroll.controls.map( c => ({
+								...c,
+								disabled: c.id.endsWith( "-up" ) ?
+									first === 0 :
+									c.id.endsWith( "-down" ) ?
+									first + 4 === open.count :
+									false
+							}) )
+						);
+					}
+					/*
+					================
+					drawV1696AutoPotionPanel
+
+					Port-only, not native (v1.696 interface, #5118): the Auto Potion
+					dialog under the later skin, over the v1.150 draft and click ids.
+					False keeps the v1.150 window for this frame (the skin is off, the
+					layout is still loading, or the companion tab is chosen, whose page
+					the later layout does not have).
+					================
+					*/
+					function drawV1696AutoPotionPanel(): boolean {
+						if ( !v1696Windows.enabled() || !hudData ) return false;
+						const admission = beginWindow();
+						const result = drawV1696AutoPotion( drawFrame, {
+							windows: v1696Windows,
+							copy: v1696Copy,
+							measure: value => text.run( value, 0 ).width,
+							draft: potionDraft,
+							companionEnabled: experimental.state().saved.transportAutoPotion,
+							companionTab: companionPotions.state().tab === "companion"
+						} );
+						if ( !result.drawn || !result.rect ) {
+							// Nothing drew: drop the admitted common paths before v1.150 admits its own.
+							drawFrame.paths.length = admission[3];
+							return false;
+						}
+						potionComboLists( result.combos );
+						closeButton(
+							result.rect[0] + result.rect[2] - 19,
+							result.rect[1] + 2,
+							panelCloseId( "Auto Potion" )
+						);
+						endWindow( admission );
+						return true;
+					}
+					if ( !drawV1696AutoPotionPanel() ) {
+						const admission = beginWindow();
+						const companionEnabled = experimental.state().saved.transportAutoPotion;
+						const companionTab = companionEnabled && companionPotions.state().tab === "companion";
+						// Port-only: an expanded dialog must not inherit a clipped native origin.
+						const placed = windowPlacement.read( "window-drag:Auto Potion" );
+						if ( companionEnabled && placed && (placed[0] < 0 || placed[1] < 0) ) {
+							windowPlacement.drag( "window-drag:Auto Potion", 0, 0 );
+						}
+						const dialogWidth = companionEnabled ? 414 : 394,
+							dialogHeight = companionEnabled ? (companionTab ? 524 : 674) : 520;
+						const [originX, originY] = windowOrigin( "Auto Potion", [
+								Math.max( 0, (w - dialogWidth) / 2 ),
+								Math.max( 0, (h - (companionEnabled ? 674 : 520)) / 2 ),
+								dialogWidth,
+								dialogHeight
+							] ),
+							// Bitmap tile joins must land on pixels, including odd-sized viewports.
+							px = Math.round( originX ),
+							py = Math.round( originY ),
+							layout = { ...hudData.windows.ifautopotion! },
+							slot = { ...hudData.windows.ifautopotionslot! };
+						if ( companionEnabled ) {
+							// Only x moves: the box keeps its authored y of 8 so the value static
+							// (authored y 11) puts its ink 6px under the box's top edge, as retail does.
+							slot.GDR_AUTOPOTION_SLOT_DATA_BOX = {
+								...slot.GDR_AUTOPOTION_SLOT_DATA_BOX!,
+								rect: [ 85, slot.GDR_AUTOPOTION_SLOT_DATA_BOX!.rect[1], 0, 0 ]
+							};
+						}
+						if ( companionEnabled ) {
+							// Port-only layout: the owner's 394 x 542 tabbed mockup, in native pixels.
+							const positions: Record<string, UiRect> = {
+								GDR_AUTO_POTION_FRAME_1: [ 13, 62, 388, dialogHeight - 75 ],
+								GDR_AUTO_POTION_FRAME_2: [ 24, 75, 366, 114 ],
+								GDR_AUTO_POTION_BG_1: [ 25, 74, 364, dialogHeight - 99 ],
+								GDR_AUTO_POTION_SLOT_HP: [ 23, 201, 367, 73 ],
+								GDR_AUTO_POTION_SLOT_MP: [ 23, 281, 367, 73 ],
+								GDR_AUTO_POTION_ABNORMAL_CHECKBOX: [ 30, 529, 16, 16 ],
+								GDR_AUTO_POTION_ABNORMAL_NAME: [ 53, 531, 105, 16 ],
+								GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_STA: [ 156, 531, 45, 12 ],
+								GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_STA: [ 270, 531, 50, 12 ],
+								GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_COMBOBOX: [ 208, 527, 57, 20 ],
+								GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_COMBOBOX: [ 326, 527, 57, 20 ],
+								GDR_AUTO_POTION_DELAY_CHECKBOX: [ 30, 567, 16, 16 ],
+								GDR_AUTO_POTION_DELAY_NAME: [ 53, 570, 180, 16 ],
+								GDR_AUTO_POTION_DELAY_VERTSPINCTRL: [ 326, 564, 58, 25 ]
+							};
+							layout.GDR_AUTO_POTION_SLOT_VIGORHP = {
+								...layout.GDR_AUTO_POTION_SLOT_HP!,
+								rect: [ 23, 361, 367, 73 ]
+							};
+							layout.GDR_AUTO_POTION_SLOT_VIGORMP = {
+								...layout.GDR_AUTO_POTION_SLOT_MP!,
+								rect: [ 23, 441, 367, 73 ]
+							};
+							for (
+								const name of [
+									"NAME",
+									"DATA",
+									"DATA_UNIT_STA",
+									"QUICKSLOT_BELT_STA",
+									"QUICKSLOT_STA",
+									"QUICKSLOT_BELT_COMBOBOX",
+									"QUICKSLOT_COMBOBOX",
+									"SLIDERCTRL",
+									"CENTER_STA",
+									"MAX_STA"
+								]
+							) {
+								const key = "GDR_AUTOPOTION_SLOT_" + name, node = slot[key]!;
+								const shift = name === "NAME" ?
+									-2 :
+									name === "DATA" || name === "DATA_UNIT_STA" ?
+									31 :
+									name === "CENTER_STA" ?
+									10 :
+									20;
+								slot[key] = {
+									...node,
+									rect: [
+										node.rect[0] +
+										(name === "SLIDERCTRL" ? 0 : name === "QUICKSLOT_COMBOBOX" ? 21 : shift),
+										node.rect[1],
+										name === "NAME" ? 56 : name === "SLIDERCTRL" ? 354 : node.rect[2],
+										node.rect[3]
+									]
+								};
+							}
+							for ( const [name, rect] of Object.entries( positions ) ) {
+								layout[name] = { ...layout[name]!, rect };
+							}
+						}
+						// GDR_AUTO_POTION's authored caption (ginterface).
+						windowBox( hudCopy( "UIIT_PAG_MACROPOTION_TITLE" ), px, py, dialogWidth, dialogHeight );
+						closeButton( px + dialogWidth - 25, py + 10, panelCloseId( "Auto Potion" ) );
+						if ( companionEnabled ) {
+							for (
+								const [index, key, caption] of [ [ 0, "character", "Character" ], [
+									1,
+									"companion",
+									"Companion"
+								] ] as const
+							) {
+								const selected = companionPotions.state().tab === key;
+								const r: UiRect = [ px + 24 + index * 74, py + 40, 72, 24 ];
+								image(
+									r,
+									nativeImageState(
+										ROOT + "interface/ifcommon/com_long_tab.ddj",
+										selected ? "_on" : "_off"
+									)
+								);
+								controls.push( {
+									id: "potion-tab:" + key,
+									label: caption,
+									rect: r,
+									kind: "button",
+									selected
+								} );
+								quads.push(
+									...text.quads(
+										caption,
+										r,
+										full,
+										selected ? white : [ 191 / 255, 184 / 255, 162 / 255, 1 ],
+										{ hAlign: 1, vAlign: 1 }
+									)
+								);
+							}
+						}
+						const bg = layout.GDR_AUTO_POTION_BG_1!;
+						paths.push( bg.texture );
+						quads.push(
+							...normalTile( authoredRect( bg, px, py ), bg.texture, resources.size( bg.texture ), full )
+						);
+						for ( const name of [ "GDR_AUTO_POTION_FRAME_1", "GDR_AUTO_POTION_FRAME_2" ] ) {
+							const node = layout[name]!, r = authoredRect( node, px, py );
+							paths.push( ...PARTS.map( p => nativeImageFile( node.texture + p ) ) );
+							quads.push(
+								...frameRing(
+									r,
+									frameParts().map( p => nativeImageFile( node.texture + p ) ),
+									PARTS.map( p => resources.size( nativeImageFile( node.texture + p ) ) ),
+									full
+								)
 							);
 						}
+						if ( companionEnabled ) {
+							const heading = companionTab ? "Companion recovery settings" : "Auto recovery settings";
+							const body = companionTab ?
+								"Set the % of your transport or attack pet HP gage for auto recovery. Both companions share the pet HP potion and universal pill quick slots below." :
+								"Set the % of the HP, MP, or Vigor gage to the preferred value, then auto potion recovery will be in use. Remove the check to disable a category.";
+							rect( [ px + 30, py + 81, 354, 102 ], [ 8 / 255, 10 / 255, 9 / 255, .35 ] );
+							quads.push(
+								...text.quads( heading, [ px + 43, py + 91, 330, 17 ], full, [
+									239 / 255,
+									218 / 255,
+									164 / 255,
+									1
+								] )
+							);
+							const description = text.guide(
+								guideTokens( body ),
+								[ px + 43, py + 110, 330, 74 ],
+								full,
+								white,
+								resources.size
+							);
+							quads.push( ...description.quads );
+							paths.push( ...description.paths );
+						} else {
+							const desc = layout.GDR_AUTO_POTION_DESC_PML!,
+								descRect = authoredRect( desc, px, py ),
+								descOut = text.guide(
+									guideTokens( hudCopy( desc.text ) ),
+									descRect,
+									descRect,
+									desc.color,
+									resources.size
+								);
+							quads.push( ...descOut.quads );
+							paths.push( ...descOut.paths );
+						}
+						/*
+					================
+					check
+					================
+					*/
+						const check = (
+							node: AuthoredControl,
+							x: number,
+							y: number,
+							id: string,
+							enabled: boolean,
+							caption: string
+						) => {
+							const r = authoredRect( node, x, y ),
+								path = nativeImageState(
+									ROOT + "interface/ifcommon/com_checkbutton.ddj",
+									enabled ? "_on" : "_off"
+								);
+							image( r, path );
+							controls.push( { id, label: caption, rect: r, kind: "button", selected: enabled } );
+						};
+						/*
+================
+drawRail
+
+Keep retail arrow end-caps unscaled; widen only the middle rail.
+================
+					*/
+						const drawRail = ( rail: AuthoredControl, sx: number, sy: number ) => {
+							const r = authoredRect( rail, sx, sy );
+							if ( companionEnabled ) {
+								const size = resources.size( rail.texture );
+								if ( size ) {
+									for (
+										const [offset, width, source, sourceWidth] of [ [ 0, 20, 0, 20 ], [
+											20,
+											314,
+											20,
+											294
+										], [ 334, 20, 314, 20 ] ] as const
+									) {
+										image( [ r[0] + offset, r[1], width, 21 ], rail.texture, white, [
+											source / size[0],
+											0,
+											sourceWidth / size[0],
+											21 / size[1]
+										] );
+									}
+								}
+							} else authoredImage( rail, sx, sy );
+						};
+						const combos: { key: string; part: string; r: UiRect; selected: number; count: number; }[] = [];
+						if ( !companionTab ) {
+							const keys = companionEnabled ?
+								([ "hp", "mp", "vigorHp", "vigorMp", "cure" ] as const) :
+								([ "hp", "mp", "cure" ] as const);
+							for ( const key of keys ) {
+								const vigor = key === "vigorHp" || key === "vigorMp";
+								const caption = vigor ?
+									(key === "vigorHp" ? "Vigor HP" : "Vigor MP") :
+									key.toUpperCase();
+								const entry = autoPotionEntry(
+										vigor ? companionPotions.state().draft[key] : potionDraft[key]
+									),
+									page = key === "cure" ? potionDraft.curePage : Math.floor( (entry.slot - 1) / 10 ),
+									n = key === "cure" ? potionDraft.cureKey + 1 : (entry.slot - 1) % 10 + 1;
+								if ( key !== "cure" ) {
+									const parent = layout["GDR_AUTO_POTION_SLOT_" + key.toUpperCase()]!,
+										sx = px + parent.rect[0],
+										sy = py + parent.rect[1];
+									check(
+										slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
+										sx,
+										sy,
+										"potion-enable:" + key,
+										entry.enabled,
+										caption
+									);
+									authoredText( slot.GDR_AUTOPOTION_SLOT_NAME!, sx, sy, caption );
+									authoredImage( slot.GDR_AUTOPOTION_SLOT_DATA_BOX!, sx, sy );
+									authoredText( slot.GDR_AUTOPOTION_SLOT_DATA!, sx, sy, String( entry.percent ) );
+									authoredText( slot.GDR_AUTOPOTION_SLOT_DATA_UNIT_STA!, sx, sy, "%" );
+									for ( const tail of [ "QUICKSLOT_STA", "QUICKSLOT_BELT_STA" ] ) {
+										const node = slot["GDR_AUTOPOTION_SLOT_" + tail]!;
+										authoredText( node, sx, sy, hudCopy( node.text ) );
+									}
+									const rail = slot.GDR_AUTOPOTION_SLOT_SLIDERCTRL!, r = authoredRect( rail, sx, sy );
+									drawRail( rail, sx, sy );
+									for ( const delta of [ -1, 1 ] ) {
+										controls.push( {
+											id: "potion-step:" + key + ":" + delta,
+											label: caption + (delta < 0 ? " decrease" : " increase"),
+											kind: "button",
+											rect: [ delta < 0 ? r[0] : r[0] + r[2] - 20, r[1] + 2, 20, 16 ],
+											disabled: !entry.enabled ||
+												(delta < 0 ? entry.percent <= 1 : entry.percent >= 100)
+										} );
+									}
+									controls.push( {
+										id: "potion-percent:" + key,
+										disabled: !entry.enabled,
+										label: caption + " threshold",
+										kind: "range",
+										rect: [ r[0] + 20, r[1] + 2, companionEnabled ? 314 : 292, 16 ],
+										min: 1,
+										max: 100,
+										value: String( entry.percent )
+									} );
+									const thumb = nativeImage( ROOT + "interface/ifcommon/com_scroll_button.ddj" );
+									paths.push( thumb );
+									if ( entry.enabled && resources.has( thumb ) ) {
+										rect(
+											[
+												r[0] + 20 +
+												(Math.max( 1, entry.percent ) - 1) / 99 *
+													(companionEnabled ? 296 : 276),
+												r[1] + 2,
+												16,
+												16
+											],
+											white,
+											thumb
+										);
+									}
+									for (
+										const [tail, value] of [ [ "MIN", "1" ], [ "CENTER", "50" ], [
+											"MAX",
+											"100"
+										] ] as const
+									) authoredText( slot["GDR_AUTOPOTION_SLOT_" + tail + "_STA"]!, sx, sy, value );
+									combos.push( {
+										key,
+										part: "page",
+										r: authoredRect( slot.GDR_AUTOPOTION_SLOT_QUICKSLOT_BELT_COMBOBOX!, sx, sy ),
+										selected: page,
+										count: 4
+									}, {
+										key,
+										part: "key",
+										r: authoredRect( slot.GDR_AUTOPOTION_SLOT_QUICKSLOT_COMBOBOX!, sx, sy ),
+										selected: n,
+										count: 10
+									} );
+								} else {
+									check(
+										layout.GDR_AUTO_POTION_ABNORMAL_CHECKBOX!,
+										px,
+										py,
+										"potion-enable:cure",
+										entry.enabled,
+										hudCopy( "UIIT_STT_MACROPOTION_ABNORMAL" )
+									);
+									for ( const tail of [ "NAME", "QUICKSLOT_STA", "QUICKSLOT_BELT_STA" ] ) {
+										const node = layout["GDR_AUTO_POTION_ABNORMAL_" + tail]!;
+										authoredText( node, px, py, hudCopy( node.text ) );
+									}
+									combos.push( {
+										key,
+										part: "page",
+										r: authoredRect(
+											layout.GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_BELT_COMBOBOX!,
+											px,
+											py
+										),
+										selected: page,
+										count: 4
+									}, {
+										key,
+										part: "key",
+										r: authoredRect( layout.GDR_AUTO_POTION_ABNORMAL_QUICKSLOT_COMBOBOX!, px, py ),
+										selected: n,
+										count: 10
+									} );
+								}
+							}
+							check(
+								layout.GDR_AUTO_POTION_DELAY_CHECKBOX!,
+								px,
+								py,
+								"potion-delay",
+								!!(potionDraft.timing & 128),
+								hudCopy( "UIIT_STT_MACROPOTION_DELAY" )
+							);
+							authoredText(
+								layout.GDR_AUTO_POTION_DELAY_NAME!,
+								px,
+								py,
+								hudCopy( "UIIT_STT_MACROPOTION_DELAY" )
+							);
+							/*
+					================
+					spinState
+					================
+					*/
+							const delayRect = authoredRect( layout.GDR_AUTO_POTION_DELAY_VERTSPINCTRL!, px, py ),
+								spinState = ( id: string ) => pressed === id && hover === id ? 2 : hover === id ? 1 : 0,
+								spin = verticalSpinChrome(
+									delayRect,
+									resources.size,
+									full,
+									spinState( "potion-time-up" ),
+									spinState( "potion-time-down" )
+								);
+							paths.push( ...spin.paths );
+							quads.push(
+								...spin.quads,
+								...text.quads(
+									((potionDraft.timing & 127) / 10).toFixed( 1 ),
+									spin.textRect,
+									full,
+									white,
+									{
+										hAlign: 0,
+										vAlign: 1
+									}
+								)
+							);
+							controls.push(
+								{
+									id: "potion-time",
+									label: hudCopy( "UIIT_STT_MACROPOTION_DELAY" ),
+									kind: "region",
+									rect: spin.textRect,
+									value: ((potionDraft.timing & 127) / 10).toFixed( 1 )
+								},
+								{ id: "potion-time-up", label: "Increase potion delay", kind: "button", rect: spin.up },
+								{
+									id: "potion-time-down",
+									label: "Decrease potion delay",
+									kind: "button",
+									rect: spin.down
+								}
+							);
+						}
+						for (
+							const [name, id] of [ [ "OK", "potion-save" ], [ "CANCEL", "potion-cancel" ] ] as const
+						) {
+							const node = layout["GDR_AUTO_POTION_" + name + "_BTN"]!;
+							authoredLabeledButton(
+								node,
+								companionEnabled ? px + (name === "OK" ? 125 : 213) - node.rect[0] : px,
+								companionEnabled ? py + dialogHeight - 60 - node.rect[1] : py,
+								id,
+								hudCopy( node.text )
+							);
+						}
+						if ( companionTab ) {
+							const settings = companionPotions.state().draft;
+							for (
+								const [index, key, label] of [ [ 0, "transport", "Transport HP" ], [
+									1,
+									"attack",
+									"Attack pet HP"
+								] ] as const
+							) {
+								const entry = autoPotionEntry( settings[key] ),
+									sx = px + 23,
+									sy = py + 205 + index * 86;
+								check(
+									slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
+									sx,
+									sy,
+									"companion-potion-enable:" + key,
+									entry.enabled,
+									label
+								);
+								quads.push( ...text.quads( label, [ sx + 30, sy + 10, 230, 16 ], full, white ) );
+								authoredImage( slot.GDR_AUTOPOTION_SLOT_DATA_BOX!, px + 241, sy );
+								quads.push(
+									// The value keeps GDR_AUTOPOTION_SLOT_DATA's authored y (11) under the box.
+									...text.quads(
+										String( entry.percent ),
+										[ px + 331, sy + 11, 25, 12 ],
+										full,
+										white,
+										{
+											hAlign: 2
+										}
+									)
+								);
+								quads.push( ...text.quads( "%", [ px + 364, sy + 10, 14, 12 ], full, white ) );
+								const rail = slot.GDR_AUTOPOTION_SLOT_SLIDERCTRL!, r = authoredRect( rail, sx, sy );
+								drawRail( rail, sx, sy );
+								controls.push( {
+									id: "companion-potion-percent:" + key,
+									label: label + " threshold",
+									kind: "range",
+									rect: [ r[0] + 20, r[1] + 2, 314, 16 ],
+									min: 1,
+									max: 100,
+									value: String( entry.percent ),
+									disabled: !entry.enabled
+								} );
+								for ( const delta of [ -1, 1 ] ) {
+									controls.push( {
+										id: "companion-potion-step:" + key + ":" + delta,
+										label: label + (delta < 0 ? " decrease" : " increase"),
+										kind: "button",
+										rect: [ delta < 0 ? r[0] : r[0] + r[2] - 20, r[1] + 2, 20, 16 ],
+										disabled: !entry.enabled ||
+											(delta < 0 ? entry.percent <= 1 : entry.percent >= 100)
+									} );
+								}
+								const thumb = nativeImage( ROOT + "interface/ifcommon/com_scroll_button.ddj" );
+								if ( entry.enabled ) {
+									image( [ r[0] + 20 + (entry.percent - 1) / 99 * 296, r[1] + 2, 16, 16 ], thumb );
+								}
+								for (
+									const [tail, value] of [ [ "MIN", "1" ], [ "CENTER", "50" ], [
+										"MAX",
+										"100"
+									] ] as const
+								) authoredText( slot["GDR_AUTOPOTION_SLOT_" + tail + "_STA"]!, sx, sy, value );
+							}
+							for (
+								const [index, key, label] of [ [ 0, "hp", "Pet HP potion" ], [
+									1,
+									"cure",
+									"Universal pill"
+								] ] as const
+							) {
+								const sy = py + 381 + index * 38, entry = autoPotionEntry( settings.bindings[key] );
+								if ( key === "cure" ) {
+									check(
+										slot.GDR_AUTOPOTION_SLOT_CHECKBOX!,
+										px + 23,
+										sy - 6,
+										"companion-potion-enable:cure",
+										entry.enabled,
+										label
+									);
+								}
+								quads.push( ...text.quads( label, [ px + 53, sy + 4, 110, 16 ], full, white ) );
+								for (
+									const [tail, x, width] of [ [ "QUICKSLOT_BELT_STA", 156, 45 ], [
+										"QUICKSLOT_STA",
+										270,
+										50
+									] ] as const
+								) {
+									const node = slot["GDR_AUTOPOTION_SLOT_" + tail]!;
+									authoredText(
+										{ ...node, rect: [ x, 4, width, 12 ] },
+										px,
+										sy,
+										hudCopy( node.text )
+									);
+								}
+								const selected = key === "cure" ?
+									settings.bindings.curePage :
+									Math.floor( (entry.slot - 1) / 10 );
+								const number = key === "cure" ?
+									settings.bindings.cureKey + 1 :
+									(entry.slot - 1) % 10 + 1;
+								combos.push( {
+									key: key === "hp" ? "companionHp" : "companionCure",
+									part: "page",
+									r: [ px + 208, sy, 57, 20 ],
+									selected,
+									count: 4
+								}, {
+									key: key === "hp" ? "companionHp" : "companionCure",
+									part: "key",
+									r: [ px + 326, sy, 57, 20 ],
+									selected: number,
+									count: 10
+								} );
+							}
+						}
+
+						potionComboLists( combos );
+						endWindow( admission );
 					}
-					endWindow( admission );
 				}
 				if ( panel === "Experimental" && hudData ) {
 					const admission = beginWindow();
@@ -14608,7 +16157,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const cx = EXPERIMENTAL_COLUMN_LEFT +
 								column * (EXPERIMENTAL_COLUMN_WIDTH + EXPERIMENTAL_COLUMN_GAP);
 							const indent = row.parent ? EXPERIMENTAL_INDENT : 0;
-							const numeric = row.key === "renderScale" || row.key === "uiScale";
+							const numeric = row.key === "renderScale" || row.key === "uiScale" ||
+								row.key === "otherPlayerEffects";
 							// A row whose parent is off cannot act yet: drawn dimmed, still
 							// clickable so its value can be set first.
 							const alpha = row.parent && !draft[row.parent] ? EXPERIMENTAL_DIM_ALPHA : 1;
@@ -14643,6 +16193,21 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										draft.renderScale === scale
 									);
 								}
+							} else if ( row.key === "otherPlayerEffects" ) {
+								// Port-only, not native (#3921): the crowd step's
+								// three choices, drawn as the render scale's are.
+								const choiceWidth = 54, choicePitch = 56, choiceLeft = cx + 150;
+								for ( const [index, step] of OTHER_PLAYER_EFFECTS_STEPS.entries() ) {
+									button(
+										row.id + ":" + step,
+										OTHER_PLAYER_EFFECT_LABELS[step],
+										px + choiceLeft + index * choicePitch,
+										py + top,
+										choiceWidth,
+										false,
+										draft.otherPlayerEffects === step
+									);
+								}
 							} else if ( row.key === "uiScale" ) {
 								// Port-only, not native: the option slider's thumb over a
 								// drawn groove, as the Audio tab draws its thumb; the
@@ -14659,7 +16224,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										16,
 										16
 									],
-									ROOT + "interface/ifcommon/com_scroll_button.png"
+									nativeImage( ROOT + "interface/ifcommon/com_scroll_button.ddj" )
 								);
 								authoredText(
 									{
@@ -14686,7 +16251,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								const enabled = draft[row.key];
 								image(
 									[ px + cx + 8 + indent, py + top + 4, 16, 16 ],
-									ROOT + "interface/ifcommon/com_checkbutton_" + (enabled ? "on" : "off") + ".png",
+									nativeImageState(
+										ROOT + "interface/ifcommon/com_checkbutton.ddj",
+										enabled ? "_on" : "_off"
+									),
 									[ 1, 1, 1, alpha ]
 								);
 								const word = enabled ? EXPERIMENTAL_ON_COLOR : EXPERIMENTAL_OFF_COLOR;
@@ -14722,7 +16290,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								},
 								px,
 								py,
-								row.description
+								// Port-only (#3926): the whole-game row's description
+								// carries the installer's live progress, pause reason
+								// and storage after its static text.
+								row.key === "wholeGameInstall" ?
+									row.description + installStatusText( assets.installStatus?.() ?? null ) :
+									row.description
 							);
 						}
 					}
@@ -14770,7 +16343,66 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 					endWindow( admission );
 				}
-				if ( panel === "Option" && hudData ) {
+				// Port-only, not native (v1.696 interface, #5118): the later option
+				// window, admitted with the later HUD; without it v1.150 draws.
+				const optionLater = panel === "Option" && hudData && interfaceSkin.v1696() ?
+					v1696Resources.resUiWindow( "optionwnd" ) :
+					null;
+				if ( optionLater ) {
+					if ( optionTab === 2 ) optionTab = 0;
+					const admission = beginWindow();
+					const [px, py] = windowOrigin( "Option", [
+						Math.max( 0, Math.floor( (w - 700) / 2 ) ),
+						Math.max( 0, Math.floor( (h - 500) / 2 ) ),
+						700,
+						500
+					] );
+					optionWindowV1696.draw( drawFrame, {
+						layout: optionLater,
+						x: px,
+						y: py,
+						tab: optionTab,
+						video: videoDraft,
+						videoCombo,
+						videoScroll,
+						videoRows: [ ...videoRows(), {
+							slot: VIDEO_FRAME_LIMIT_SLOT,
+							key: "Frame rate",
+							entries: frameLimits().map( fps => fps ? `${fps} FPS` : "Display refresh rate" ),
+							supported: true
+						} ],
+						resolutionEntries: displaySizes().map( ( [width, height] ) =>
+							width === 0 ? "Native" : width + " x " + height
+						),
+						resolutionIndex: displaySizeIndex( videoDraft.displaySize ),
+						brightnessEntries: brightnessStepKeys(),
+						frameIndex: frameLimits().indexOf( videoDraft.frameLimit ?? DEFAULT_FRAME_LIMIT ),
+						input: bindingDraft,
+						bindingLabels: inputLabels(),
+						bindingNames: bindingDraft.keys.map( bindingName ),
+						bindingSelected,
+						bindingScroll,
+						audio: audioDraft,
+						audioPositions: [
+							audioSliderPosition( audioDraft.bgm ),
+							audioSliderPosition( audioDraft.effects ),
+							audioSliderPosition( audioDraft.environment )
+						],
+						audioMax: AUDIO_SLIDER_MAX,
+						sight: sightDraft,
+						game: optionDraft,
+						gameRows: gameOptionRows(),
+						beginner: beginnerDraft,
+						beginnerDisabled:
+							(game?.progression?.maxLevel ?? game?.progression?.level ?? character?.level ?? 255) >
+								19,
+						copy: ( key: string ) =>
+							key.startsWith( "UI" ) ? interfaceSkin.text( key, hudCopy( key ) ) : key
+					} );
+					closeButton( px + 700 - 26, py + 10, panelCloseId( "Option" ) );
+					endWindow( admission );
+				}
+				if ( panel === "Option" && hudData && !optionLater ) {
 					const admission = beginWindow();
 					// CIFOption::OnTab 5C92A0 changes height, background and button positions.
 					const geometry = [
@@ -14793,8 +16425,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					quads.push(
 						...frameRing(
 							[ px, py, 386, geometry.height ],
-							FRAME,
-							PARTS.map( p => resources.size( FRAME + p + ".png" ) ),
+							frameParts().map( framePart( FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -14875,10 +16507,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const node = Object.values( page ).find( n => n.id === 25 + i )!,
 								r = authoredRect( node, ox, oy );
 							for ( const suffix of [ "", "_press" ] ) {
-								paths.push( ROOT + "interface/option/opt_video_tab_back" + suffix + ".png" );
+								paths.push(
+									nativeImageState( ROOT + "interface/option/opt_video_tab_back.ddj", suffix )
+								);
 							}
-							const path = ROOT + "interface/option/opt_video_tab_back" +
-								(videoDraft.active === i ? "_press" : "") + ".png";
+							const path = nativeImageState(
+								ROOT + "interface/option/opt_video_tab_back.ddj",
+								videoDraft.active === i ? "_press" : ""
+							);
 							if ( resources.has( path ) ) rect( r, white, path );
 							authoredText( node, ox, oy, hudCopy( node.text ) );
 							controls.push( {
@@ -14902,12 +16538,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							label: hudCopy( page.GDR_OPT_VIDEO_ST_SS!.text ),
 							disabled: false
 						}, {
-							slot: -2,
+							// The later client's brightness spin (GDR_OPT_VIDEO_SP_BR,
+							// #3908): five steps, the video draft's choice among
+							// them presented by the device's gamma stage.
+							slot: VIDEO_BRIGHTNESS_SLOT,
 							r: authoredRect( page.GDR_OPT_VIDEO_SP_BR!, ox, oy ),
-							entries: [ "UIIT_STT_NORMAL" ],
-							selected: 0,
+							entries: brightnessStepKeys(),
+							selected: videoDraft.brightness ?? BRIGHTNESS_STEP_DEFAULT,
 							label: hudCopy( page.GDR_OPT_VIDEO_ST_BR!.text ),
-							disabled: true
+							disabled: false
 						} );
 						for (
 							const [i, row] of rows.slice( Math.round( videoScroll ), Math.round( videoScroll ) + 6 )
@@ -14915,7 +16554,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						) {
 							const x = bounds[0] + 7,
 								y = bounds[1] + 7 + i * 30,
-								path = ROOT + "interface/option/opt_video_control_02.png";
+								path = nativeImage( ROOT + "interface/option/opt_video_control_02.ddj" );
 							paths.push( path );
 							if ( resources.has( path ) ) rect( [ x, y, 308, 28 ], white, path );
 							combos.push( {
@@ -14971,7 +16610,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							);
 						}
 						const open = combos.find( c =>
-							c.slot === videoCombo && (c.slot >= -1 || c.slot === VIDEO_FRAME_LIMIT_SLOT)
+							c.slot === videoCombo &&
+							(c.slot >= -1 || c.slot === VIDEO_FRAME_LIMIT_SLOT || c.slot === VIDEO_BRIGHTNESS_SLOT)
 						);
 						if ( open ) {
 							const r = open.r, list: UiRect = [ r[0], r[1] + 20, r[2], open.entries.length * 18 ];
@@ -15008,10 +16648,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const r: UiRect = [ ox + 29, oy + 43 + i * 22, 16, 16 ],
 								key = mouseModeLabel( i as 0 | 1 );
 							for ( const state of [ "on", "off" ] ) {
-								paths.push( ROOT + "interface/ifcommon/com_radiobutton_" + state + ".png" );
+								paths.push(
+									nativeImageState( ROOT + "interface/ifcommon/com_radiobutton.ddj", "_" + state )
+								);
 							}
-							const path = ROOT + "interface/ifcommon/com_radiobutton_" +
-								(bindingDraft.mouseMode === i ? "on" : "off") + ".png";
+							const path = nativeImageState(
+								ROOT + "interface/ifcommon/com_radiobutton.ddj",
+								bindingDraft.mouseMode === i ? "_on" : "_off"
+							);
 							if ( resources.has( path ) ) rect( r, white, path );
 							quads.push( ...text.quads( hudCopy( key ), [ r[0] + 30, r[1], 299, 16 ], full, white ) );
 							controls.push( {
@@ -15027,10 +16671,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							if ( index >= 34 ) break;
 							const x = bounds[0] + 5 + (i % 2) * 155, y = bounds[1] + 6 + Math.floor( i / 2 ) * 30;
 							for ( const state of [ "", "_select" ] ) {
-								paths.push( ROOT + "interface/option/opt_key" + state + ".png" );
+								paths.push( nativeImageState( ROOT + "interface/option/opt_key.ddj", state ) );
 							}
-							const path = ROOT + "interface/option/opt_key" +
-								(bindingSelected === index ? "_select" : "") + ".png";
+							const path = nativeImageState(
+								ROOT + "interface/option/opt_key.ddj",
+								bindingSelected === index ? "_select" : ""
+							);
 							if ( resources.has( path ) ) rect( [ x, y, 156, 28 ], white, path );
 							const nodes = Object.values( slot ),
 								key = nodes.find( n => n.rect[0] === 6 )!,
@@ -15063,16 +16709,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 					if ( optionTab === 1 || optionTab === 2 ) {
 						paths.push(
-							ROOT + "interface/ifcommon/com_radiobutton_on.png",
-							ROOT + "interface/ifcommon/com_radiobutton_off.png"
+							nativeImage( ROOT + "interface/ifcommon/com_radiobutton_on.ddj" ),
+							nativeImage( ROOT + "interface/ifcommon/com_radiobutton_off.ddj" )
 						);
 					}
 					if ( optionTab === 2 ) {
 						for ( const [i, key] of [ "FREE", "THIRD_PERSON", "QUARTER_VIEW" ].entries() ) {
 							const node = Object.values( page ).find( n => n.id === 10 + i )!,
 								r = authoredRect( node, ox, oy ),
-								path = ROOT + "interface/ifcommon/com_radiobutton_" +
-									(sightDraft === i ? "on" : "off") + ".png";
+								path = nativeImageState(
+									ROOT + "interface/ifcommon/com_radiobutton.ddj",
+									sightDraft === i ? "_on" : "_off"
+								);
 							image( r, path );
 							controls.push( {
 								id: "option-sight:" + i,
@@ -15097,8 +16745,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								muteLabel = Object.values( page ).find( n => n.id === 16 + i )!;
 							const r = authoredRect( slider, ox, oy ),
 								c = authoredRect( check, ox, oy ),
-								path = ROOT + "interface/ifcommon/com_radiobutton_" +
-									(audioDraft[mute] ? "on" : "off") + ".png";
+								path = nativeImageState(
+									ROOT + "interface/ifcommon/com_radiobutton.ddj",
+									audioDraft[mute] ? "_on" : "_off"
+								);
 							const position = audioSliderPosition( audioDraft[key] ), max = AUDIO_SLIDER_MAX;
 							const valueText = audioLevelText( audioDraft[key], audioDraft[mute] );
 							paths.push( path );
@@ -15122,7 +16772,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								valueText,
 								helpText: valueText
 							} );
-							const thumb = ROOT + "interface/ifcommon/com_scroll_button.png";
+							const thumb = nativeImage( ROOT + "interface/ifcommon/com_scroll_button.ddj" );
 							paths.push( thumb );
 							if ( resources.has( thumb ) ) {
 								rect(
@@ -15132,8 +16782,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								);
 							}
 							for ( const delta of [ -1, 1 ] ) {
-								const arrow = ROOT + "interface/ifcommon/com_" + (delta < 0 ? "left" : "right") +
-										"_bigarrow.png",
+								const arrow = nativeImage(
+										ROOT + "interface/ifcommon/com_" + (delta < 0 ? "left" : "right") +
+											"_bigarrow.ddj"
+									),
 									a: UiRect = [ r[0] + (delta < 0 ? -21 : 202), r[1] - 3, 24, 24 ];
 								paths.push( arrow );
 								if ( resources.has( arrow ) ) rect( a, white, arrow );
@@ -15183,9 +16835,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									labelNode = slotLayout.GDR_GAME_OPTION_SLOT_STA1!,
 									check = slotLayout.GDR_GAME_OPTION_SLOT_CHECKBOX!,
 									r = authoredRect( check, sx, sy ),
-									path = ROOT + "interface/ifcommon/com_checkbutton_" + (row.enabled ? "on" : "off") +
-										".png";
-								const skin = ROOT + "interface/option/opt_key02.png";
+									path = nativeImageState(
+										ROOT + "interface/ifcommon/com_checkbutton.ddj",
+										row.enabled ? "_on" : "_off"
+									);
+								const skin = nativeImage( ROOT + "interface/option/opt_key02.ddj" );
 								paths.push( skin );
 								if ( resources.has( skin ) ) rect( [ sx, sy, 156, 28 ], white, skin );
 								paths.push( path );
@@ -15253,7 +16907,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				if ( panel === "Character" && hudData ) {
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Character", hudData.windows.ifmainpopup!, w, h, popupPosition ),
+						popup = mainPopupGeometry(
+							"Character",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							popupPosition,
+							underBarHud.popupLift( !!compact )
+						),
 						[px, py] = popup.frame,
 						[ox, oy] = popup.pane,
 						layout = hudData.windows.ifplayerinfo_trijob2!;
@@ -15318,7 +16979,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								{ ...node, uv: [ 0, 0, 1, 1 ] },
 								ox,
 								oy,
-								"/assets/images/Media_extracted/interface/ifcommon/" + job.icon + ".png"
+								nativeImage( "Media/interface/ifcommon/" + job.icon + ".ddj" )
 							);
 						}
 						if ( node.id === 74 ) authoredImage( node, ox, oy, undefined, job.fraction );
@@ -15349,7 +17010,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				if ( panel === "Academy" && hudData ) {
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Academy", hudData.windows.ifmainpopup!, w, h, popupPosition ),
+						popup = mainPopupGeometry(
+							"Academy",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							mainPopupStart( "Academy", w, h ),
+							underBarHud.popupLift( !!compact )
+						),
 						[px, py] = popup.frame,
 						[ox, oy] = popup.pane,
 						layout = hudData.windows.ifapprenticeship!;
@@ -15374,7 +17042,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						}
 						if ( node.id === 15 ) {
 							const badge = leader ? academyHonorBadge( camp?.evaluation ) : "";
-							if ( badge ) authoredImage( node, ox, oy, ROOT + badge );
+							if ( badge ) authoredImage( node, ox, oy, nativeImage( ROOT + badge ) );
 							continue;
 						}
 						if ( node.type === "CIFApprenticeShipSlot" ) {
@@ -15421,18 +17089,24 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 											child,
 											sx,
 											sy,
-											ROOT + "interface/ifcommon/com_icon_level_" + rank + ".png"
+											nativeImage( ROOT + "interface/ifcommon/com_icon_level_" + rank + ".ddj" )
 										);
 									}
 									if ( child.id === 20 && member.offline ) {
-										authoredImage( child, sx, sy, ROOT + "interface/party/pt_no_face.png" );
+										authoredImage(
+											child,
+											sx,
+											sy,
+											nativeImage( ROOT + "interface/party/pt_no_face.ddj" )
+										);
 									}
 								}
 							}
 							continue;
 						}
 						if ( node.id === 61 ) {
-							const r = authoredRect( node, ox, oy ), path = ROOT + "interface/guild/gil_windo02_off.png";
+							const r = authoredRect( node, ox, oy ),
+								path = nativeImage( ROOT + "interface/guild/gil_windo02_off.ddj" );
 							image( r, path );
 							if ( camp?.member ) {
 								authoredText(
@@ -15453,8 +17127,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									"academy-dismiss" :
 									"academy-notice",
 								copy = node.id === 48 ? hudCopy( "UIIT_STT_PARTY_DISSOLVE" ) : hudCopy( node.text ),
+								// 5C5EF0 enables Invite (20), Dismiss (48) and the
+								// notice button for the academy's leader only.
 								disabled = node.id !== 22 &&
-									((id !== "academy-notice" && id !== "academy-dismiss") ||
+									((id !== "academy-notice" && id !== "academy-dismiss" && id !== "academy-invite") ||
 										!academyIsLeader( camp ));
 							authoredButton( node, ox, oy, id, copy, disabled );
 							if ( copy ) {
@@ -15486,20 +17162,35 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								authoredText( node, ox, oy, hudCopy( "UIIT_STT_TC_GUARDIAN" ) );
 							}
 							if ( node.id === 46 && leader.offline ) {
-								authoredImage( node, ox, oy, ROOT + "interface/party/pt_no_face.png" );
+								authoredImage( node, ox, oy, nativeImage( ROOT + "interface/party/pt_no_face.ddj" ) );
 							}
 						}
 					}
 					endWindow( admission );
 				}
 				if ( panel === "Party" && hudData ) {
+					// Port-only, not native (v1.696 interface, #5118): load the party layout only while open.
+					// With the index's shared stems (#5148): a layout requested before them
+					// resolves shared art to the v1.696 root, which does not publish it.
+					const partyImages = v1696Resources.images();
+					if ( !compact && interfaceSkin.v1696() && partyImages ) {
+						resLayoutResources.request( "res-ui-v1696", "union", partyImages );
+					}
+					const laterParty = !compact && interfaceSkin.v1696() ?
+						resLayoutResources.take( "res-ui-v1696", "union" ) :
+						null;
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Party", hudData.windows.ifmainpopup!, w, h, popupPosition ),
-						[px, py] = popup.frame,
+						popup = mainPopupGeometry(
+							"Party",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							popupPosition,
+							underBarHud.popupLift( !!compact )
+						),
 						[ox, oy] = popup.pane,
 						layout = hudData.windows.ifparty!,
 						social = game?.social;
-					mainPopup( "Party", popup );
 					const leader = social?.members.find( m => m.id === social.leader ),
 						members = social?.members.filter( m => m.id !== social.leader ) ?? [],
 						hasParty = !!social?.leader,
@@ -15515,7 +17206,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					================
 					*/
 					const memberPortrait = ( memberId: number, rect: UiRect ) => {
-						const gid = memberId === social?.self ? game?.localGid : partyPortraitGid( memberId );
+						const gid = memberId === social?.self || (laterParty && memberId === 0) ?
+							game?.localGid :
+							partyPortraitGid( memberId );
 						if ( !gid ) return;
 						quads.push( {
 							portraitGid: gid,
@@ -15527,184 +17220,207 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							mask: pictureClip( hudData.popupArt.portrait, rect )
 						} );
 					};
-					for ( const node of authoredPaintOrder( layout ) ) {
-						if ( !hasParty && [ 14, 15, 41, 43, 44 ].includes( node.id ) ) continue;
-						if ( !hasParty && (node.id === 52 || node.id === 53) ) {
-							authoredImage( node, ox, oy, undefined, 1, tooltipColor( 0xffa79b7a ) );
-							continue;
-						}
-						if ( node.id === 1 ) {
-							authoredChrome( { ...node, text: "" }, ox, oy );
-							const caption = hudCopy( node.text ) +
-								((displayOptions & 4) ? " (" + hudCopy( "UIIT_STT_PARTY_JOIN_ANYONE" ) + ")" : "");
-							quads.push(
-								...text.quads( caption, [ ox + 10, oy + 7, 344, 12 ], full, node.color, {
-									hAlign: 1,
-									vAlign: 0
-								} )
-							);
-							continue;
-						}
-						authoredChrome( node, ox, oy );
-						if ( node.id === 42 ) {
-							authoredText(
-								leader ? node : { ...node, color: tooltipColor( 0xffa79b7a ), hAlign: 1 },
-								ox,
-								oy,
-								leader?.name ?? hudCopy( "UIIT_STT_NO_PARTY_LEADER" )
-							);
-						}
-						if ( node.id === 44 ) {
-							authoredText(
-								node,
-								ox,
-								oy,
-								String( leader?.level ?? game?.progression?.level ?? character?.level ?? "" )
-							);
-						}
-						if ( node.id === 45 ) {
-							authoredText(
-								{ ...node, color: leader?.guild ? white : tooltipColor( 0xff999999 ) },
-								ox,
-								oy,
-								leader?.guild || hudCopy( "UIIT_STT_NO_GUILD" )
-							);
-						}
-						if ( node.id === 41 ) {
-							authoredImage( { ...node, texture: hudData.popupArt.portrait }, ox, oy );
-							if ( leader ) memberPortrait( leader.id, authoredRect( node, ox, oy ) );
-						}
-						if ( node.type === "CIFGauge" && !hasParty ) {
-							authoredImage(
-								{ ...node, texture: node.texture.replace( ".png", "_disable.png" ) },
-								ox,
-								oy
-							);
-							continue;
-						}
-						if ( node.type === "CIFGauge" ) {
-							const hp = node.id === 46,
-								max = hp ? local?.maxHp : local?.maxMp,
-								current = hp ? local?.hp : local?.mp;
-							authoredImage(
-								node,
-								ox,
-								oy,
-								undefined,
-								leader && leader.id !== social?.self ?
-									((leader.status >> (hp ? 0 : 4)) & 15) / 10 :
-									max && current !== undefined ?
-									Math.max( 0, Math.min( 1, current / max ) ) :
-									0
-							);
-						}
-						if ( node.id === 49 || node.id === 50 ) {
-							authoredText(
-								hasParty ? node : { ...node, color: tooltipColor( 0xffa79b7a ) },
-								ox,
-								oy,
-								hudCopy(
-									node.id === 49 ?
-										(displayOptions & 1 ? "UIIT_STT_PARTY_EXP_SHARE" : "UIIT_STT_PARTY_EXP_SELF") :
-										(displayOptions & 2 ? "UIIT_STT_PARTY_ITEM_SHARE" : "UIIT_STT_PARTY_ITEM_SELF")
-								)
-							);
-						}
-						if ( node.type === "CIFButton" ) {
-							const id = node.id === 20 ?
-									"party-invite" :
+					const partyFrame = laterParty ?
+						partyWindowV1696.draw( drawFrame, {
+							layout: laterParty,
+							social,
+							local,
+							localName: next.session?.character ?? social?.localName ?? "",
+							localLevel: game?.progression?.level ?? character?.level,
+							localCountry: game?.guide?.country,
+							options: displayOptions,
+							ownListing: !!game?.partyMatching?.own,
+							memberPortrait,
+							hudCopy
+						} ) :
+						popup.frame;
+					if ( !laterParty ) {
+						mainPopup( "Party", popup );
+						for ( const node of authoredPaintOrder( layout ) ) {
+							if ( !hasParty && [ 14, 15, 41, 43, 44 ].includes( node.id ) ) continue;
+							if ( !hasParty && (node.id === 52 || node.id === 53) ) {
+								authoredImage( node, ox, oy, undefined, 1, tooltipColor( 0xffa79b7a ) );
+								continue;
+							}
+							if ( node.id === 1 ) {
+								authoredChrome( { ...node, text: "" }, ox, oy );
+								const caption = hudCopy( node.text ) +
+									((displayOptions & 4) ? " (" + hudCopy( "UIIT_STT_PARTY_JOIN_ANYONE" ) + ")" : "");
+								quads.push(
+									...text.quads( caption, [ ox + 10, oy + 7, 344, 12 ], full, node.color, {
+										hAlign: 1,
+										vAlign: 0
+									} )
+								);
+								continue;
+							}
+							authoredChrome( node, ox, oy );
+							if ( node.id === 42 ) {
+								authoredText(
+									leader ? node : { ...node, color: tooltipColor( 0xffa79b7a ), hAlign: 1 },
+									ox,
+									oy,
+									leader?.name ?? hudCopy( "UIIT_STT_NO_PARTY_LEADER" )
+								);
+							}
+							if ( node.id === 44 ) {
+								authoredText(
+									node,
+									ox,
+									oy,
+									String( leader?.level ?? game?.progression?.level ?? character?.level ?? "" )
+								);
+							}
+							if ( node.id === 45 ) {
+								authoredText(
+									{ ...node, color: leader?.guild ? white : tooltipColor( 0xff999999 ) },
+									ox,
+									oy,
+									leader?.guild || hudCopy( "UIIT_STT_NO_GUILD" )
+								);
+							}
+							if ( node.id === 41 ) {
+								authoredImage( { ...node, texture: hudData.popupArt.portrait }, ox, oy );
+								if ( leader ) memberPortrait( leader.id, authoredRect( node, ox, oy ) );
+							}
+							if ( node.type === "CIFGauge" && !hasParty ) {
+								authoredImage(
+									{ ...node, texture: imageFace( node.texture, "_disable" ) },
+									ox,
+									oy
+								);
+								continue;
+							}
+							if ( node.type === "CIFGauge" ) {
+								const hp = node.id === 46,
+									max = hp ? local?.maxHp : local?.maxMp,
+									current = hp ? local?.hp : local?.mp;
+								authoredImage(
+									node,
+									ox,
+									oy,
+									undefined,
+									leader && leader.id !== social?.self ?
+										((leader.status >> (hp ? 0 : 4)) & 15) / 10 :
+										max && current !== undefined ?
+										Math.max( 0, Math.min( 1, current / max ) ) :
+										0
+								);
+							}
+							if ( node.id === 49 || node.id === 50 ) {
+								authoredText(
+									hasParty ? node : { ...node, color: tooltipColor( 0xffa79b7a ) },
+									ox,
+									oy,
+									hudCopy(
+										node.id === 49 ?
+											(displayOptions & 1 ?
+												"UIIT_STT_PARTY_EXP_SHARE" :
+												"UIIT_STT_PARTY_EXP_SELF") :
+											(displayOptions & 2 ?
+												"UIIT_STT_PARTY_ITEM_SHARE" :
+												"UIIT_STT_PARTY_ITEM_SELF")
+									)
+								);
+							}
+							if ( node.type === "CIFButton" ) {
+								const id = node.id === 20 ?
+										"party-invite" :
+										node.id === 21 ?
+										"party-settings" :
+										node.id === 22 ?
+										"open-window:Party Matching" :
+										"party-disband",
+									copy = node.id === 48 ? hudCopy( "UIIT_STT_PARTY_DISSOLVE" ) : hudCopy( node.text );
+								// 75E3A0 / 75B220 -> CIFParty_SetMatchingButtonEnabled (5B7A20):
+								// settings lock while an own listing exists.
+								const disabled = node.id === 48 ?
+									!hasParty || social?.self !== social?.leader :
 									node.id === 21 ?
-									"party-settings" :
-									node.id === 22 ?
-									"open-window:Party Matching" :
-									"party-disband",
-								copy = node.id === 48 ? hudCopy( "UIIT_STT_PARTY_DISSOLVE" ) : hudCopy( node.text );
-							// 75E3A0 / 75B220 -> CIFParty_SetMatchingButtonEnabled (5B7A20):
-							// settings lock while an own listing exists.
-							const disabled = node.id === 48 ?
-								!hasParty || social?.self !== social?.leader :
-								node.id === 21 ?
-								hasParty || !!game?.partyMatching?.own :
-								false;
-							authoredButton( node, ox, oy, id, copy, disabled );
-							authoredCaption(
-								disabled ? { ...node, color: tooltipColor( 0xff999999 ) } : node,
-								ox,
-								oy,
-								copy
-							);
-						}
-						if ( node.type === "CIFPartySlot" ) {
-							const member = members[node.id - 30];
-							if ( !member ) continue;
-							const sx = ox + node.rect[0], sy = oy + node.rect[1];
-							for ( const child of authoredPaintOrder( hudData.windows.ifpartyslot! ) ) {
-								if ( child.type === "CIFButton" ) {
-									const self = member.id === social?.self;
-									if ( self || social?.self === social?.leader ) {
-										const id = self ? "party-leave" : "party-member-kick:" + member.id,
-											copy = hudCopy( self ? "UIIT_CTL_LEAVE_PARTY" : "UIIT_CTL_BAN_PARTY" );
-										authoredLabeledButton( child, sx, sy, id, copy );
+									hasParty || !!game?.partyMatching?.own :
+									false;
+								authoredButton( node, ox, oy, id, copy, disabled );
+								authoredCaption(
+									disabled ? { ...node, color: tooltipColor( 0xff999999 ) } : node,
+									ox,
+									oy,
+									copy
+								);
+							}
+							if ( node.type === "CIFPartySlot" ) {
+								const member = members[node.id - 30];
+								if ( !member ) continue;
+								const sx = ox + node.rect[0], sy = oy + node.rect[1];
+								for ( const child of authoredPaintOrder( hudData.windows.ifpartyslot! ) ) {
+									if ( child.type === "CIFButton" ) {
+										const self = member.id === social?.self;
+										if ( self || social?.self === social?.leader ) {
+											const id = self ? "party-leave" : "party-member-kick:" + member.id,
+												copy = hudCopy( self ? "UIIT_CTL_LEAVE_PARTY" : "UIIT_CTL_BAN_PARTY" );
+											authoredLabeledButton( child, sx, sy, id, copy );
+										}
+										continue;
 									}
-									continue;
-								}
-								authoredChrome( child, sx, sy );
-								// 5B93A0: "*%s" in a job party, "%s" otherwise.
-								if ( child.name === "GDR_PTYSLOT_STATIC_NAME" ) {
-									authoredText( child, sx, sy, (social?.jobParty ? "*" : "") + member.name );
-								}
-								if ( child.name === "GDR_PTYSLOT_PICTURE" ) {
-									memberPortrait( member.id, authoredRect( child, sx, sy ) );
-								}
-								if ( child.name === "GDR_PTYSLOT_STATIC_LEVEL_DATA" ) {
-									authoredText( child, sx, sy, String( member.level ) );
-								}
-								// 5B93A0: the member's guild in white, or the grey no-guild text
-								// (always, in a job party).
-								if ( child.name === "GDR_PTYSLOT_STATIC_GUILD" ) {
-									const guild = social?.jobParty ? "" : member.guild;
-									authoredText(
-										guild ?
-											{ ...child, color: white } :
-											{ ...child, color: tooltipColor( 0xff999999 ) },
-										sx,
-										sy,
-										guild || hudCopy( "UIIT_STT_NO_GUILD" )
-									);
-								}
-								// 5B93A0 -> 81D5B0: the kindred mark of the member's own reference.
-								if (
-									child.name === "GDR_PTYSLOT_RACE" && (member.country === 0 || member.country === 1)
-								) {
-									authoredImage(
-										child,
-										sx,
-										sy,
-										ROOT + "interface/ifcommon/com_kindred_" +
-											(member.country === 0 ? "china" : "europe") +
-											"16.png"
-									);
-								}
-								if ( child.type === "CIFGauge" ) {
-									const hp = child.texture.includes( "pt_hp" ),
-										current = hp ? local?.hp : local?.mp,
-										max = hp ? local?.maxHp : local?.maxMp;
-									if ( member.id === social?.self ) {
-										authoredGauge(
-											"party-self-" + child.id,
-											member.id,
-											child,
+									authoredChrome( child, sx, sy );
+									// 5B93A0: "*%s" in a job party, "%s" otherwise.
+									if ( child.name === "GDR_PTYSLOT_STATIC_NAME" ) {
+										authoredText( child, sx, sy, (social?.jobParty ? "*" : "") + member.name );
+									}
+									if ( child.name === "GDR_PTYSLOT_PICTURE" ) {
+										memberPortrait( member.id, authoredRect( child, sx, sy ) );
+									}
+									if ( child.name === "GDR_PTYSLOT_STATIC_LEVEL_DATA" ) {
+										authoredText( child, sx, sy, String( member.level ) );
+									}
+									// 5B93A0: the member's guild in white, or the grey no-guild text
+									// (always, in a job party).
+									if ( child.name === "GDR_PTYSLOT_STATIC_GUILD" ) {
+										const guild = social?.jobParty ? "" : member.guild;
+										authoredText(
+											guild ?
+												{ ...child, color: white } :
+												{ ...child, color: tooltipColor( 0xff999999 ) },
 											sx,
 											sy,
-											current !== undefined && max ? current / max : 0
+											guild || hudCopy( "UIIT_STT_NO_GUILD" )
 										);
-									} else {authoredImage(
+									}
+									// 5B93A0 -> 81D5B0: the kindred mark of the member's own reference.
+									if (
+										child.name === "GDR_PTYSLOT_RACE" &&
+										(member.country === 0 || member.country === 1)
+									) {
+										authoredImage(
 											child,
 											sx,
 											sy,
-											undefined,
-											Math.min( 1, ((member.status >> (hp ? 0 : 4)) & 15) / 10 )
-										);}
+											nativeImage(
+												ROOT + "interface/ifcommon/com_kindred_" +
+													(member.country === 0 ? "china" : "europe") + "16.ddj"
+											)
+										);
+									}
+									if ( child.type === "CIFGauge" ) {
+										const hp = child.texture.includes( "pt_hp" ),
+											current = hp ? local?.hp : local?.mp,
+											max = hp ? local?.maxHp : local?.maxMp;
+										if ( member.id === social?.self ) {
+											authoredGauge(
+												"party-self-" + child.id,
+												member.id,
+												child,
+												sx,
+												sy,
+												current !== undefined && max ? current / max : 0
+											);
+										} else {authoredImage(
+												child,
+												sx,
+												sy,
+												undefined,
+												Math.min( 1, ((member.status >> (hp ? 0 : 4)) & 15) / 10 )
+											);}
+									}
 								}
 							}
 						}
@@ -15714,12 +17430,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							sy = Math.max( 0, (h - 200) / 2 ),
 							mode = hudData.windows.ifsetpartymode!;
 						blocks.push( [ sx, sy, 300, 200 ] );
-						paths.push( ...PARTS.map( p => MESSAGE_FRAME + p + ".png" ) );
+						paths.push( ...PARTS.map( p => nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) );
 						quads.push(
 							...frameRing(
 								[ sx, sy, 300, 200 ],
-								MESSAGE_FRAME,
-								PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -15750,8 +17466,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										on = bit === 4 ?
 											shared :
 											shared === (row === PARTY_SETTING_ROW_SHARE),
-										path = ROOT + "interface/ifcommon/com_radiobutton_" + (on ? "on" : "off") +
-											".png";
+										path = nativeImageState(
+											ROOT + "interface/ifcommon/com_radiobutton.ddj",
+											on ? "_on" : "_off"
+										);
 									image( r, path );
 									const copy = bit === 4 ?
 										hudCopy( "UIIT_STT_PARTY_INVITATION_ANYONE" ) :
@@ -15778,13 +17496,33 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						controls = drawFrame.controls = controls.filter( c => c.id.startsWith( "party-setting" ) );
 						blocks.push( full );
 					}
+					// The party summon entry (#3918, port-drawn): the
+					// authored party window has no free control, so the
+					// leader's Summon rides as a tab under the window's
+					// frame; it asks the server for the roster.
+					if ( social?.leader && social.self === social.leader && !partySettings ) {
+						button(
+							"party-summon-open",
+							hudCopy( "UIIT_CTL_PARTY_SUMMON" ),
+							partyFrame[0] + 8,
+							partyFrame[1] + partyFrame[3] + 4,
+							96
+						);
+					}
 				}
 				if (
 					INVENTORY_POPUP_PANELS.includes( panel ) &&
 					!(panel === "Shop" && game?.shop?.cosGid) && hudData
 				) {
 					const admission = beginWindow();
-					const popup = mainPopupGeometry( "Inventory", hudData.windows.ifmainpopup!, w, h, popupPosition ),
+					const popup = mainPopupGeometry(
+							"Inventory",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							popupPosition,
+							underBarHud.popupLift( !!compact )
+						),
 						[px, py] = popup.frame,
 						main = hudData.windows.ifmainpopup!,
 						bag = hudData.windows.ifinventory!,
@@ -15793,23 +17531,28 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						[ex, ey] = authoredRect( main.GDR_EQUIPMENT!, px, py );
 					mainPopup( "Inventory", popup );
 					const frame = bag.GDR_INVENTORY_FRAME!;
-					paths.push( ...PARTS.map( p => frame.texture + p + ".png" ) );
+					paths.push( ...PARTS.map( p => nativeImageFile( frame.texture + p ) ) );
 					quads.push(
 						...frameRing(
 							authoredRect( frame, bx, by ),
-							frame.texture,
-							PARTS.map( p => resources.size( frame.texture + p + ".png" ) ),
+							frameParts().map( p => nativeImageFile( frame.texture + p ) ),
+							PARTS.map( p => resources.size( nativeImageFile( frame.texture + p ) ) ),
 							full
 						)
 					);
 					const lattice = bag.GDR_INVENTORY_LATTICE!;
 					for ( const cell of inventoryLattice( bx + lattice.rect[0], by + lattice.rect[1] ) ) {
-						const path = lattice.texture + cell.part + ".png";
+						const path = nativeImageFile( lattice.texture + cell.part );
 						paths.push( path );
 						if ( resources.has( path ) ) rect( cell.rect, white, path );
 					}
 					const outline = bag.GDR_INVENTORY_LATTICE_OUTLINE!,
-						ring = stretchRing( authoredRect( outline, bx, by ), outline.texture, resources.size, full );
+						ring = stretchRing(
+							authoredRect( outline, bx, by ),
+							stretchRingParts().map( part => nativeImageFile( outline.texture + part ) ),
+							resources.size,
+							full
+						);
 					paths.push( ...ring.paths );
 					quads.push( ...ring.quads );
 					const slots = inventorySlots(
@@ -15838,7 +17581,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					itemSlot
 					================
 					*/
-					function itemSlot( slot: number, r: UiRect, enabled: boolean, empty?: string ) {
+					function itemSlot( slot: number, r: UiRect, enabled: boolean, empty?: string, hitRect?: UiRect ) {
 						const item = game?.inventory.find( i => i.slot === slot );
 						// 596190: while slot 6's weapon grips two-handed and slot 7 is
 						// empty, slot 7 mirrors the weapon's icon under int_effect and
@@ -15863,6 +17606,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							label: item?.name ??
 								(slot < 13 ? "Equipment slot " + slot : "Empty bag slot " + (slot - 13)),
 							rect: r,
+							hitRect,
 							kind: "button",
 							// 699359: a move while one is pending is dropped (highlights reset);
 							// native slots stay enabled, so hover and tooltips keep working.
@@ -15890,16 +17634,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						}
 						itemCount( item, r );
 					}
-					for ( const s of slots.slots ) itemSlot( s.slot, s.rect, s.enabled );
+					// Port-only (BUG-092): a cell also takes its half of the gap to its
+					// neighbours, so a drop between two cells lands in the nearer one.
+					for ( const s of slots.slots ) itemSlot( s.slot, s.rect, s.enabled, undefined, s.hitRect );
 					// 5952F9/59530D explicitly draw hidden equipment children 4 then 5.
 					const ef = Object.values( equipment ).find( n => n.id === 4 )!,
 						eb = Object.values( equipment ).find( n => n.id === 5 )!;
-					paths.push( eb.texture, ...PARTS.map( p => ef.texture + p + ".png" ) );
+					paths.push( eb.texture, ...PARTS.map( p => nativeImageFile( ef.texture + p ) ) );
 					quads.push(
 						...frameRing(
 							authoredRect( ef, ex, ey ),
-							ef.texture,
-							PARTS.map( p => resources.size( ef.texture + p + ".png" ) ),
+							frameParts().map( p => nativeImageFile( ef.texture + p ) ),
+							PARTS.map( p => resources.size( nativeImageFile( ef.texture + p ) ) ),
 							full
 						)
 					);
@@ -15949,29 +17695,120 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						const sockets = Object.values( equipment ).filter( n => n.id >= 113 && n.id <= 116 )
 							.sort( ( a, b ) => a.id - b.id )
 							.map( node => ({ type: node.id - 112, r: authoredRect( node, ex, ey ) }) );
-						// Port-only, not native (SRO_NASRUN, #3456): a worn Devil's Spirit
-						// gets a fifth socket one socket pitch past the flag's. The
-						// v1.150 layout has no node for it; only a server with the
-						// switch on stores a Spirit, so a native shard draws four.
-						if (
-							sockets.length === 4 &&
-							game?.avatarInventory?.some( i => avatarSocket( i.typeFlags ) === SPIRIT_SOCKET )
-						) {
-							const third = sockets[2]!, fourth = sockets[3]!;
+						// Port-only, not native (SRO_NASRUN, #3456, #4384): a Devil's
+						// Spirit, worn or carried, gets the later clients' fifth socket
+						// under the dress (GDR_AVATAR_SLOT_05, spirit-skills.ts), so a
+						// player holding one sees where it goes (#4364). The v1.150
+						// layout has no node for it; only a server with the switch on
+						// grants a Spirit, so a native shard draws four.
+						const spiritShown = sockets.length === 4 && (
+							game?.avatarInventory?.some( i => isSpiritItem( i.typeFlags ) ) ||
+							game?.inventory.some( i => isSpiritItem( i.typeFlags ) )
+						);
+						if ( spiritShown ) {
 							sockets.push( {
 								type: SPIRIT_SOCKET,
 								r: [
-									fourth.r[0] * 2 - third.r[0],
-									fourth.r[1] * 2 - third.r[1],
-									fourth.r[2],
-									fourth.r[3]
+									ex + SPIRIT_SOCKET_RECT[0],
+									ey + SPIRIT_SOCKET_RECT[1],
+									SPIRIT_SOCKET_RECT[2],
+									SPIRIT_SOCKET_RECT[3]
 								]
+							} );
+						}
+						// Port-only, not native (#4668): a mall balloon, worn or
+						// carried, gets its own socket right of the Spirit's, so
+						// a player holding one sees where it goes.
+						const balloonShown = sockets.length >= 4 && (
+							game?.avatarInventory?.some( i => isBalloonItem( i.typeFlags, i.codename ) ) ||
+							game?.inventory.some( i => isBalloonItem( i.typeFlags, i.codename ) )
+						);
+						if ( balloonShown ) {
+							sockets.push( {
+								type: BALLOON_SOCKET,
+								r: [
+									ex + BALLOON_SOCKET_RECT[0],
+									ey + BALLOON_SOCKET_RECT[1],
+									BALLOON_SOCKET_RECT[2],
+									BALLOON_SOCKET_RECT[3]
+								]
+							} );
+						}
+						// Port-only (SRO_NASRUN, #4384): the worn Spirit's lent skills in
+						// the later clients' strip under its socket (GDR_AVATAR_SKILL_WND,
+						// CIFEquipSkillSlotWnd). A slot casts its skill on a right-click
+						// and drags to the hotbar, as the skill window's do; the strip
+						// is empty while no awake Spirit is worn.
+						// The strip's slot backgrounds show with the Spirit's socket,
+						// empty or filled, as the avatar sockets do: one per lent
+						// skill and at least one (the owner's reference screenshots).
+						const slotBackground = nativeImage( ROOT + "interface/pet/pt_block02.ddj" );
+						if ( spiritShown ) {
+							paths.push( slotBackground );
+							const shownSlots = Math.max( 1, game?.spiritSkills?.length ?? 0 );
+							for ( const x of SPIRIT_SKILL_SLOT_BG_X.slice( 0, shownSlots ) ) {
+								if ( !resources.has( slotBackground ) ) break;
+								rect(
+									[
+										ex + SPIRIT_SKILL_STRIP_RECT[0] + x,
+										ey + SPIRIT_SKILL_STRIP_RECT[1] + SPIRIT_SKILL_SLOT_BG_Y,
+										SPIRIT_SKILL_SLOT_BG_SIZE,
+										SPIRIT_SKILL_SLOT_BG_SIZE
+									],
+									white,
+									slotBackground
+								);
+							}
+						}
+						for ( const [index, skillId] of (game?.spiritSkills ?? []).entries() ) {
+							const x = SPIRIT_SKILL_SLOT_X[index];
+							if ( x === undefined ) break;
+							const skill = training.skill( skillId ),
+								r: UiRect = [
+									ex + SPIRIT_SKILL_STRIP_RECT[0] + x,
+									ey + SPIRIT_SKILL_STRIP_RECT[1] + SPIRIT_SKILL_SLOT_Y,
+									SPIRIT_SKILL_SLOT_SIZE,
+									SPIRIT_SKILL_SLOT_SIZE
+								],
+								icon = iconPath( skill?.icon );
+							if ( icon ) {
+								paths.push( icon );
+								if ( resources.has( icon ) ) rect( r, white, icon );
+							}
+							// The cooldown sweep the hotbar and the skill window draw.
+							if ( skill ) {
+								paths.push( ...quickslotTimerPaths() );
+								quads.push(
+									...quickslotCooldownQuads(
+										game?.skillCooldowns ?? [],
+										skill.id,
+										skill.cooldownGroup ?? 0,
+										quickslotTime,
+										r,
+										full
+									).filter( q => resources.has( q.texture ) )
+								);
+							}
+							const active = (hudData.tooltipSkills.get( skillId )?.basicActivity ?? 0) !== 0;
+							controls.push( {
+								id: "skill:" + skillId,
+								label: skill ? localization.text( skill.nameSymbol, skill.name ) : "Spirit skill",
+								rect: r,
+								kind: "button",
+								rightActivate: active,
+								draggable: active,
+								inspect: experimental.state().saved.touchInspect
 							} );
 						}
 						for ( const { type, r } of sockets ) {
 							const item = game?.avatarInventory?.find( i => avatarSocket( i.typeFlags ) === type ),
-								path = ROOT + "interface/equipment/equip_slot_" +
-									[ "helm", "cloth", "pandernt", "plag", "helm" ][type - 1] + ".png";
+								path = nativeImage(
+									ROOT + "interface/equipment/equip_slot_" +
+										// The two port-only sockets (Spirit, balloon) share
+										// the generic plate; the v1.150 art has none of theirs.
+										[ "helm", "cloth", "pandernt", "plag", "extraneous", "extraneous" ][type - 1] +
+										".ddj"
+								);
 							paths.push( path );
 							if ( resources.has( path ) ) {
 								rect( [ r[0] - 4, r[1] - 4, 40, 40 ], white, path );
@@ -16053,7 +17890,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				if ( panel === "Actions" && hudData ) {
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Actions", hudData.windows.ifmainpopup!, w, h, popupPosition ),
+						popup = mainPopupGeometry(
+							"Actions",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							popupPosition,
+							underBarHud.popupLift( !!compact )
+						),
 						[px, py] = popup.frame,
 						[ox, oy] = popup.pane;
 					mainPopup( "Actions", popup );
@@ -16098,7 +17942,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				if ( (panel === "Skills" || withdrawal.active()) && hudData ) {
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Skills", hudData.windows.ifmainpopup!, w, h, popupPosition ),
+						popup = mainPopupGeometry(
+							"Skills",
+							hudData.windows.ifmainpopup!,
+							w,
+							h,
+							popupPosition,
+							underBarHud.popupLift( !!compact )
+						),
 						restoring = withdrawal.active(),
 						root = hudData.root.GDR_SKILLWITHDRAWAL!,
 						withdrawalFrame = restoring ?
@@ -16120,8 +17971,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...frameRing(
 								withdrawalFrame,
-								FRAME,
-								PARTS.map( p => resources.size( FRAME + p + ".png" ) ),
+								frameParts().map( framePart( FRAME ) ),
+								PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -16177,8 +18028,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					if ( !active.some( m => m.id === selectedMastery ) ) selectedMastery = active[0]?.id ?? 0;
 					for ( const [i, m] of active.entries() ) {
 						const r: UiRect = [ ox + 12 + i * 68, oy + 4, 68, 28 ],
-							path = ROOT + "interface/skill/skl_mastery_tab_" +
-								(m.id === selectedMastery ? "on" : "off") + ".png";
+							path = nativeImageState(
+								ROOT + "interface/skill/skl_mastery_tab.ddj",
+								m.id === selectedMastery ? "_on" : "_off"
+							);
 						image( r, path );
 						authoredText(
 							hudData.windows.ifskill_mastery!.GDR_STM_STATIC_TITLE!,
@@ -16233,7 +18086,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							authoredButton(
 								{
 									...board.GDR_SKILLBOARD_BTNLEVUP!,
-									texture: ROOT + "interface/recycle/rec_setup_button.png"
+									texture: nativeImage( ROOT + "interface/recycle/rec_setup_button.ddj" )
 								},
 								bx,
 								by,
@@ -16270,14 +18123,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						// 5840C0/6F3700 reserves scrollbar space; it is not a row inset.
 						const gx = bounds[0],
 							gy = bounds[1] + i * 55,
-							skin = ROOT + "interface/skill/skl_mastery_bar.png";
+							skin = nativeImage( ROOT + "interface/skill/skl_mastery_bar.ddj" );
 						paths.push( skin );
 						if ( resources.has( skin ) ) rect( [ gx, gy, 328, 60 ], white, skin );
 						const groupId = "skill-group:" + group.mastery + ":" + group.row,
 							gi = iconPath( group.icon ),
 							gr: UiRect = [ gx + 7, gy + 8, 20, 20 ];
 						if ( gi ) {
-							const focus = gi.replace( ".png", "_focus.png" );
+							const focus = imageFace( gi, "_focus" );
 							paths.push( gi, focus );
 							if ( resources.has( gi ) ) {
 								rect( gr, white, hover === groupId && resources.has( focus ) ? focus : gi );
@@ -16303,8 +18156,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const icon = slot.icon.kind === "skill" ?
 								iconPath( slot.icon.icon ) :
 								slot.icon.kind === "mastery-disable" ?
-								ROOT + "interface/skill/skl_mastery_disable.png" :
-								ROOT + "interface/skill/skl_mastery_nothing.png";
+								nativeImage( ROOT + "interface/skill/skl_mastery_disable.ddj" ) :
+								nativeImage( ROOT + "interface/skill/skl_mastery_nothing.ddj" );
 							if ( icon ) {
 								paths.push( icon );
 								if ( resources.has( icon ) ) {
@@ -16320,7 +18173,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								authoredButton(
 									{
 										...hudData.windows.ifskill_slot!.GDR_STMS_BTN_LEVELUP!,
-										texture: ROOT + "interface/recycle/rec_set_button.png"
+										texture: nativeImage( ROOT + "interface/recycle/rec_set_button.ddj" )
 									},
 									r[0],
 									r[1],
@@ -16332,8 +18185,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								const ref = slot.button.skill,
 									node = {
 										...hudData.windows.ifskill_slot!.GDR_STMS_BTN_LEVELUP!,
-										texture: ROOT + "interface/skill/" +
-											(slot.button.upgrade ? "skl_button_up" : "skl_button_add") + ".png"
+										texture: nativeImage(
+											ROOT + "interface/skill/" +
+												(slot.button.upgrade ? "skl_button_up" : "skl_button_add") + ".ddj"
+										)
 									};
 								authoredButton(
 									node,
@@ -16345,7 +18200,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							} else if ( !restoring && slot.button.kind === "max" ) {
 								const node = {
 									...hudData.windows.ifskill_slot!.GDR_STMS_BTN_LEVELUP!,
-									texture: ROOT + "interface/skill/skl_level_max.png"
+									texture: nativeImage( ROOT + "interface/skill/skl_level_max.ddj" )
 								};
 								authoredImage( node, r[0], r[1] );
 							}
@@ -16379,11 +18234,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										).filter( q => resources.has( q.texture ) )
 									);
 								}
-								const tab = ROOT + "interface/skill/skl_level_tab.png";
+								const tab = nativeImage( ROOT + "interface/skill/skl_level_tab.ddj" );
 								paths.push( tab );
 								if ( resources.has( tab ) ) rect( [ r[0] + 19, r[1] + 17, 16, 16 ], white, tab );
 								for ( const [n, d] of String( owned.level ).split( "" ).entries() ) {
-									const digit = ROOT + "interface/skill/skl_lv_number_" + d + ".png";
+									const digit = nativeImage( ROOT + "interface/skill/skl_lv_number_" + d + ".ddj" );
 									paths.push( digit );
 									if ( resources.has( digit ) ) {
 										rect(
@@ -16442,99 +18297,40 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// never replay the primary popup's controls into this second window.
 					endWindow( admission, restoring ? "withdrawal" : "primary" );
 				}
-				if ( panel === "Quests" && hudData ) {
+				if ( panel === "Quests" && questList ) {
+					// The native quest list window (issue #4245): the
+					// later client's CNIFQuest layout, drawn standalone
+					// at its own placement frame. The old authored-page
+					// content stays absent once the layout stream runs:
+					// its rows are this window's CNIFQuestSlot rows.
 					const admission = beginWindow(),
-						popup = mainPopupGeometry( "Quests", hudData.windows.ifmainpopup!, w, h, popupPosition ),
-						[px, py] = popup.frame,
-						[ox, oy] = popup.pane,
-						page = hudData.windows.ifquest!,
-						main = hudData.windows.ifquestslotmain!,
-						sub = hudData.windows.ifquestslotsub!,
-						blank = hudData.windows.ifquestslot!;
-					mainPopup( "Quests", popup );
-					for ( const node of authoredPaintOrder( page ) ) {
-						authoredChrome(
-							node,
-							ox,
-							oy
+						placed = windowPlacement.frame( "quest-list", [ 198, 193, 624, 369 ], [ w, h ] );
+					blocks.push( [ placed[0], placed[1], placed[2], placed[3] ] );
+					controls.push( {
+						id: "quest-list-drag",
+						label: "Move quest list",
+						kind: "button",
+						draggable: true,
+						rect: placed
+					} );
+					questList.drawList( drawFrame, placed[0], placed[1], hudCopy, questTimers );
+					// After the list so its frame art never covers the button;
+					// the mframe_wnd_ title strip's place, as every framed window.
+					closeButton( placed[0] + placed[2] - 26, placed[1] + 10, panelCloseId( "Quests" ) );
+					// The layout's scrollbar (id 6) carries no art; the shared
+					// scrollbar draws over its rect, its arrows inside it.
+					const bar = questList.scrollRect( placed[0], placed[1] ),
+						scroll = chatScrollbar(
+							"quest-scroll",
+							[ bar[0], bar[1] + 16, bar[2], Math.max( 0, bar[3] - 48 ) ],
+							questList.maxScroll() + QUEST_LIST_SLOTS,
+							QUEST_LIST_SLOTS,
+							questList.maxScroll() - questList.scroll(),
+							resources.size,
+							full,
+							hover,
+							pressed
 						);
-					}
-					const rows: (readonly [NonNullable<NonNullable<typeof game>["quests"]>[number], number])[] = [];
-					for ( const q of game?.quests ?? [] ) {
-						rows.push( [ q, -1 ] );
-						if ( expandedQuests.has( q.refId ) ) q.contents.forEach( ( _, i ) => rows.push( [ q, i ] ) );
-					}
-					questPage = Math.min( questPage, Math.max( 0, rows.length - 12 ) );
-					const bounds = authoredRect( page.GDR_QUEST_SCROLLMGR!, ox, oy );
-					for ( let i = 0; i < 12; i++ ) {
-						const sx = bounds[0], sy = bounds[1] + i * 27, row = rows[Math.floor( questPage ) + i];
-						if ( !row ) {
-							authoredImage( blank.GDR_QUESTSLOT_EMPTY_WND!, sx, sy );
-							continue;
-						}
-						const [q, content] = row;
-						if ( content >= 0 ) {
-							const objective = questObjectivePresentation(
-								q.contents[content]!,
-								guideResources.data()?.questPresentation.text ?? {}
-							);
-							authoredImage( sub.GDR_QUESTSLOT_SUB_WND!, sx, sy );
-							authoredText(
-								{ ...sub.GDR_QUESTSLOT_SUB_CONTENTS!, color: objective.color },
-								sx,
-								sy,
-								objective.description
-							);
-							authoredText(
-								{ ...sub.GDR_QUESTSLOT_SUB_STATUS!, color: objective.color },
-								sx,
-								sy,
-								hudCopy( objective.statusKey )
-							);
-							continue;
-						}
-						authoredImage( main.GDR_QUESTSLOT_MAIN_WND!, sx, sy );
-						const bar = main.GDR_QUESTLOST_MAIN_TITLE_BAR!,
-							path = ROOT + "interface/quest/qst_colorbar_" +
-								([ "blue", "green", "red", "lightgreen" ][q.u09] ?? "blue") + ".png";
-						paths.push( path );
-						if ( resources.has( path ) ) rect( authoredRect( bar, sx, sy ), white, path );
-						if ( trackedQuest === q.refId ) authoredImage( main.GDR_QUESTLOST_MAIN_SELECTED_BAR!, sx, sy );
-						const meta = guideResources.data()?.questPresentation.records[q.refId],
-							title = meta?.title ?? "";
-						authoredText(
-							main.GDR_QUESTSLOT_TITLE!,
-							sx,
-							sy,
-							title + " (" + (q.u08 & 15) + "/" + (q.u08 >>> 4) + ")"
-						);
-						controls.push( {
-							id: "quest-track:" + q.refId,
-							label: title,
-							kind: "button",
-							rect: authoredRect( bar, sx, sy ),
-							selected: trackedQuest === q.refId
-						} );
-						authoredText( main.GDR_QUESTSLOT_REMAIN_TIME!, sx, sy, questTimers.text( q, hudCopy ) );
-						const arrow = {
-							...main.GDR_QUESTSLOT_MAIN_DROPDOWN_BTN!,
-							texture: ROOT + "interface/ifcommon/com_qst_" +
-								(expandedQuests.has( q.refId ) ? "down" : "right") + "arrow_button.png"
-						};
-						authoredButton( arrow, sx, sy, "quest-expand:" + q.refId, title );
-						authoredButton( main.GDR_QUESTSLOT_MAIN_CONTENT_BTN!, sx, sy, "quest:" + q.refId, title );
-					}
-					const scroll = chatScrollbar(
-						"quest-scroll",
-						optionListTrack( bounds, 0, 0 ),
-						Math.max( 12, rows.length ),
-						12,
-						Math.max( 0, rows.length - 12 ) - questPage,
-						resources.size,
-						full,
-						hover,
-						pressed
-					);
 					paths.push( ...scroll.paths );
 					quads.push( ...scroll.quads );
 					controls.push( ...scroll.controls );
@@ -16563,17 +18359,106 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					authoredText( page.GDR_QUESTREWARD_TITLE!, px, py, meta?.rewardTitle ?? "" );
 					if ( q ) {
 						const r = authoredRect( page.GDR_QUESTREWARD_CONTENTS!, px, py );
-						const result = text.guide(
-							guideTokens( meta?.rewardBody ?? "" ),
-							[ r[0], r[1] - questDetailScroll, r[2], r[3] ],
-							r,
-							gold,
-							resources.size
-						);
-						questDetailMax = Math.max( 0, result.height - r[3] );
-						questDetailScroll = Math.min( questDetailScroll, questDetailMax );
-						quads.push( ...result.quads );
-						paths.push( ...result.paths );
+						if ( meta?.reward ) {
+							// A selection quest (#3920): the body keeps the top
+							// of the contents plate, then the six value rows,
+							// then the pickable choices (icon, name, count);
+							// the scroll track walks the choice list. The
+							// layout is the later client's CIFQuestReward
+							// drawn on the v1.150 plate.
+							const reward = meta.reward;
+							const body = text.guide(
+								guideTokens( meta.rewardBody ),
+								[ r[0], r[1], r[2], REWARD_BODY_HEIGHT ],
+								[ r[0], r[1], r[2], REWARD_BODY_HEIGHT ],
+								QUEST_DETAIL_TEXT,
+								resources.size
+							);
+							quads.push( ...body.quads );
+							paths.push( ...body.paths );
+							const values: readonly (readonly [string, number])[] = [
+								[ "UIIT_STT_QUESTREWARD_GOLD", reward.gold ],
+								[ "UIIT_STT_QUESTREWARD_EXP", reward.exp ],
+								[ "UIIT_STT_QUESTREWARD_SP", reward.skillPoints ],
+								[ "UIIT_STT_QUESTREWARD_SPEXP", reward.skillExp ],
+								[ "UIIT_STT_QUESTREWARD_AP", reward.ap ],
+								[ "UIIT_STT_QUESTREWARD_JOBEXP", reward.jobExp ]
+							];
+							values.forEach( ( [key, amount], i ) => {
+								const column = i % 2 ? 150 : 0,
+									row = Math.floor( i / 2 ),
+									y = r[1] + REWARD_BODY_HEIGHT + 8 + row * 15;
+								quads.push( ...text.quads(
+									hudCopy( key ),
+									[ r[0] + column, y, 64, 13 ],
+									full,
+									QUEST_DETAIL_TEXT,
+									{ hAlign: 0, vAlign: 0 }
+								) );
+								quads.push( ...text.quads(
+									String( amount ),
+									[ r[0] + column + 66, y, 74, 13 ],
+									full,
+									QUEST_DETAIL_TEXT,
+									{ hAlign: 2, vAlign: 0 }
+								) );
+							} );
+							const listTop = r[1] + REWARD_BODY_HEIGHT + 58,
+								listHeight = r[1] + r[3] - listTop;
+							questDetailMax = Math.max(
+								0,
+								reward.choices.length * REWARD_CHOICE_ROW - listHeight
+							);
+							questDetailScroll = Math.min( questDetailScroll, questDetailMax );
+							reward.choices.forEach( ( choice, i ) => {
+								const row: UiRect = [
+									r[0],
+									listTop + i * REWARD_CHOICE_ROW - questDetailScroll,
+									r[2],
+									REWARD_CHOICE_ROW - 4
+								];
+								if ( row[1] + row[3] < listTop || row[1] > r[1] + r[3] ) return;
+								const picked = rewardPicks.includes( choice.refId );
+								if ( picked ) {
+									rect( row, [ 1, 156 / 255, 104 / 255, 0.45 ] );
+								}
+								const icon = choice.icon ? iconPath( choice.icon ) : undefined;
+								if ( icon ) {
+									paths.push( icon );
+									if ( resources.has( icon ) ) {
+										rect( [ row[0] + 2, row[1] + 2, 28, 28 ], white, icon );
+									}
+								}
+								quads.push( ...text.quads(
+									choice.count > 1 ? `${choice.name} x${choice.count}` : choice.name,
+									[ row[0] + 38, row[1], row[2] - 38, row[3] ],
+									full,
+									QUEST_DETAIL_TEXT,
+									{ hAlign: 0, vAlign: 1 }
+								) );
+								controls.push( {
+									id: "quest-choice:" + choice.refId,
+									label: choice.name,
+									rect: row,
+									kind: "button"
+								} );
+							} );
+						} else {
+							// The default color of a body without its own font tag. Every v1.150 quest text sets
+							// 255,44,15,1 itself; the later client's strings (the cap-110 chains) leave the
+							// section bodies to the default, which must read on the parchment.
+							const result = text.guide(
+								guideTokens( meta?.rewardBody ?? "" ),
+								[ r[0], r[1] - questDetailScroll, r[2], r[3] ],
+								r,
+								QUEST_DETAIL_TEXT,
+								resources.size
+							);
+							questDetailMax = Math.max( 0, result.height - r[3] );
+							questDetailScroll = Math.min( questDetailScroll, questDetailMax );
+							quads.push( ...result.quads );
+							paths.push( ...result.paths );
+						}
 					}
 					const give = page.GDR_QUESTREWARD_GIVEUP!,
 						caption = hudCopy( q?.u10 === 2 ? "UIIT_STT_QUEST_REWARD" : "UIIT_STT_QUEST_GIVEUP" );
@@ -16592,7 +18477,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							track[1] + Math.trunc( questDetailMax ? questDetailScroll * 206 / questDetailMax : 0 )
 						] ] as const
 					) {
-						const path = ROOT + "interface/guide/gd_scroll_" + skin + ".png",
+						const path = nativeImage( ROOT + "interface/guide/gd_scroll_" + skin + ".ddj" ),
 							r: UiRect = [ track[0], yy, 16, 16 ];
 						image( r, path );
 						controls.push( {
@@ -16626,6 +18511,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// world. 62D260 resizes the frame per row count; the ring
 					// follows.
 					const infoFrame = hudData.root.GDR_QUESTINFO!;
+					// The window's own surface goes first: a control stacks by
+					// its push order, so a surface pushed after the frame covered
+					// its close button and the window closed only on a reload.
+					controls.push( {
+						id: "quest-info-drag",
+						label: "Move quest info",
+						kind: "button",
+						draggable: true,
+						rect: [ px, py, QUEST_INFO_WINDOW_WIDTH, infoHeight ]
+					} );
 					nativeFrame(
 						{
 							...infoFrame,
@@ -16636,13 +18531,6 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						"",
 						"quest-info-close"
 					);
-					controls.push( {
-						id: "quest-info-drag",
-						label: "Move quest info",
-						kind: "button",
-						draggable: true,
-						rect: [ px, py, QUEST_INFO_WINDOW_WIDTH, infoHeight ]
-					} );
 					for ( const node of authoredPaintOrder( infoPage ) ) authoredChrome( node, px, py );
 					// 62D260: up to three rows at the native pitch, a tiled
 					// divider under each shown row but the last.
@@ -16682,11 +18570,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							ox,
 							oy,
 							value: entry.condition,
-							clipToControl: experimental.state().saved.fitWindowLabels ? true : "clip",
+							clipToControl: true,
 							label: true
 						} );
 					}
-					const divider = ROOT + QUEST_INFO_DIVIDER_TEXTURE;
+					const divider = nativeImage( ROOT + QUEST_INFO_DIVIDER_TEXTURE );
 					for ( const [dx, dy, dw, dh] of questInfoDividers( infoEntries.length ) ) {
 						paths.push( divider );
 						quads.push(
@@ -16694,6 +18582,24 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						);
 					}
 					endWindow( infoAdmission, "quest-info" );
+				}
+				if ( questList?.trackedCount() ) {
+					// The HUD mini tracker (issue #4245): tracked
+					// quests at the right edge from y=267, stepping
+					// around the windows already occupying the screen.
+					const entries = questList.trackerEntries( hudCopy ), [, height] = questTrackerSize( entries, 30 );
+					const obstacles = [ ...admittedWindows.values() ].flatMap( win => win.blocks );
+					const beside = obstacles.filter( r => r[0] + r[2] >= w - 324 ),
+						above = obstacles.filter( r => !(r[0] + r[2] >= w - 324) );
+					const [tx, ty] = questTrackerPlacement( {
+						screenWidth: w,
+						screenHeight: h,
+						width: 324,
+						height,
+						beside,
+						above
+					} );
+					questList.drawTracker( drawFrame, tx, ty, hudCopy );
 				}
 				if ( practice && panel === "Skills" && hudData ) {
 					const mastery = practice.mode === PRACTICE_MASTERY,
@@ -16706,12 +18612,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					const admission = beginWindow();
 					blocks.push( full );
 					blocks.push( [ px, py, 320, 334 ] );
-					paths.push( ...PARTS.map( p => prefix + p + ".png" ) );
+					paths.push( ...PARTS.map( p => nativeImage( prefix + p + ".ddj" ) ) );
 					quads.push(
 						...frameRing(
 							[ px, py, 320, 334 ],
-							prefix,
-							PARTS.map( p => resources.size( prefix + p + ".png" ) ),
+							frameParts().map( framePart( prefix ) ),
+							PARTS.map( p => resources.size( nativeImage( prefix + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -16847,6 +18753,20 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					} );
 					endWindow( admission, "quest-abandon" );
 				}
+				if ( confirmReward && questDetails ) {
+					controls = drawFrame.controls = [];
+					const admission = beginWindow();
+					blocks.push( full );
+					// The take-reward confirm asks the window's own line
+					// (the later client's "Will you take this reward?").
+					simpleMessageBox( {
+						title: hudCopy( "UIIT_STT_AGREEMENT_BOX" ),
+						lines: [ hudCopy( "UIIT_STT_QUESTREWARD_MSG02" ) ],
+						yes: "quest-reward-yes",
+						no: "quest-reward-no"
+					} );
+					endWindow( admission, "quest-reward-confirm" );
+				}
 				const compositePackage = compositeItemHud.packageId(),
 					compositeRoot = hudData?.root.GDR_COMPOSITE_ITEM,
 					compositeNodes = hudData?.windows.ifcompositeitemwnd;
@@ -16876,7 +18796,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					const buttonNode = ( r: UiRect ): AuthoredControl => ({
 						...frame,
 						type: "CIFButton",
-						texture: ROOT + "interface/system/sys_button.png",
+						texture: nativeImage( ROOT + "interface/system/sys_button.ddj" ),
 						rect: r,
 						client: [ 0, 0, 0, 0 ],
 						text: "",
@@ -16928,6 +18848,50 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						focus,
 						caretVisible
 					} );
+				}
+				const macroHud = sroMacroHud.state();
+				if ( macroHud.window !== "none" && game?.sroMacro ) {
+					// Port-only (#3907): the macro windows draw with this module's primitives.
+					const macroPaint: MacroPaint = {
+						beginWindow: frame => frameDraw.beginWindow( frame ),
+						endWindow: ( frame, mark, owner ) => frameDraw.endWindow( frame, mark, owner ),
+						windowOrigin: ( frame, spec ) => frameDraw.windowOrigin( frame, spec ),
+						windowBox: ( frame, spec ) => frameDraw.windowBox( frame, spec ),
+						closeButton: ( frame, x, y, id ) => frameDraw.closeButton( frame, x, y, id ),
+						button: ( frame, spec ) => frameDraw.button( frame, spec ),
+						rect: ( frame, spec ) => frameDraw.rect( frame, spec ),
+						image: ( frame, spec ) => frameDraw.image( frame, spec )
+					};
+					const macroView = {
+						hud: macroHud,
+						live: game.sroMacro,
+						acquired: macroAcquiredSkills(
+							game.skills ?? [],
+							game.skillIndex,
+							hud.data()?.skillUi.skills
+						).map( skill => ({
+							...skill,
+							// skillUi / NameSymbol → "Castle shield"; Codename is a fallback.
+							name: hudCopy( skill.nameSymbol ?? skill.name )
+						}) ),
+						skillIndex: game.skillIndex,
+						potionStock: macroPotionStock( game.inventory ?? [], iconPath ),
+						inventory: game.inventory ?? [],
+						iconPath
+					};
+					// Port-only, not native (v1.696 interface, #5118): the later
+					// skin draws the windows from their .2dt layouts first; the
+					// v1.150 chrome covers any frame it could not.
+					if (
+						!v1696Windows.enabled() ||
+						!drawV1696Macro( drawFrame, macroPaint, {
+							...macroView,
+							windows: v1696Windows,
+							copy: v1696Copy
+						} )
+					) {
+						drawSroMacro( drawFrame, macroPaint, macroView );
+					}
 				}
 				const uniqueRank = uniqueRankHud.state();
 				if ( uniqueRank && game ) {
@@ -16995,6 +18959,312 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					button( "unique-rank-ok", hudCopy( "UIIT_CTL_CONFIRM" ), px + (width - 120) / 2, py + height - 40 );
 					endWindow( admission, "unique-rank" );
 				}
+				const uniqueStatusState = uniqueStatusHud.state();
+				if ( panel === "Unique Status" && game ) {
+					// Port-only, not native (#3531): the window is drawn from the
+					// operations unique-status-view.ts shapes; this loop only
+					// paints them with the ordinary window primitives.
+					const feed = next.gameplay?.uniqueStatus ?? null;
+					const admission = beginWindow();
+					const statusView = uniqueStatusView( {
+						origin: windowOrigin( "UniqueStatus", [
+							(w - UNIQUE_STATUS_WIDTH) / 2,
+							Math.max( 0, (h - UNIQUE_STATUS_HEIGHT) / 3 ),
+							UNIQUE_STATUS_WIDTH,
+							UNIQUE_STATUS_HEIGHT
+						] ),
+						feed,
+						tab: uniqueStatusState.tab,
+						firstRow: uniqueStatusState.firstRow,
+						draft: uniqueStatusHud.draft(),
+						dirty: uniqueStatusHud.dirty(),
+						hover,
+						serverNowMs: uniqueStatusHud.serverNowMs( feed, next.simulationTimeMs ?? 0 )
+					} );
+					uniqueStatusHud.noteDrawn( statusView.list );
+					for ( const op of statusView.ops ) {
+						if ( op.kind === "box" ) {
+							windowBox( op.title, op.rect[0], op.rect[1], op.rect[2], op.rect[3] );
+							closeButton(
+								op.rect[0] + op.rect[2] - 26,
+								op.rect[1] + 10,
+								panelCloseId( "Unique Status" )
+							);
+						} else if ( op.kind === "button" ) {
+							button( op.id, op.label, op.rect[0], op.rect[1], op.rect[2], op.disabled, op.selected );
+						} else if ( op.kind === "image" ) {
+							image( op.rect, op.path );
+						} else if ( op.kind === "text" ) {
+							quads.push(
+								...text.quads( op.value, op.rect, op.rect, op.color, {
+									hAlign: op.hAlign,
+									vAlign: op.vAlign,
+									overflow: "ellipsis"
+								} )
+							);
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "hit" ) {
+							controls.push( {
+								id: op.id,
+								label: op.label,
+								kind: "button",
+								rect: op.rect,
+								selected: op.selected
+							} );
+						} else if ( op.kind === "scrollbar" ) {
+							const bar = chatScrollbar(
+								op.id,
+								op.rect,
+								op.total,
+								op.page,
+								op.value,
+								resources.size,
+								full,
+								hover,
+								pressed
+							);
+							paths.push( ...bar.paths );
+							quads.push( ...bar.quads );
+							controls.push( ...bar.controls );
+							uniqueStatusHud.noteDrawn( statusView.list, bar.travel );
+						}
+					}
+					endWindow( admission, "unique-status" );
+				}
+				if ( panel === "Main Menu" && game ) {
+					// Port-only, not native (#3256): the shell the epic's
+					// features open from, drawn from the operations
+					// main-menu-view.ts shapes; its buttons carry the
+					// open-window ids this page already dispatches.
+					// #4962's entries list only while the shard runs them
+					// (SRO_MAIN_MENU, published at world entry) as well as
+					// their Experimental row; the shell's other children
+					// read their own rows (main-menu-view.ts).
+					const entries = mainMenuEntries( {
+						dynamicRanking: experimental.state().saved.dynamicRanking,
+						uniqueHistory: experimental.state().saved.uniqueHistory,
+						mainMenu: experimental.state().saved.mainMenu && next.gameplay?.mainMenu === true
+					} );
+					const height = mainMenuHeight( entries.length );
+					const admission = beginWindow();
+					const menuOps = mainMenuView( {
+						origin: windowOrigin( "MainMenu", [
+							(w - MAIN_MENU_WIDTH) / 2,
+							Math.max( 0, (h - height) / 3 ),
+							MAIN_MENU_WIDTH,
+							height
+						] ),
+						entries
+					} );
+					for ( const op of menuOps ) {
+						if ( op.kind === "box" ) {
+							windowBox( op.title, op.rect[0], op.rect[1], op.rect[2], op.rect[3] );
+							closeButton(
+								op.rect[0] + op.rect[2] - 26,
+								op.rect[1] + 10,
+								panelCloseId( "Main Menu" )
+							);
+						} else if ( op.kind === "button" ) {
+							button( op.id, op.label, op.rect[0], op.rect[1], op.rect[2], op.disabled, op.selected );
+						}
+					}
+					endWindow( admission, "main-menu" );
+				}
+				const uniqueHistoryState = uniqueHistoryHud.state();
+				if ( panel === "Unique History" && game ) {
+					// Port-only, not native (#4961): the window is drawn
+					// from the operations unique-history-view.ts shapes;
+					// this loop only paints them with the ordinary
+					// window primitives. The ask went out when the panel
+					// opened (setPanel); until the answer comes the
+					// window only waits.
+					const feed = next.gameplay?.uniqueHistory ?? null;
+					const admission = beginWindow();
+					const historyView = uniqueHistoryView( {
+						origin: windowOrigin( "UniqueHistory", [
+							(w - UNIQUE_HISTORY_WIDTH) / 2,
+							Math.max( 0, (h - UNIQUE_HISTORY_HEIGHT) / 3 ),
+							UNIQUE_HISTORY_WIDTH,
+							UNIQUE_HISTORY_HEIGHT
+						] ),
+						feed,
+						firstRow: uniqueHistoryState.firstRow,
+						serverNowMs: uniqueHistoryHud.serverNowMs( feed, next.simulationTimeMs ?? 0 )
+					} );
+					uniqueHistoryHud.noteDrawn( historyView.list );
+					for ( const op of historyView.ops ) {
+						if ( op.kind === "box" ) {
+							windowBox( op.title, op.rect[0], op.rect[1], op.rect[2], op.rect[3] );
+							closeButton(
+								op.rect[0] + op.rect[2] - 26,
+								op.rect[1] + 10,
+								panelCloseId( "Unique History" )
+							);
+						} else if ( op.kind === "text" ) {
+							quads.push(
+								...text.quads( op.value, op.rect, op.rect, op.color, {
+									hAlign: op.hAlign,
+									vAlign: op.vAlign,
+									overflow: "ellipsis"
+								} )
+							);
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "scrollbar" ) {
+							const bar = chatScrollbar(
+								op.id,
+								op.rect,
+								op.total,
+								op.page,
+								op.value,
+								resources.size,
+								full,
+								hover,
+								pressed
+							);
+							paths.push( ...bar.paths );
+							quads.push( ...bar.quads );
+							controls.push( ...bar.controls );
+							uniqueHistoryHud.noteDrawn( historyView.list, bar.travel );
+						}
+					}
+					endWindow( admission, "unique-history" );
+				}
+				const dynamicRankingState = dynamicRankingHud.state();
+				if ( panel === "Dynamic Ranking" && game ) {
+					// Port-only, not native (#4960): the window is drawn
+					// from the operations dynamic-ranking-view.ts shapes;
+					// this loop only paints them with the ordinary window
+					// primitives. The ask went out when the panel opened
+					// (setPanel); while the window stays open it re-asks
+					// on the hud's cadence, so the board stays live.
+					const feed = next.gameplay?.dynamicRanking ?? null;
+					if ( dynamicRankingHud.askDue( performance.now() ) ) {
+						sendGameplay( { kind: "dynamic-ranking", board: dynamicRankingState.board } );
+						dynamicRankingHud.noteAsked( performance.now() );
+					}
+					const admission = beginWindow();
+					const rankingView = dynamicRankingView( {
+						origin: windowOrigin( "DynamicRanking", [
+							(w - DYNAMIC_RANKING_WIDTH) / 2,
+							Math.max( 0, (h - DYNAMIC_RANKING_HEIGHT) / 3 ),
+							DYNAMIC_RANKING_WIDTH,
+							DYNAMIC_RANKING_HEIGHT
+						] ),
+						board: dynamicRankingState.board,
+						feed,
+						firstRow: dynamicRankingState.firstRow
+					} );
+					dynamicRankingHud.noteDrawn( rankingView.list );
+					for ( const op of rankingView.ops ) {
+						if ( op.kind === "box" ) {
+							windowBox( op.title, op.rect[0], op.rect[1], op.rect[2], op.rect[3] );
+							closeButton(
+								op.rect[0] + op.rect[2] - 26,
+								op.rect[1] + 10,
+								panelCloseId( "Dynamic Ranking" )
+							);
+						} else if ( op.kind === "button" ) {
+							button( op.id, op.label, op.rect[0], op.rect[1], op.rect[2], false, op.selected );
+						} else if ( op.kind === "text" ) {
+							quads.push(
+								...text.quads( op.value, op.rect, op.rect, op.color, {
+									hAlign: op.hAlign,
+									vAlign: op.vAlign,
+									overflow: "ellipsis"
+								} )
+							);
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "scrollbar" ) {
+							const bar = chatScrollbar(
+								op.id,
+								op.rect,
+								op.total,
+								op.page,
+								op.value,
+								resources.size,
+								full,
+								hover,
+								pressed
+							);
+							paths.push( ...bar.paths );
+							quads.push( ...bar.quads );
+							controls.push( ...bar.controls );
+							dynamicRankingHud.noteDrawn( rankingView.list, bar.travel );
+						}
+					}
+					endWindow( admission, "dynamic-ranking" );
+				}
+				const titleWindowState = titleWindowHud.state();
+				if ( panel === "Title" && game ) {
+					// The Title window (#3502) is drawn from the operations
+					// title-window-view.ts shapes; this loop only paints
+					// them with the ordinary window primitives. The ask
+					// went out when the panel opened (setPanel); the
+					// wearer's own echo keeps the feed's worn id current.
+					const admission = beginWindow();
+					const titleView = titleWindowView( {
+						origin: windowOrigin( "TitleWindow", [
+							(w - TITLE_WINDOW_WIDTH) / 2,
+							Math.max( 0, (h - TITLE_WINDOW_HEIGHT) / 3 ),
+							TITLE_WINDOW_WIDTH,
+							TITLE_WINDOW_HEIGHT
+						] ),
+						feed: next.gameplay?.titleWindow ?? null,
+						selectedId: titleWindowState.selectedId,
+						firstRow: titleWindowState.firstRow
+					} );
+					titleWindowHud.noteDrawn( titleView.list, titleView.ids );
+					for ( const op of titleView.ops ) {
+						if ( op.kind === "box" ) {
+							windowBox( op.title, op.rect[0], op.rect[1], op.rect[2], op.rect[3] );
+							closeButton(
+								op.rect[0] + op.rect[2] - 26,
+								op.rect[1] + 10,
+								panelCloseId( "Title" )
+							);
+						} else if ( op.kind === "button" ) {
+							button( op.id, op.label, op.rect[0], op.rect[1], op.rect[2], false, op.selected );
+						} else if ( op.kind === "row" ) {
+							controls.push( {
+								id: op.id,
+								label: "",
+								kind: "button",
+								rect: op.rect,
+								selected: op.selected
+							} );
+						} else if ( op.kind === "text" ) {
+							quads.push(
+								...text.quads( op.value, op.rect, op.rect, op.color, {
+									hAlign: op.hAlign,
+									vAlign: op.vAlign,
+									overflow: "ellipsis"
+								} )
+							);
+						} else if ( op.kind === "rect" ) {
+							rect( op.rect, op.color );
+						} else if ( op.kind === "scrollbar" ) {
+							const bar = chatScrollbar(
+								op.id,
+								op.rect,
+								op.total,
+								op.page,
+								op.value,
+								resources.size,
+								full,
+								hover,
+								pressed
+							);
+							paths.push( ...bar.paths );
+							quads.push( ...bar.quads );
+							controls.push( ...bar.controls );
+							titleWindowHud.noteDrawn( titleView.list, titleView.ids, bar.travel );
+						}
+					}
+					endWindow( admission, "title-window" );
+				}
 				// The bag scroll's box (561D50 opens type 0x21 at 562251) and
 				// 6AD990's type 0x24 box are one box: 52F460 runs 53259C for both,
 				// the reverse return's two points and Cancel.
@@ -17007,18 +19277,29 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					controls = drawFrame.controls = [];
 					// Port-only: the scroll's box grows a map row when it is offered.
 					const mapRow = reverseScrollHud.active() && reverseMapOffered();
-					const admission = beginWindow(), box = reverseReturnLayout( w, h, mapRow ? 3 : 2 );
+					// Later-native (#3903): the scroll's box grows the user row,
+					// and the party row only while another member exists
+					// (#4391: the v1.696 party window's show is state-gated,
+					// sub_E11F40, so an empty member window is never offered;
+					// the premium box keeps its two).
+					const userRow = reverseScrollHud.active(),
+						partyRow = userRow && reverseScrollHud.partyOffered( game );
+					const laterRows = (userRow ? 1 : 0) + (partyRow ? 1 : 0);
+					const admission = beginWindow(),
+						box = reverseReturnLayout( w, h, 2 + (mapRow ? 1 : 0) + laterRows );
 					blocks.push( full );
 					paths.push( ...partyProposalAssets() );
 					quads.push(
 						...frameRing(
 							box.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
-					quads.push( ...normalTile( box.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ) );
+					quads.push(
+						...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+					);
 					// 53259C titles the box UIIT_STT_CONFIRM_BOX; 532611 puts the
 					// question in id 1.
 					quads.push(
@@ -17036,15 +19317,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							{ hAlign: 1, vAlign: 0 }
 						)
 					);
+					let pointRow = 0;
 					authoredLabeledButton(
-						reverseReturnButton( box.points[0]! ),
+						reverseReturnButton( box.points[pointRow++]! ),
 						0,
 						0,
 						reverseBox.prefix + REVERSE_RETURN_LAST_RECALL,
 						hudCopy( "UIIT_MSG_ITEM_USE_REVERSE_PORTAL_RETRUN_TO_LAST_RETURN" )
 					);
 					authoredLabeledButton(
-						reverseReturnButton( box.points[1]! ),
+						reverseReturnButton( box.points[pointRow++]! ),
 						0,
 						0,
 						reverseBox.prefix + REVERSE_RETURN_LAST_DEATH,
@@ -17052,11 +19334,29 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					);
 					if ( mapRow ) {
 						authoredLabeledButton(
-							reverseReturnButton( box.points[2]! ),
+							reverseReturnButton( box.points[pointRow++]! ),
 							0,
 							0,
 							"reverse-scroll-map",
-							"Move to a location on the map."
+							hudCopy( "UIIT_CLT_REVERSE_RETRUN_SCROLL_TO_APPOINT_CHANGE" )
+						);
+					}
+					if ( partyRow ) {
+						authoredLabeledButton(
+							reverseReturnButton( box.points[pointRow++]! ),
+							0,
+							0,
+							"reverse-scroll-party",
+							hudCopy( "UIIT_CLT_REVERSE_RETRUN_SCROLL_PARTY_MOVE" )
+						);
+					}
+					if ( userRow ) {
+						authoredLabeledButton(
+							reverseReturnButton( box.points[pointRow++]! ),
+							0,
+							0,
+							"reverse-scroll-user",
+							hudCopy( "UIIT_CLT_REVERSE_RETRUN_SCROLL_USER_APPOINT" )
 						);
 					}
 					// 5327AE captions id 201 UIO_COMMON_CTL_CANCEL; the port's text
@@ -17070,7 +19370,177 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					);
 					endWindow( admission, "premium-reverse-return" );
 				}
-				if ( panel === "Blocking" && hudData ) {
+				// Later-native (#3903): the party window the box's party row
+				// opens (v1.696 CNIFReversePortalParty, 0x2ca): one button
+				// per member but the player; the member is the answer.
+				if ( reverseScrollHud.party() ) {
+					controls = drawFrame.controls = [];
+					const members = (game?.social?.members ?? []).filter( member => member.id !== game?.localGid );
+					// Port-only, not native (v1.696 interface, #5118): the
+					// later party move window, ui_return.2dt (loaded by
+					// 0x809760, string ref 0x809787), centred and modal as
+					// the v1.150 posture is.
+					const later = interfaceSkin.v1696() ? v1696Resources.resUiWindow( "ui_return" ) : null;
+					if ( later ) {
+						const admission = beginWindow(), [, , width, height] = later.root.rect;
+						const x = Math.max( 0, Math.floor( (w - width) / 2 ) ),
+							y = Math.max( 0, Math.floor( (h - height) / 2 ) );
+						blocks.push( full );
+						reversePartyV1696.view( later ).draw( drawFrame, {
+							x,
+							y,
+							copy: ( key: string ) => interfaceSkin.text( key, hudCopy( key ) ),
+							rows: members.map( member => ({
+								gid: member.id,
+								name: member.name,
+								// The zone name the party matching window derives:
+								// the regioncode's zone text by sector key.
+								region: hudData?.zones[(hudData?.regionCodes[String( member.region )] ?? "") + "_01"] ??
+									"",
+								leader: member.id === game?.social?.leader
+							}) )
+						} );
+						endWindow( admission, "reverse-party" );
+					} else {
+						const admission = beginWindow(),
+							box = reverseReturnLayout( w, h, Math.max( 1, members.length ) );
+						blocks.push( full );
+						paths.push( ...partyProposalAssets() );
+						quads.push(
+							...frameRing(
+								box.frame,
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+								full
+							)
+						);
+						quads.push(
+							...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+						);
+						quads.push(
+							...text.quads(
+								hudCopy( "UIIT_PAG_REVERSE_RETRUN_SCROLL_PARTY_MOVE" ),
+								box.title,
+								full,
+								white,
+								{
+									hAlign: 1,
+									vAlign: 0
+								}
+							)
+						);
+						members.forEach( ( member, index ) => {
+							authoredLabeledButton(
+								reverseReturnButton( box.points[index]! ),
+								0,
+								0,
+								"reverse-party:" + member.id,
+								member.name
+							);
+						} );
+						authoredLabeledButton(
+							reverseReturnButton( box.refuse ),
+							0,
+							0,
+							"reverse-window-close",
+							hudCopy( "UIIT_CTL_CANCEL" )
+						);
+						endWindow( admission, "reverse-party" );
+					}
+				}
+				// Later-native (#3903): the user settings window the box's
+				// user row opens (v1.696 CNIFReversePortalUserSave, 0x2cb).
+				// The later client splits enroll and move into their own
+				// windows; this one panel carries both buttons, the
+				// overwrite question and the no-location line.
+				if ( reverseScrollHud.user() ) {
+					controls = drawFrame.controls = [];
+					const saved = game?.reverseUserPoint;
+					const admission = beginWindow(), box = reverseReturnLayout( w, h, 2 );
+					blocks.push( full );
+					paths.push( ...partyProposalAssets() );
+					quads.push(
+						...frameRing(
+							box.frame,
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+							full
+						)
+					);
+					quads.push(
+						...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+					);
+					quads.push(
+						...text.quads(
+							hudCopy( "UIIT_PAG_REVERSE_RETRUN_SCROLL_USER_APPOINT_SELECTION" ),
+							box.title,
+							full,
+							white,
+							{ hAlign: 1, vAlign: 0 }
+						)
+					);
+					if ( reverseScrollHud.confirmEnroll() ) {
+						quads.push(
+							...text.quads(
+								hudCopy( "UIIT_MSG_REVERSE_RETRUN_SCROLL_USER_APPOINT_SELECTION_RE_CHECK" ),
+								box.question,
+								full,
+								white,
+								{ hAlign: 1, vAlign: 0 }
+							)
+						);
+					} else {
+						const intro = hudCopy(
+							"UIIT_MSG_REVERSE_RETRUN_SCROLL_USER_APPOINT_SELECTION_INTRODUCTION"
+						).split( "\n" );
+						intro.forEach( ( line, index ) => {
+							quads.push(
+								...text.quads(
+									line,
+									[ box.question[0], box.question[1] - 6 + index * 16, box.question[2], 16 ],
+									full,
+									white,
+									{ hAlign: 1, vAlign: 0 }
+								)
+							);
+						} );
+					}
+					authoredLabeledButton(
+						reverseReturnButton( box.points[0]! ),
+						0,
+						0,
+						"reverse-user-enroll",
+						hudCopy( "UIIT_CLT_REVERSE_RETRUN_SCROLL_USER_APPOINT_BUTTON" )
+					);
+					if ( saved ) {
+						authoredLabeledButton(
+							reverseReturnButton( box.points[1]! ),
+							0,
+							0,
+							"reverse-user-move",
+							hudCopy( "UIIT_CLT_REVERSE_RETRUN_SCROLL_USER_MOVE" )
+						);
+					} else {
+						quads.push(
+							...text.quads(
+								hudCopy( "UIIT_MSG_REVERSE_RETRUN_SCROLL_USER_MOVE_INTRODUCTION_1" ),
+								box.points[1]!,
+								full,
+								white,
+								{ hAlign: 1, vAlign: 0 }
+							)
+						);
+					}
+					authoredLabeledButton(
+						reverseReturnButton( box.refuse ),
+						0,
+						0,
+						"reverse-window-close",
+						hudCopy( "UIIT_CTL_CANCEL" )
+					);
+					endWindow( admission, "reverse-user" );
+				}
+				if ( panel === "Blocking" && hudData && !drawV1696GuildPanel( "Blocking" ) ) {
 					const admission = beginWindow(),
 						[px, py] = windowOrigin( "Blocking", [
 							Math.max( 0, Math.floor( (w - 477) / 2 ) ),
@@ -17084,7 +19554,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					closeButton( px + 451, py + 10, panelCloseId( "Blocking" ) );
 					button( "open-window:Guild", "Community", px + 16, py + 35, 110 );
 					const tabRoot = ROOT + "interface/guild/gil_subj_tab_";
-					paths.push( tabRoot + "on.png", tabRoot + "off.png" );
+					paths.push( nativeImage( tabRoot + "on.ddj" ), nativeImage( tabRoot + "off.ddj" ) );
 					for (
 						const [index, caption] of [ [ 0, hudCopy( "UIIT_STT_GET_WHISPER" ) ], [
 							1,
@@ -17092,8 +19562,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						] ] as const
 					) {
 						const r: UiRect = [ px + 25 + index * 76, py + 68, 76, 28 ];
-						if ( resources.has( tabRoot + "on.png" ) && resources.has( tabRoot + "off.png" ) ) {
-							rect( r, white, tabRoot + (blockTab === index ? "on" : "off") + ".png" );
+						if (
+							resources.has( nativeImage( tabRoot + "on.ddj" ) ) &&
+							resources.has( nativeImage( tabRoot + "off.ddj" ) )
+						) {
+							rect(
+								r,
+								white,
+								nativeImage( tabRoot + (blockTab === index ? "on" : "off") + ".ddj" )
+							);
 						}
 						quads.push(
 							...text.quads( caption, [ r[0], r[1] + 8, 76, 20 ], full, gold, { hAlign: 1, vAlign: 0 } )
@@ -17113,11 +19590,21 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							authoredImage( node, ox, oy );
 							if ( node.text ) authoredText( node, ox, oy, hudCopy( node.text ) );
 						} else if ( node.type === "CIFWnd" ) {
-							const bar = barChrome( authoredRect( node, ox, oy ), node.texture, resources.size, full );
+							const bar = barChrome(
+								authoredRect( node, ox, oy ),
+								barParts().map( part => nativeImageFile( node.texture + part ) ),
+								resources.size,
+								full
+							);
 							paths.push( ...bar.paths );
 							quads.push( ...bar.quads );
 						} else if ( node.type === "CIFStretchWnd" ) {
-							const out = stretchRing( authoredRect( node, ox, oy ), node.texture, resources.size, full );
+							const out = stretchRing(
+								authoredRect( node, ox, oy ),
+								stretchRingParts().map( part => nativeImageFile( node.texture + part ) ),
+								resources.size,
+								full
+							);
 							paths.push( ...out.paths );
 							quads.push( ...out.quads );
 						} else authoredChrome( node, ox, oy );
@@ -17140,9 +19627,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						] ] as const
 					) {
 						const node = page["GDR_" + prefix + "_BLOCKING_" + suffix]!, r = authoredRect( node, ox, oy );
-						const family = [ "", "_focus", "_press", "_disable" ].map( s =>
-							node.texture.replace( ".png", s + ".png" )
-						);
+						const family = [ "", "_focus", "_press", "_disable" ].map( s => imageFace( node.texture, s ) );
 						paths.push( ...family );
 						if ( family.every( resources.has ) ) {
 							rect(
@@ -17164,8 +19649,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							...text.quads( game.chat.blockError, [ ox + 346, oy + 108, 88, 125 ], full, gold )
 						);
 					}
-					const select = ROOT + "interface/guild/gil_bar02_select.png",
-						deselect = ROOT + "interface/guild/gil_bar02_deselect.png";
+					const select = nativeImage( ROOT + "interface/guild/gil_bar02_select.ddj" ),
+						deselect = nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" );
 					paths.push( select, deselect );
 					controls.push( {
 						id: "blocking-list",
@@ -17213,6 +19698,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						kind: "button"
 					} );
 					endWindow( admission );
+				}
+				if ( panel === "Blocking" && hudData ) {
 					if ( blockDialog === "remove" ) {
 						// 61B6C0 / 61E340 ask through a 6888C0 simple message box, type 1:
 						// white text and Yes/No, unlike the entry window below.
@@ -17237,16 +19724,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...frameRing(
 								[ dx, dy, 306, 151 ],
-								MESSAGE_FRAME,
-								PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 								full
 							)
 						);
 						quads.push(
 							...normalTile(
 								[ dx + 16, dy + 40, 274, 95 ],
-								MESSAGE_TILE,
-								resources.size( MESSAGE_TILE ),
+								MESSAGE_TILE_URL,
+								resources.size( MESSAGE_TILE_URL ),
 								full
 							)
 						);
@@ -17329,8 +19816,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					quads.push(
 						...frameRing(
 							[ px, py, 785, 480 ],
-							FRAME,
-							PARTS.map( p => resources.size( FRAME + p + ".png" ) ),
+							frameParts().map( framePart( FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -17344,6 +19831,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						)
 					);
 					closeButton( px + 759, py + 10, panelCloseId( "Party Matching" ) );
+					// Port-only (v1.696 interface, SRO_V1696_SOCIAL): a right-click
+					// opens the listing's member card while both are on.
+					const cardOn = interfaceSkin.v1696() && game?.v1696Social === true,
+						cardImages = v1696Resources.images();
+					if ( cardOn && cardImages ) {
+						resLayoutResources.request( "res-ui-v1696", "party_tooltip_ptinfo", cardImages );
+					}
+					let cardAnchor: UiRect | null = null;
 					const match = game?.partyMatching,
 						slot = hudData.windows.ifpartymatchslot!,
 						social = game?.social,
@@ -17366,12 +19861,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						if ( node.type === "CIFButton" ) {
 							const enabled = node.id === 56 || node.id === 55 || node.id >= 60 && node.id <= 67 ||
 								node.id >= 15 && node.id <= 20 && buttons[node.id as 15];
+							// Port-only, not native (v1.696 interface, #5118): the later
+							// client's captions ("No.", "Auto match") while the option is on.
 							authoredLabeledButton(
 								node,
 								px,
 								py,
 								"party-match:" + node.id,
-								hudCopy( node.text ),
+								v1696Copy( node.text ),
 								!!match?.pending || !enabled
 							);
 						} else if ( node.type === "CIFComboBox" ) {
@@ -17379,7 +19876,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								authoredRect( node, px, py ),
 								"party-match:purpose",
 								hudCopy( "UIIT_CTL_PARTYMATCH_PSEARCH_OBJECT" ),
-								hudCopy( partyPurposes[partySearchDraft.purpose]! )
+								v1696Copy( partyPurposes[partySearchDraft.purpose]! )
 							);
 						} else if ( node.type === "CIFEdit" ) {
 							const key = node.id === 47 ? "name" : node.id === 49 ? "min" : "max";
@@ -17394,6 +19891,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						} else if ( node.id === PARTY_MATCH_RANGE_SEPARATOR_ID ) {
 							// 6374CF installs this caption after creating SearchInfo.
 							authoredText( node, px, py, "~" );
+						} else if ( node.id === PARTY_MATCH_HEADER_CAP_ID ) {
+							// The header's end over the scrollbar: its art only, without
+							// its placeholder caption (org_ss/party_matching.png).
+							authoredImage( node, px, py );
 						} else if ( !node.name.endsWith( "DUMY" ) ) authoredChrome( node, px, py );
 					}
 					const filtered = partyMatchRows(
@@ -17423,7 +19924,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						const [sx, sy] = r,
 							prefix = ROOT + "interface/ifcommon/com_bar01" +
 								(row && row.id === partyMatchSelection ? "select" : "") + "_";
-						const bar = barChrome( r, prefix, resources.size, full );
+						const bar = barChrome(
+							r,
+							barParts().map( part => nativeImage( prefix + part + ".ddj" ) ),
+							resources.size,
+							full
+						);
 						paths.push( ...bar.paths );
 						quads.push( ...bar.quads );
 						if ( !row ) continue;
@@ -17431,24 +19937,28 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						const values: Record<string, string> = {
 							ID: String( row.id ),
 							NAME: row.name,
-							RACE: hudCopy( "UIIT_CTL_PARTYMATCH_AUTOMATCH_RACE_" + (row.race === 0 ? "CH" : "EU") ),
+							RACE: v1696Copy( "UIIT_CTL_PARTYMATCH_AUTOMATCH_RACE_" + (row.race === 0 ? "CH" : "EU") ),
 							SUBJECT: row.title,
-							OBJECT: hudCopy( partyListingPurposes[row.purpose] ?? "" ),
+							OBJECT: v1696Copy( partyListingPurposes[row.purpose] ?? "" ),
 							NUMBER: row.members + "/" + (row.type & 1 ? 8 : 4),
 							LEVEL: row.min + "~" + row.max
 						};
 						for ( const [key, value] of Object.entries( values ) ) {
 							const n = slot["GDR_PARTYMATCH_SLOT_" + key]!;
+							// Port-only (owner 12-04): race and purpose center in their header column.
+							const cell = partyMatchColumnCell( key, authoredRect( n, sx, sy ), n.hAlign, page, px );
 							quads.push(
-								...text.quads( value, authoredRect( n, sx, sy ), r, color, {
+								...text.quads( value, cell.rect, r, color, {
 									fontIndex: n.fontIndex,
-									hAlign: n.hAlign,
+									hAlign: cell.hAlign,
 									vAlign: n.vAlign
 								} )
 							);
 						}
 						const mark = slot.GDR_PARTYMATCH_SLOT_MARK!,
-							path = ROOT + "interface/party/pt_" + (row.type & 1 ? "association" : "eachone") + ".png";
+							path = nativeImage(
+								ROOT + "interface/party/pt_" + (row.type & 1 ? "association" : "eachone") + ".ddj"
+							);
 						paths.push( path );
 						if ( resources.has( path ) ) rect( authoredRect( mark, sx, sy ), color, path );
 						controls.push( {
@@ -17456,9 +19966,25 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							label: row.title,
 							rect: r,
 							kind: "button",
-							selected: row.id === partyMatchSelection
+							selected: row.id === partyMatchSelection,
+							...(cardOn ? { rightActivate: true } : {})
 						} );
+						if ( row.id === match?.card?.listing ) cardAnchor = r;
 					}
+					const scroll = chatScrollbar(
+						"party-match-scroll",
+						[ px + PARTY_MATCH_SCROLL_X, py + PARTY_MATCH_SCROLL_TOP, 16, PARTY_MATCH_SCROLL_TRACK ],
+						Math.max( PARTY_MATCH_VISIBLE_ROWS, filtered.length ),
+						PARTY_MATCH_VISIBLE_ROWS,
+						Math.max( 0, filtered.length - PARTY_MATCH_VISIBLE_ROWS ) - partyMatchOffset,
+						resources.size,
+						full,
+						hover,
+						pressed
+					);
+					paths.push( ...scroll.paths );
+					quads.push( ...scroll.quads );
+					controls.push( ...scroll.controls );
 					for (
 						const [id, dx, skin, disabled] of [ [
 							"party-match-prev",
@@ -17472,8 +19998,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							!match || !!match.pending || match.page >= match.pages
 						] ] as const
 					) {
-						const path = ROOT + "interface/ifcommon/com_" + skin + "_arrow" + (disabled ? "_disable" : "") +
-								".png",
+						const path = nativeImageState(
+								ROOT + "interface/ifcommon/com_" + skin + "_arrow.ddj",
+								disabled ? "_disable" : ""
+							),
 							r: UiRect = [ px + dx, py + 437, 16, 16 ];
 						image( r, path );
 						controls.push( { id, label: skin, kind: "button", rect: r, disabled } );
@@ -17484,15 +20012,28 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							hAlign: 1
 						} )
 					);
+					// Port-only (SRO_V1696_SOCIAL): the right-clicked listing's members.
+					const cardLayout = cardOn ?
+						resLayoutResources.take( "res-ui-v1696", "party_tooltip_ptinfo" ) :
+						null;
+					if ( cardLayout && cardAnchor && match?.card?.members ) {
+						partyMatchCard.draw( drawFrame, {
+							layout: cardLayout,
+							members: match.card.members,
+							anchor: cardAnchor,
+							levelPrefix: v1696Copy( "UIIT_STT_LEVEL_LV" ) || "Lv",
+							masteryIcon: id => iconPath( hudData.skillUi.masteries.find( m => m.id === id )?.icon )
+						} );
+					}
 					if ( partyPurposeOpen ) {
 						const r: UiRect = [ px + 253, py + 95, 100, 74 ];
 						rect( r, [ 0, 0, 0, 1 ] );
 						for ( let i = 0; i < 5; i++ ) {
 							const cell: UiRect = [ r[0] + 2, r[1] + 2 + i * 14, r[2] - 4, 14 ];
-							quads.push( ...text.quads( hudCopy( partyPurposes[i]! ), cell, cell, white ) );
+							quads.push( ...text.quads( v1696Copy( partyPurposes[i]! ), cell, cell, white ) );
 							controls.push( {
 								id: "party-purpose:" + i,
-								label: hudCopy( partyPurposes[i]! ),
+								label: v1696Copy( partyPurposes[i]! ),
 								rect: cell,
 								kind: "button"
 							} );
@@ -17528,6 +20069,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// exchange answer: while its greeting stands, the
 					// menu reads as if the capability word were zero.
 					const capabilities = game.npcEventGreeting ? 0 : (game.targetCapabilities ?? 0);
+					// Port-only (#3910): the arena manager's pages. The menu shows
+					// the npcchat greeting over the mode row (the official guide's
+					// first page); a chosen mode shows its explanation page.
+					const arenaOn = game.battleArenaOn === true &&
+							game.targetArenaManager !== undefined && game.npcConversation.phase === "menu",
+						arenaTalk = arenaOn ?
+							battleArena.talkPage( game.npcConversation.gid, game.targetArenaManager ?? 0 ) :
+							null,
+						arenaGreeting = arenaOn && !arenaTalk && !!arenaManagerRow( game.targetArenaManager ?? 0 );
 					// 5D7870's outcome page replaces the menu of the NPC that told it.
 					const outcomePage = game.npcConversation.phase === "menu" &&
 							jobHud.outcome() === game.npcConversation.gid,
@@ -17564,7 +20114,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							) :
 							null,
 						canTalk: !!(capabilities & 2),
-						prompt: game.npcEventGreeting ?
+						...(game.caravanHireNpc && game.caravanHireNpc.gid === game.npcConversation.gid ?
+							{ caravanHireRow: game.caravanHireNpc.label } :
+							{}),
+						prompt: arenaTalk ?
+							copy( arenaManagerPage( arenaTalk.mode ).prompt ) :
+							arenaGreeting ?
+							copy( ARENA_MANAGER_GREETING ) :
+							game.npcEventGreeting ?
 							copy( game.npcEventGreeting ) :
 							// 5D9409: EVENT_EXCHANGE_FUNCTION replaces the
 							// greeting with the event's own line.
@@ -17586,7 +20143,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							"",
 						canRecall: !!(capabilities & 0x40),
 						canReturnPoint: !!(capabilities & 0x100),
-						canReverseReturn: !!(capabilities & 0x20000000),
+						// 5D959D..5D95C2: capability 0x20000000 adds action 0x2B only on a CICNPC
+						// (0xcf000c), never on a CITeleportGate.
+						canReverseReturn: !!(capabilities & 0x20000000) && target?.kind === "npc",
 						gateRows: capabilities & 0x8000000 ? game.targetGateRows : undefined,
 						canStorage: !!(capabilities & 4),
 						// Port-only (#3529): the storage keeper also opens the market
@@ -17597,12 +20156,35 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						canAcademyOpen: !!(capabilities & 4) && !game.academy?.member &&
 							(game.progression?.level ?? 0) >= ACADEMY_OPEN_LEVEL,
 						canFortressOfficial: !!(capabilities & 0x800000),
-						canFortressAide: !!(capabilities & FORTRESS_AIDE_CAPABILITY) && fortressStaffView().holder,
+						canFortressAide: !!(capabilities & FORTRESS_AIDE_CAPABILITY) &&
+							fortressStaffView().holder && !!(fortressStaffView().flags & FORTRESS_STAFF_AIDE_BIT),
 						canFortressManager: !!(capabilities & 0x400000) &&
 							(fortressStaffView().holder || fortressStaffView().ally),
 						canFortressHire: !!(capabilities & 0x400000) && fortressStaffView().holder,
-						canFortressSmith: !!(capabilities & 0x2000000),
-						canFortressTrainer: !!(capabilities & 0x4000000),
+						canFortressSmith: !!(capabilities & 0x2000000) &&
+							fortressStaffView().holder && !!(fortressStaffView().flags & FORTRESS_STAFF_SMITH_BIT),
+						canFortressTrainer: !!(capabilities & 0x4000000) &&
+							fortressStaffView().holder && !!(fortressStaffView().flags & FORTRESS_STAFF_TRAINER_BIT),
+						// 5D92B1: a talk context bound to a fortress prints its ratio.
+						taxLine: game.targetTaxFortress ?
+							fortressShopTaxLine(
+								copy( "SN_FORTRESS_SHOP_TAX" ),
+								copy(
+									game.fortress?.fortresses.find( row => row.id === game.targetTaxFortress )
+										?.nameStrId ?? ""
+								),
+								game.targetTaxRate ?? 0
+							) :
+							"",
+						// 5D7AD0 case 0x35: the pulley row belongs to the
+						// holding guild; its latch rides the select grant.
+						gatePulley: (capabilities & FORTRESS_GATE_PULLEY_CAPABILITY) &&
+								fortressStaffView().holder ?
+							{
+								state: game.targetGateState ?? 0,
+								allowed: fortressGateOperator( fortressStaffView().member?.role ?? 0 )
+							} :
+							undefined,
 						// 5D7870: the outcome page offers only the collect row (0x25),
 						// and only for a reward above zero.
 						guildSoldierRows: outcomePage ?
@@ -17616,7 +20198,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							guildSoldierRows().map( row => ({ id: row.id, label: copy( row.symbol ) }) ) :
 							null,
 						fortressStaffRows: fortressStaffHud.target() ?
-							[ [ 1, "BATTLEAIDE" ], [ 2, "SMITH" ], [ 4, "TRAINER" ] ].map( ( [flag, name] ) => ({
+							fortressHireRows(
+								view?.gameplay?.fortressForge ?? [],
+								fortressStaffView().fortress
+							).map( ( [flag, name] ) => ({
 								id: "npc-fortress-hire:" + flag,
 								// 5D7AD0 fills the fee line with swprintf before it joins the row.
 								label: copy( "SN_FORTRESS_MANAGER_EMPLOY_" + name ) + " " +
@@ -17629,6 +20214,28 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							}) ) :
 							null,
 						flagWarMode: game.targetFlagWarMode ?? 0,
+						// Port-only (#3910): the arena manager's row, while the
+						// shard runs the arena and the grant carried the word.
+						battleArenaRow: (() => {
+							if ( game.battleArenaOn !== true || game.targetArenaManager === undefined ) {
+								return null;
+							}
+							const row = arenaManagerRow( game.targetArenaManager );
+							if ( !row ) return null;
+							return row.kind === "cancel" ?
+								{ id: "npc-battle-arena-cancel", label: copy( row.label ) } :
+								{ id: "npc-battle-arena-mode", label: copy( row.label ) };
+						})(),
+						battleArenaPageRows: arenaTalk ?
+							arenaManagerPage( arenaTalk.mode ).rows.map( row => ({
+								id: row.id,
+								label: copy( row.label )
+							}) ) :
+							null,
+						// The two Forgotten World attendant codenames add their
+						// later-client rows (finding claim 4); every other NPC
+						// gets none.
+						attendantRows: attendantTalkRows( target?.codename, copy ),
 						canMagicOption: !!(capabilities & AVATAR_MAGIC_OPTION_FUNCTION),
 						canGacha: !!(capabilities & GACHA_FUNCTION),
 						canGachaOperator: !!(capabilities & GACHA_OPERATOR_FUNCTION),
@@ -17636,7 +20243,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						canWithdrawSkill: !!(capabilities & 0x200),
 						// 5D9100 lists the guild set ahead of the job menu.
 						jobRows: [
-							...guildManagerRows( capabilities, game.social?.guild, game.social?.localName ?? "" ).map(
+							...guildManagerRows(
+								capabilities,
+								game.social?.guild,
+								game.social?.localName ?? "",
+								experimental.state().saved.guildGpHistory
+							).map(
 								row => ({
 									id: "npc-guild:" + row.row,
 									label: copy( row.symbol )
@@ -17792,8 +20404,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						),
 						processing = [ "compound", "advanced", "dissolve" ].includes( alchemyMode ),
 						page = hudData.windows[processing ? "ifalchemyprocess" : "ifnewalchemyreinforce"]!,
-						busy = !!game?.inventoryPending;
-					const top = ROOT + "interface/alchemy/alcm_window_2.png";
+						busy = !!game?.inventoryPending,
+						fusing = !processing && alchemyFusing();
+					const top = nativeImage( ROOT + "interface/alchemy/alcm_window_2.ddj" );
 					paths.push( top );
 					// 620180 sets alcm_window_2 (376x148) as the box's own texture and
 					// 53F4B0 stretches it over the window's authored extent (ginterface
@@ -17806,7 +20419,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						px,
 						py,
 						panelCloseId( "Alchemy" ),
-						hudCopy( "UIIT_CTL_CLOSE" ),
+						hudCopy( CLOSE_CAPTION ),
 						busy
 					);
 					const pane = frame[
@@ -17825,9 +20438,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					for ( let i = 0; i < 2; i++ ) {
 						const selected = processing === (i === 0),
 							r: UiRect = [ px + 18 + i * 86, py + 49, 80, 24 ],
-							path = ROOT + "interface/alchemy/alcm_tab_" + (selected ? "on" : "off") + ".png",
-							lamp = ROOT + "interface/alchemy/alcm_lamp_" + (i ? "reinforcement" : "enchant") + "_" +
-								(selected ? "on" : "off") + ".png";
+							path = nativeImageState(
+								ROOT + "interface/alchemy/alcm_tab.ddj",
+								selected ? "_on" : "_off"
+							),
+							lamp = nativeImageState(
+								ROOT + "interface/alchemy/alcm_lamp_" + (i ? "reinforcement" : "enchant") + ".ddj",
+								selected ? "_on" : "_off"
+							);
 						paths.push( path, lamp );
 						if ( resources.has( path ) ) {
 							rect( r, white, path );
@@ -17849,9 +20467,17 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					nativePage( page, px, py + 150 );
 					// CIFAlchemyReinforce's effect sprite, control 50 (625600).
 					const deco = page.GDR_AB_REINFORCE_PROCESS_DECO,
-						cell = alchemyEffect && alchemyEffectCell( alchemyClock - alchemyEffect.startedAt );
-					if ( !processing && deco && alchemyEffect && cell ) {
-						const effect = ROOT + alchemyEffectTexture( alchemyEffect.flags ) + ".png",
+						cell = alchemyEffect && alchemyEffectCell( alchemyClock - alchemyEffect.startedAt ),
+						preparing = game?.alchemy?.preparing,
+						prepareCell = preparing !== undefined &&
+							alchemyEffectCell( (view?.simulationTimeMs ?? alchemyClock) - preparing );
+					// 62AFA0 shows alcm_effect_prepare additively (51EDB0 with 1)
+					// until the held request is sent. The worker stamps the start
+					// on the simulation clock, so the cell is read on it too.
+					if ( !processing && deco && prepareCell ) {
+						additiveImage( authoredRect( deco, px, py + 150 ), PREPARE_SHEET, prepareCell );
+					} else if ( !processing && deco && alchemyEffect && cell ) {
+						const effect = nativeImage( ROOT + alchemyEffectTexture( alchemyEffect.flags ) + ".ddj" ),
 							r = authoredRect( deco, px, py + 150 );
 						if ( alchemyEffectAdditive( alchemyEffect.flags ) ) additiveImage( r, effect, cell );
 						else {
@@ -17868,21 +20494,23 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							closed = i >= alchemySlotCapacity( alchemyMode ),
 							r = authoredRect( node, px, py + 150 );
 						if ( closed ) {
-							const path = ROOT + "interface/alchemy/alcm_slot_closed.png";
+							const path = nativeImage( ROOT + "interface/alchemy/alcm_slot_closed.ddj" );
 							image( r, path );
 						}
 						nativeItem(
 							slot === undefined ? "alchemy-empty:" + i : "alchemy-slot:" + slot,
 							item,
 							r,
-							busy || closed
+							busy || fusing || closed
 						);
 					} );
 					for ( const node of Object.values( page ).filter( n => n.type === "CIFButton" ) ) {
+						// The reinforce page keeps Fuse up while it runs: 62AFA0
+						// only ignores the press (alchemyFusing).
 						if (
 							node.name.endsWith( "_CANCEL" ) ?
 								!busy :
-								node.name.endsWith( "_PROCESS" ) && busy
+								node.name.endsWith( "_PROCESS" ) && busy && processing
 						) continue;
 						const id = node.name.endsWith( "_CANCEL" ) ?
 							"alchemy-cancel" :
@@ -17899,7 +20527,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							py + 150,
 							id,
 							hudCopy( node.text ),
-							id === "alchemy-cancel" ? !busy : busy || alchemySlots.length < 2
+							id === "alchemy-cancel" ? !busy : busy && processing || alchemySlots.length < 2
 						);
 					}
 					const edit = page.GDR_AB_MANUFACTURING_EDIT_COUNT;
@@ -17923,6 +20551,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						page = storagePanel.page( capacity ),
 						slotIds = Array.from( { length: STORAGE_PAGE_SLOTS }, ( _, i ) => storageSlotControlId( i ) );
 					nativeFrame( root, px, py, hudCopy( root.text ), panelCloseId( "Storage" ) );
+					if ( room?.phase === "open" ) inventorySortButton( px + root.rect[2] - 26, py + 10, "storage" );
 					// Slots, the spinner, the gold amount and the money button are live.
 					nativePage( layout, px, py, [ ...slotIds, 10, 11, 13 ] );
 					for ( let i = 0; i < STORAGE_PAGE_SLOTS; i++ ) {
@@ -18007,7 +20636,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					const applicants = reply?.applicants ?? [], top = fortressScheduleHud.offset();
 					for ( const [index, guild] of applicants.slice( top, top + FORTRESS_SCHEDULE_ROWS ).entries() ) {
 						const lx = px + 26, ly = py + 268 + index * 25;
-						image( [ lx, ly, 290, 25 ], ROOT + "interface/guild/gil_bar02_deselect.png" );
+						image( [ lx, ly, 290, 25 ], nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" ) );
 						for (
 							const [id, value] of [ [ 10, guild.name ], [ 11, String( guild.level ) ], [
 								12,
@@ -18093,7 +20722,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							// AddListRow (659FD0) skins each row with gil_bar02_deselect.
 							image(
 								[ lx, sy, rowWidth, FORTRESS_PRODUCTION_ROW_HEIGHT ],
-								ROOT + "interface/guild/gil_bar02_deselect.png"
+								nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" )
 							);
 							nativePage( slotLayout, lx, sy, [ 11, 12, 13, 14, 15 ] );
 							const name = item.name ?? String( item.refObjId );
@@ -18253,8 +20882,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						authoredImage( slider, px, py );
 						// The left arrow's DDJ path is misspelt in 664DA0
 						// (com_qst_lefttarrow_button.ddj), so native draws none there.
-						const right = ROOT + "interface/ifcommon/com_qst_rightarrow_button.png",
-							thumb = ROOT + "interface/ifcommon/com_scroll_button.png";
+						const right = nativeImage( ROOT + "interface/ifcommon/com_qst_rightarrow_button.ddj" ),
+							thumb = nativeImage( ROOT + "interface/ifcommon/com_scroll_button.ddj" );
 						image( [ r[0] + FORTRESS_TAX_ARROW_RIGHT, r[1], 20, 20 ], right );
 						image(
 							[
@@ -18367,6 +20996,23 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						} );
 						// 57BE10 then 57C6D0: the markers, then the selected one again.
 						const selected = fortressMapHud.zone();
+						// CIFWorldMap_OnMouseMessage (client 57FDDB): a hovered marker's tooltip,
+						// with both flags under the battle aide's guild match (client 65ED4F).
+						const holder = fortressAideHolder(
+							catalog,
+							view?.gameplay?.fortress,
+							page.id,
+							view?.gameplay?.social?.guild?.name ?? ""
+						);
+						const viewer = {
+							holder,
+							upgrade: holder,
+							guild: view?.gameplay?.social?.guild?.name ?? "",
+							feature: ( skill: number ) => {
+								const row = hudData.tooltipSkills.get( skill );
+								return row && { name: row.nameSymbol, text: row.tooltipDescriptionSymbol };
+							}
+						};
 						let highlight: { image: string; rect: UiRect; } | null = null;
 						for ( const zone of catalog.zones ) {
 							if ( zone.world !== page.world ) continue;
@@ -18385,22 +21031,25 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const x1 = Math.min( box[0] + box[2], clip[0] + clip[2] ),
 								y1 = Math.min( box[1] + box[3], clip[1] + clip[3] );
 							if ( x1 > x0 && y1 > y0 ) {
+								const record = records.find( row => row.zone === zone.id );
+								const lines = fortressZoneTooltip( catalog, zone, record, viewer, hudCopy );
 								controls.push( {
 									id: "fortress-map-zone:" + zone.id,
 									label: zone.codeName,
 									kind: "button",
-									rect: [ x0, y0, x1 - x0, y1 - y0 ]
+									rect: [ x0, y0, x1 - x0, y1 - y0 ],
+									...lines && { helpText: lines.join( "\n" ) }
 								} );
 							}
 						}
 						if ( highlight ) image( highlight.rect, highlight.image, white, [ 0, 0, 1, 1 ], clip );
 						for ( const content of paths.slice( drawnMap ) ) contentImages.add( content );
-						paths.push( ...PARTS.map( part => frameNode.texture + part + ".png" ) );
+						paths.push( ...PARTS.map( part => nativeImageFile( frameNode.texture + part ) ) );
 						quads.push(
 							...frameRing(
 								r,
-								frameNode.texture,
-								PARTS.map( part => resources.size( frameNode.texture + part + ".png" ) ),
+								frameParts().map( part => nativeImageFile( frameNode.texture + part ) ),
+								PARTS.map( part => resources.size( nativeImageFile( frameNode.texture + part ) ) ),
 								full
 							)
 						);
@@ -18551,7 +21200,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							sh = FORTRESS_WAR_APPLY_SLOT_HEIGHT;
 						for ( let row = 0; row < FORTRESS_WAR_APPLY_ROWS; row++ ) {
 							const sy = ly + row * sh, slot = fortressWar.slots[row];
-							image( [ lx, sy, sw, sh ], ROOT + "interface/guild/gil_bar02_deselect.png" );
+							image( [ lx, sy, sw, sh ], nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" ) );
 							if ( !slot ) continue;
 							const name = slotNodes.find( n => n.id === 600 ),
 								owner = slotNodes.find( n => n.id === 601 ),
@@ -18651,7 +21300,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								const value = slot[node.id];
 								if ( value === undefined ) continue;
 								// The title of level ("Apprentice Merchant" in 82 pixels)
-								// is fitted as a label under "Fit window labels" rather
+								// is fitted as a label by the label fitting rather
 								// than cut to "Apprentice M...".
 								frameDraw.authoredText( drawFrame, {
 									node,
@@ -18710,11 +21359,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// 20-24 on the gil_subj_button plates) beside the Guild bar (25).
 					// No handler of the window reads them, so they draw as plates
 					// with their captions and take no input.
+					// Port-only (SRO_ACTIVITY_HONOR, 0x3FD5): the count column heads
+					// "Honor Points" while the rows carry weekly honor.
+					const pointsColumn = game?.academy?.honorPointsColumn === true;
 					for ( const id of ACADEMY_HONOR_HEADER_IDS ) {
 						const head = byId( id );
 						if ( !head ) continue;
 						authoredImage( head, px, py );
-						authoredText( head, px, py, hudCopy( head.text ) );
+						authoredText( head, px, py, academyHonorHeadText( id, hudCopy( head.text ), pointsColumn ) );
 					}
 					const confirm = byId( 3 );
 					if ( confirm ) {
@@ -18727,7 +21379,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						// CIFApprenticeShipHonorSlot (6E91D0) derives from CIFBarWnd (its
 						// base 6F5990 sets the CIFBarWnd vtable), so every one of the ten
 						// slots 6E8C10 creates draws its com_bar01_ bar, filled or not.
-						const bar = barChrome( authoredRect( holder, px, py ), holder.texture, resources.size, full );
+						const bar = barChrome(
+							authoredRect( holder, px, py ),
+							barParts().map( part => nativeImageFile( holder.texture + part ) ),
+							resources.size,
+							full
+						);
 						paths.push( ...bar.paths );
 						quads.push( ...bar.quads );
 						nativePage( slotLayout, sx, sy, [ 1, 2, 3, 4, 5, 6 ] );
@@ -18735,7 +21392,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						for ( const node of slotNodes ) {
 							if ( node.id === 1 ) authoredText( node, sx, sy, slot.rankingText );
 							else if ( node.id === 2 && slot.badgePath ) {
-								authoredImage( node, sx, sy, ROOT + slot.badgePath );
+								authoredImage( node, sx, sy, nativeImage( ROOT + slot.badgePath ) );
 							} else if ( node.id === 3 ) authoredText( node, sx, sy, slot.nameText );
 							else if ( node.id === 4 ) authoredText( node, sx, sy, slot.levelText );
 							else if ( node.id === 5 ) authoredText( node, sx, sy, slot.graduatesText );
@@ -18799,8 +21456,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						);
 					}
 					// 6EB3E0 backs every row with gil_bar02; the chosen row is selected.
-					const select = ROOT + "interface/guild/gil_bar02_select.png",
-						deselect = ROOT + "interface/guild/gil_bar02_deselect.png";
+					const select = nativeImage( ROOT + "interface/guild/gil_bar02_select.ddj" ),
+						deselect = nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" );
 					paths.push( select, deselect );
 					// The scroll manager's area (32) takes the wheel; pushed before the
 					// rows so a row stays the topmost control under the cursor.
@@ -19138,10 +21795,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// Confirm button covered rows 2 and 3).
 					if ( combo && specialtyCombo && buying ) {
 						const r = authoredRect( combo, px, py ), height = inputs.rows * 18;
-						// Port-only (Experimental "Fit window labels"): a list that would
-						// leave the window opens upward from the box.
-						const up = experimental.state().saved.fitWindowLabels &&
-							r[1] + r[3] + height > py + root.rect[3] && r[1] - height >= py;
+						// Port-only, not native (owner 2026-11-21: the default, no row): a list that
+						// would leave the window opens upward from the box.
+						const up = r[1] + r[3] + height > py + root.rect[3] && r[1] - height >= py;
 						const list: UiRect = [ r[0], up ? r[1] - height : r[1] + r[3], r[2], height ];
 						rect( list, [ 0, 0, 0, 1 ] );
 						blocks.push( list );
@@ -19196,6 +21852,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// Beside a shop (trade goods loading into a transport) the bag keeps
 					// its own close identity; closing it ends the trade, as the shop's does.
 					nativeFrame( root, px, py, record?.name ?? "", panelCloseId( "COS inventory" ) );
+					if ( panel === "COS inventory" && cosTab === 1 && cosHasInventory( record ) && record?.inventory ) {
+						inventorySortButton( px + root.rect[2] - 26, py + 10, "cos" );
+					}
 					nativePage( hudData.windows.ifcos!, px, py );
 					[
 						"UIIT_STT_COSNEWUI_TABMENU_BASICINFO",
@@ -19220,8 +21879,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					);
 					const ox = px + 12,
 						oy = py + 66,
-						page = hudData
-							.windows[
+						// Port-only, not native (v1.696 interface, #5118): restyle the info tab alone.
+						page = (cosTab === 0 ? v1696Resources.window( "ifcosinfo" ) : null) ??
+							hudData.windows[
 								cosTab === 1 && !training ? "ifcosinventory" : cosTab !== 0 ? "ifcossetup" : "ifcosinfo"
 							]!;
 					// CIFCOSInfo_SetCompanion (6A69F0) shows each block by record
@@ -19600,8 +22260,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							);
 							button( "pet-skill-reset", "Reset", ox + 250, oy + 8, 66, busy );
 							const levelUp = hudData.windows.ifskill_slot!.GDR_STMS_BTN_LEVELUP!,
-								bar = ROOT + "interface/skill/skl_mastery_bar.png",
-								badge = ROOT + "interface/skill/skl_level_tab.png",
+								bar = nativeImage( ROOT + "interface/skill/skl_mastery_bar.ddj" ),
+								badge = nativeImage( ROOT + "interface/skill/skl_level_tab.ddj" ),
 								rows = state ? petRows( state ) : [];
 							paths.push( bar, badge );
 							rows.forEach( ( row, i ) => {
@@ -19625,18 +22285,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								for ( let col = row.length; col < 8; col++ ) {
 									image(
 										[ gx + 37 + 36 * col, gy + 3, 32, 32 ],
-										ROOT + "interface/skill/skl_mastery_nothing.png"
+										nativeImage( ROOT + "interface/skill/skl_mastery_nothing.ddj" )
 									);
 								}
 								row.forEach( ( { design, skill }, col ) => {
 									const revealed = skill.live && (skill.level > 0 || petLevel >= design.unlockLevel),
 										icon = revealed ?
 											petSkillIcon( design ) :
-											ROOT + "interface/skill/skl_mastery_disable.png",
+											nativeImage( ROOT + "interface/skill/skl_mastery_disable.ddj" ),
 										r: UiRect = [ gx + 37 + 36 * col, gy + 3, 32, 32 ],
 										alpha = !revealed ?
 											1 :
-											skill.level === 0 ?
+											skill.effectiveLevel === 0 ?
 											0x80 / 0xff :
 											!action && !skill.slotted ?
 											0.65 :
@@ -19652,13 +22312,23 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 											);
 										}
 									}
-									if ( skill.learnable ) {
+									if ( Math.max( skill.level, skill.effectiveLevel ) >= design.maxLevel ) {
+										authoredImage(
+											{
+												...levelUp,
+												texture: nativeImage( ROOT + "interface/skill/skl_level_max.ddj" )
+											},
+											r[0],
+											r[1]
+										);
+									} else if ( skill.learnable ) {
 										authoredButton(
 											{
 												...levelUp,
-												texture: ROOT + "interface/skill/" +
-													(skill.level ? "skl_button_up" : "skl_button_add") +
-													".png"
+												texture: nativeImage(
+													ROOT + "interface/skill/" +
+														(skill.level ? "skl_button_up" : "skl_button_add") + ".ddj"
+												)
 											},
 											r[0],
 											r[1],
@@ -19666,16 +22336,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 											design.name,
 											busy
 										);
-									} else if ( skill.level >= design.maxLevel ) {
-										authoredImage(
-											{ ...levelUp, texture: ROOT + "interface/skill/skl_level_max.png" },
-											r[0],
-											r[1]
-										);
 									}
 									const prerequisiteMet = design.option === 1 ||
-										(state!.skills.find( entry => entry.id === skill.id - 1 )?.level ?? 0) >=
-											design.maxLevel;
+										(state!.skills.find( entry => entry.id === skill.id - 1 )?.effectiveLevel ??
+												0) >=
+											(petSkillDesign( design.id - 1 )?.maxLevel ?? design.maxLevel);
 									controls.push( {
 										id: "pet-skill:" + design.id,
 										label: design.name,
@@ -19688,12 +22353,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										),
 										rect: r,
 										kind: "button",
-										disabled: busy || !action || !skill.live || skill.level === 0 ||
+										disabled: busy || !action || !skill.live || skill.effectiveLevel === 0 ||
 											(action && !!petRowCooldown( state!, i, quickslotTime )),
 										selected: skill.slotted,
-										draggable: skill.action && skill.live && skill.level > 0
+										draggable: skill.action && skill.live && skill.effectiveLevel > 0
 									} );
-									if ( skill.level > 0 && (action || skill.slotted) ) {
+									if ( skill.effectiveLevel > 0 && (action || skill.slotted) ) {
 										const timer = petCooldownQuads( state!, i, quickslotTime, r, full );
 										for ( const q of timer ) if ( q.texture ) paths.push( q.texture );
 										quads.push( ...timer.filter( q => !q.texture || resources.has( q.texture ) ) );
@@ -19704,7 +22369,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 											rect( [ r[0] + 19, r[1] + 17, 16, 16 ], white, badge );
 										}
 										for ( const [n, d] of String( shown ).split( "" ).entries() ) {
-											const digit = ROOT + "interface/skill/skl_lv_number_" + d + ".png";
+											const digit = nativeImage(
+												ROOT + "interface/skill/skl_lv_number_" + d + ".ddj"
+											);
 											paths.push( digit );
 											if ( resources.has( digit ) ) {
 												rect(
@@ -19742,8 +22409,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								const selected = bit === 128 ?
 										!!(cosDraft & bit) === (i === 0) :
 										!!(cosDraft & bit) === (i === 1),
-									path = ROOT + "interface/ifcommon/com_radiobutton_" + (selected ? "on" : "off") +
-										".png";
+									path = nativeImageState(
+										ROOT + "interface/ifcommon/com_radiobutton.ddj",
+										selected ? "_on" : "_off"
+									);
 								paths.push( path );
 								if ( resources.has( path ) ) rect( [ r[0] + i * 130, r[1], 16, 16 ], white, path );
 								controls.push( {
@@ -19816,16 +22485,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...frameRing(
 								[ dx, dy, 306, 151 ],
-								MESSAGE_FRAME,
-								PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 								full
 							)
 						);
 						quads.push(
 							...normalTile(
 								[ dx + 16, dy + 40, 274, 95 ],
-								MESSAGE_TILE,
-								resources.size( MESSAGE_TILE ),
+								MESSAGE_TILE_URL,
+								resources.size( MESSAGE_TILE_URL ),
 								full
 							)
 						);
@@ -19882,6 +22551,200 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				/*
 				================
+				comboPopupList
+
+				CIFComboBox_OpenList (51EA20): the open list under its box, one button per
+				visible row (<prefix>-choice:<index>) and the scroll bar
+				(<prefix>-combo-scroll) when the entries outrun the rows. Returns the
+				list's scroll range.
+				================
+				*/
+				function comboPopupList( list: {
+					anchor: UiRect;
+					entries: readonly string[];
+					rows: number;
+					first: number;
+					prefix: string;
+				} ) {
+					const layout = comboListLayout(
+						list.anchor,
+						list.entries.length,
+						list.rows,
+						text.height(),
+						list.first
+					);
+					rect( layout.popup, [ 0, 0, 0, 1 ] );
+					const ring = stretchRing(
+						layout.popup,
+						stretchRingParts().map( part =>
+							nativeImage( "Media/interface/ifcommon/com_blacksquare_" + part + ".ddj" )
+						),
+						resources.size,
+						full
+					);
+					paths.push( ...ring.paths );
+					quads.push( ...ring.quads );
+					blocks.push( layout.popup );
+					for ( const { index, rect: entry } of layout.rows ) {
+						const id = list.prefix + "-choice:" + index;
+						// The popup list's row look (combo-box.ts POPUP_LIST_*): a bar
+						// behind the hovered row, pressed text blue, hovered pale
+						// yellow, else white.
+						if ( hover === id || pressed === id ) {
+							quads.push( {
+								rect: popupListRowBar( entry, text.height() ),
+								uv: [ 0, 0, 1, 1 ],
+								color: POPUP_LIST_HOVER_BAR,
+								rightColor: POPUP_LIST_HOVER_BAR,
+								texture: "",
+								clip: full
+							} );
+						}
+						const color: UiQuad["color"] = pressed === id ?
+							POPUP_LIST_PRESSED_TEXT :
+							hover === id ?
+							POPUP_LIST_HOVER_TEXT :
+							white;
+						quads.push( ...text.quads( list.entries[index]!, entry, entry, color ) );
+						controls.push( { id, label: list.entries[index]!, rect: entry, kind: "button" } );
+					}
+					if ( layout.track ) {
+						const scroll = chatScrollbar(
+							list.prefix + "-combo-scroll",
+							layout.track,
+							list.entries.length,
+							list.rows,
+							layout.range - layout.first,
+							resources.size,
+							full,
+							hover,
+							pressed
+						);
+						paths.push( ...scroll.paths );
+						quads.push( ...scroll.quads );
+						controls.push( ...scroll.controls );
+					}
+					return layout.range;
+				}
+				/*
+				================
+				gachaSpinner
+
+				GDR_GHACHA_SPIN_PAGE (CIFSpinButtonCtrl 700, ifghacha.txt under
+				GACHA_SECOND_VER) drawn with the ifspincontrol.txt children every spin
+				control uses: the page number and the two arrows.
+				================
+				*/
+				function gachaSpinner( grid: { page: number; last: number; }, px: number, py: number, busy: boolean ) {
+					const spin = hudData?.windows.ifspincontrol;
+					if ( !spin ) return;
+					const at = ( id: number ) => Object.values( spin ).find( node => node.id === id )!;
+					const sx = px + GACHA_SPIN_PAGE_RECT[0], sy = py + GACHA_SPIN_PAGE_RECT[1];
+					authoredText( at( 0 ), sx, sy, String( grid.page + 1 ) );
+					for ( const [id, delta] of [ [ 1, -1 ], [ 2, 1 ] ] as const ) {
+						const next = grid.page + delta;
+						authoredButton(
+							at( id ),
+							sx,
+							sy,
+							"gacha-page:" + next,
+							"",
+							busy || next < 0 || next > grid.last
+						);
+					}
+				}
+				/*
+				================
+				gachaSelectWindow
+
+				CIFGhachaSelectWnd (ifghacha.txt section GhachaSelect, window 600, and
+				ifghachaselectwnd.txt; gacha-select-layout.ts): Class, Type and Degree
+				combo boxes over the published tree, and Start, which needs the first
+				two chosen (0xA75A30). Its close closes the machine (0xA75F90).
+				================
+				*/
+				function gachaSelectWindow() {
+					const boxes = gachaSelectNow();
+					if ( !boxes || !game ) return;
+					const root = gachaSelectRoot(),
+						// Port-only, not native (v1.696 interface, #5118): use the later select layout when available.
+						layout = v1696Resources.window( "ifghachaselectwnd" ) ?? gachaSelectLayout(),
+						select = gachaHud.selectState(),
+						admission = beginWindow(),
+						[px, py] = windowOrigin( "Magic Pang", [
+							Math.max( 0, (w - root.rect[2]) / 2 ),
+							Math.max( 0, (h - root.rect[3]) / 2 ),
+							root.rect[2],
+							root.rect[3]
+						] ),
+						choose = hudCopy( "UIIT_CTL_WARENETWORK_SCAN_SELECT" ),
+						degreeWord = hudCopy( "UIIT_STT_CLASS" ),
+						captions = GACHA_SELECT_CAPTION_IDS.map( id =>
+							hudCopy( Object.values( layout ).find( node => node.id === id )!.text )
+						),
+						// 0xA75440: "%d %s" for each degree, or a single "None".
+						combos = [
+							{
+								id: GACHA_SELECT_COMBO_CLASS,
+								entries: [ choose, ...boxes.groups.map( group => hudCopy( group.label ) ) ],
+								index: select.choice.group,
+								disabled: false
+							},
+							{
+								id: GACHA_SELECT_COMBO_TYPE,
+								entries: [ choose, ...boxes.subs.map( sub => hudCopy( sub.label ) ) ],
+								index: select.choice.sub,
+								disabled: select.choice.group < 1
+							},
+							{
+								id: GACHA_SELECT_COMBO_DEGREE,
+								entries: boxes.degrees ?
+									[
+										choose,
+										...Array.from( { length: boxes.degrees }, ( _, i ) => `${i + 1} ${degreeWord}` )
+									] :
+									[ hudCopy( "UIIT_CTL_WARENETWORK_SCAN_END" ) ],
+								index: boxes.degrees ? select.choice.degree : 0,
+								disabled: select.choice.sub < 1
+							}
+						];
+					nativeFrame( root, px, py, "", panelCloseId( "Magic Pang" ) );
+					for ( const node of authoredPaintOrder( layout ) ) {
+						const combo = combos.find( row => row.id === node.id && node.type === "CIFComboBox" );
+						if ( combo ) {
+							comboBox(
+								authoredRect( node, px, py ),
+								"gacha-select-combo:" + combo.id,
+								captions[combo.id - GACHA_SELECT_COMBO_CLASS]!,
+								combo.entries[combo.index] ?? combo.entries[0]!,
+								combo.disabled
+							);
+						} else if ( node.id === GACHA_SELECT_START_ID ) {
+							authoredLabeledButton(
+								node,
+								px,
+								py,
+								"gacha-select-start",
+								hudCopy( node.text ),
+								!boxes.filter
+							);
+						} else authoredChrome( node, px, py );
+					}
+					const open = combos.find( row => row.id === select.combo && !row.disabled );
+					if ( open ) {
+						const anchor = Object.values( layout ).find( node => node.id === open.id )!;
+						gachaHud.setComboRange( comboPopupList( {
+							anchor: authoredRect( anchor, px, py ),
+							entries: open.entries,
+							rows: GACHA_SELECT_COMBO_ROWS,
+							first: select.comboFirst,
+							prefix: "gacha-select"
+						} ) );
+					}
+					endWindow( admission, "service:Magic Pang" );
+				}
+				/*
+				================
 				gachaWindow
 
 				CIFGhaCha (ginterface GDR_GHACHA, resinfo\ifghacha.txt, 6450F0). The authored
@@ -19903,7 +22766,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						] ),
 						frame = gachaHud.frame( gachaInput() ),
 						prizes = game.gacha?.prizes ?? [],
-						art = ( name: string ) => ROOT + "interface/game/" + name + ".png",
+						grid = gachaGrid(),
+						art = ( name: string ) => nativeImage( ROOT + "interface/game/" + name + ".ddj" ),
 						digits = ( n: number, width: number ) => String( n ).padStart( width, "0" );
 					// 645180 is the window's own drop handler (vtable 27), not the card slot's: a bag item
 					// released anywhere over the window registers. This region sits under every other control.
@@ -19963,24 +22827,29 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								!frame.playEnabled
 							);
 						} else if ( node.type === "CIFSlotWithHelp" ) {
-							const entry = gachaPrizeEntry( node.id ), prize = prizes.find( row => row.entry === entry );
-							if ( !prize || entry === null ) continue;
+							// The v1.696 grid's slot i shows the filtered page's row i (0xA716A2).
+							const prize = grid ?
+								grid.rows[node.id - GACHA_PRIZE_SLOT_FIRST] :
+								prizes.find( row => row.entry === gachaPrizeEntry( node.id ) );
+							if ( !prize ) continue;
+							const entry = prize.entry;
 							const icon = iconPath( prize.icon );
 							if ( icon ) image( r, icon );
 							itemCount( { quantity: prize.quantity }, r );
-							// INFERENCE: 642550 sets the chosen slot's selected byte (+0x4FE) and 641DD0 clears the
-							// others, which the native slot draws as a highlight (565850). The effect's art is not
-							// recovered, so the port outlines the chosen slot in gold.
+							// 642550 arms the chosen prize slot's glow (CIFSlotWithHelp_SetRentGlow
+							// 54FAA0, selected byte +0x4FE) and 641DD0 clears the others; 565850
+							// draws it as the summoned companion's pt_edge_effect loop.
 							if ( frame.entry === entry ) {
-								const gold: UiQuad["color"] = [ 1, 0.82, 0.25, 1 ];
-								rect( [ r[0] - 1, r[1] - 1, r[2] + 2, 2 ], gold );
-								rect( [ r[0] - 1, r[1] + r[3] - 1, r[2] + 2, 2 ], gold );
-								rect( [ r[0] - 1, r[1] - 1, 2, r[3] + 2 ], gold );
-								rect( [ r[0] + r[2] - 1, r[1] - 1, 2, r[3] + 2 ], gold );
+								const glow = slotGlowOverlay(
+									r,
+									slotSeed( "gacha-prize:" + entry ),
+									view?.simulationTimeMs ?? uiNow
+								);
+								image( glow.rect, glow.path, white, glow.uv );
 							}
 							controls.push( {
 								id: "gacha-prize:" + entry,
-								label: localization.text( prize.nameSymbol, "" ) + " x" + prize.quantity,
+								label: localization.text( prize.nameSymbol, prize.nameSymbol ) + " x" + prize.quantity,
 								rect: r,
 								kind: "button",
 								disabled: frame.busy,
@@ -19992,12 +22861,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								const line = frame.result === "win" ?
 									hudCopy( "UIIT_MSG_GACHA_WIN" ).replace(
 										"%s",
-										() =>
-											localization.text(
-												prizes.find( row => row.refObjId === frame.reward?.refObjId )
-													?.nameSymbol,
-												""
-											)
+										() => {
+											// A v1.696 prize's name is the item reference's
+											// own English name, not a text symbol.
+											const name = prizes.find( row => row.refObjId === frame.reward?.refObjId )
+												?.nameSymbol;
+											return localization.text( name, name ?? "" );
+										}
 									).replace( "%d", () => String( frame.reward?.quantity ?? 0 ) ) :
 									frame.result === "lose" ?
 									hudCopy( "UIIT_MSG_GACHA_LOSE" ) :
@@ -20008,6 +22878,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							}
 						}
 					}
+					if ( grid ) gachaSpinner( grid, px, py, frame.busy );
 					// The Inventory section's bag, with the main bag's page tabs (above its frame).
 					const bagFrame = page.GDR_INVENTORY_FRAME;
 					if ( bagFrame ) {
@@ -20049,98 +22920,35 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 					endWindow( admission, "service:Magic Pang" );
 				}
-				/*
-				================
-				exchangeWindow
-
-				CIFExchange (ginterface GDR_EXCHANGE, resinfo\ifexchange.txt): the
-				partner's twelve slots and gold above, the own below, the money
-				button and the confirm button that locks and then approves (6B2280).
-				================
-				*/
-				function exchangeWindow() {
-					const state = game?.exchange, root = hudData?.root.GDR_EXCHANGE, page = hudData?.windows.ifexchange;
-					if ( !state?.open || !root || !page ) {
-						exchangeHud.reset();
-						if ( goldDialog === "exchange" ) {
-							goldDialog = false;
-							focus = drawFrame.focus = null;
-						}
-						return;
-					}
-					if ( state.ownLocked && goldDialog === "exchange" ) {
+				const exchangeLater = game?.exchange?.open && interfaceSkin.v1696() ?
+					v1696Resources.window( "ifexchange" ) :
+					null;
+				const exchangePaint: ExchangePaint = {
+					endWindow: ( frame, mark, owner ) => frameDraw.endWindow( frame, mark, owner ),
+					windowOrigin: ( frame, spec ) => frameDraw.windowOrigin( frame, spec ),
+					nativePage: ( frame, spec ) => frameDraw.nativePage( frame, spec )
+				};
+				drawExchangeWindow( drawFrame, exchangePaint, {
+					draw: hudDraw,
+					state: game?.exchange,
+					entities: next.entities,
+					localGid: game?.localGid,
+					later: exchangeLater,
+					laterRoot: exchangeLater ? v1696Resources.hud()?.layouts.ginterface?.GDR_EXCHANGE : undefined,
+					root: hudData?.root.GDR_EXCHANGE,
+					classicPage: hudData?.windows.ifexchange,
+					goldOpen: goldDialog === "exchange",
+					dismissGoldDialog: () => {
 						goldDialog = false;
 						focus = drawFrame.focus = null;
-					}
-					const admission = beginWindow(),
-						[px, py] = windowOrigin( "Exchange", [
-							Math.max( 0, w / 2 - root.rect[2] - 8 ),
-							Math.max( 0, (h - root.rect[3]) / 2 ),
-							root.rect[2],
-							root.rect[3]
-						] ),
-						at = ( id: number ) => Object.values( page ).find( n => n.id === id )!,
-						partner = next.entities.find( e => e.gid === state.partner );
-					nativeFrame(
-						root,
-						px,
-						py,
-						hudCopy( root.text ) + (partner ? " - " + partner.name : ""),
-						"exchange-close"
-					);
-					nativePage( page, px, py, [ 11, 12, 15 ] );
-					for ( const id of [ 13, 14 ] ) authoredText( at( id ), px, py, hudCopy( at( id ).text ) );
-					for (
-						const [rows, base, mine] of [ [ state.theirs, 100, false ], [ state.own, 200, true ] ] as const
-					) {
-						for ( let slot = 0; slot < 12; slot++ ) {
-							const node = at( base + slot ),
-								r = authoredRect( node, px, py ),
-								row = rows.find( offer => offer.slot === slot );
-							const icon = row ? iconPath( row.item.icon ) : null;
-							if ( row && icon ) {
-								image( r, icon );
-								itemEffects( (mine ? "exchange-my:" : "exchange-their:") + slot, row.item, r );
-								itemCount( row.item, r );
-							}
-							controls.push( {
-								id: (mine ? "exchange-my:" : "exchange-their:") + slot,
-								label: row?.item.name ?? "Exchange slot " + slot,
-								rect: r,
-								kind: "button",
-								disabled: mine && state.ownLocked
-							} );
-						}
-					}
-					authoredText( { ...at( 18 ), rect: [ 71, 152, 100, 16 ] }, px, py, String( state.theirGold ) );
-					authoredText( { ...at( 19 ), rect: [ 71, 296, 100, 16 ] }, px, py, String( state.ownGold ) );
-					authoredButton(
-						at( 15 ),
-						px,
-						py,
-						"exchange-gold-set",
-						hudCopy( "UIIT_STT_GOLD" ),
-						state.ownLocked
-					);
-					// 6B21B0 (CIFExchange_SetConfirmMode): 0xB095 [1] accepting the
-					// own lock (75B450) turns confirm mode on, which relabels this
-					// button UIIT_CTL_ACKNOWLEDGMENT ("Approve") at 6B21F6. It stays
-					// disabled until the partner locks too (6B1F40 / 540740), and
-					// 0xB34A [1] (75B4B0) only disables it again (6B1F30).
-					authoredLabeledButton(
-						at( 11 ),
-						px,
-						py,
-						"exchange-confirm",
-						state.ownLocked ?
-							hudCopy( "UIIT_CTL_ACKNOWLEDGMENT" ) || hudCopy( at( 11 ).text ) :
-							hudCopy( at( 11 ).text ),
-						state.approved || state.ownLocked && !state.theirLocked
-					);
-					authoredLabeledButton( at( 12 ), px, py, "exchange-cancel", hudCopy( at( 12 ).text ) );
-					endWindow( admission, "service:Exchange" );
-				}
-				exchangeWindow();
+					},
+					notes: exchangeHud.notes(),
+					resetNotes: () => exchangeHud.reset(),
+					hudCopy,
+					v1696Copy,
+					iconPath,
+					itemSlots
+				} );
 				/*
 				================
 				stallWindow
@@ -20376,6 +23184,89 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				stallWindow();
 				/*
 				================
+				stallNetworkV1696Window
+
+				Port-only, not native (v1.696 interface, #5118): draw the later network layout.
+				================
+				*/
+				function stallNetworkV1696Window( state: StallState, later: ResLayout ) {
+					const network = state.network, draft = stallHud.network(), roots = stallCategories.roots();
+					const large = roots?.[draft.large], medium = large?.children[draft.medium];
+					const order = stallNetworkOrder( network.rows, draft, network.rows.map( stallListingLevel ) );
+					const rows = order.slice( 0, STALL_NETWORK_PAGE_ROWS ).map( index => {
+						const row = network.rows[index]!, price = moneyPresentation( String( row.price ) );
+						return {
+							index,
+							number: String( network.page * STALL_NETWORK_PAGE_ROWS + index + 1 ),
+							level: String( stallListingLevel( row ) || "" ),
+							name: row.item.name ?? "",
+							quantity: String( row.quantity ),
+							price: price.text,
+							color: price.color,
+							selected: draft.row === index
+						};
+					} );
+					// The window's size is its CNIFMainFrame root (stallnetwork.2dt 150, 662x561).
+					const admission = beginWindow(), [, , width, height] = later.root.rect;
+					const [px, py] = windowOrigin( "Stall network", [
+						Math.max( 0, (w - width) / 2 ),
+						Math.max( 0, (h - height) / 2 ),
+						width,
+						height
+					] );
+					blocks.push( [ px, py, width, height ] );
+					const places = stallNetworkV1696.view( later ).draw( drawFrame, {
+						x: px,
+						y: py,
+						copy: hudCopy,
+						rows,
+						pages: network.pages,
+						gold: moneyPresentation( String( game?.progression?.gold ?? 0 ) ).text,
+						searchDisabled: !medium || !stallHud.searchReady( uiNow ),
+						buyDisabled: draft.row < 0 || network.buying !== null
+					} );
+					closeButton( px + width - 19, py + 2, "stall-net-close" );
+					const combos = stallNetworkCombos( draft, roots, hudCopy );
+					combos.forEach( ( combo, i ) => {
+						comboBox(
+							places.combos[i]!,
+							"stall-net-combo:" + combo.id,
+							hudCopy( STALL_V1696_COMBO_LABELS[i]! ),
+							combo.value,
+							combo.disabled
+						);
+					} );
+					rows.forEach( ( row, i ) => {
+						const item = network.rows[row.index]!.item, r = places.icons[i]!, icon = iconPath( item.icon );
+						if ( icon ) {
+							image( r, icon );
+							itemEffects( "stall-net-item:" + row.index, item, r );
+							itemCount( item, r );
+						}
+						controls.push( {
+							id: "stall-net-item:" + row.index,
+							label: item.name ?? "",
+							rect: r,
+							kind: "button"
+						} );
+					} );
+					if ( network.pages > 0 ) {
+						pageManager( places.page, 0, 0, network.page, network.pages, "stall-net-page:" );
+					}
+					const open = combos.findIndex( combo => combo.id === draft.combo && !combo.disabled );
+					if ( open >= 0 ) {
+						stallComboRange = comboPopupList( {
+							anchor: places.combos[open]!,
+							entries: combos[open]!.entries,
+							rows: STALL_COMBO_ROWS,
+							first: draft.comboFirst,
+							prefix: "stall-net"
+						} );
+					}
+					endWindow( admission, "service:Stall network" );
+				}
+				/*
+				================
 				stallNetworkWindow
 
 				CIFStallNetwork (ginterface GDR_STALL_NETWORK, resinfo\ifstallnetwork
@@ -20391,6 +23282,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						page = hudData?.windows.ifstallnetwork,
 						cell = hudData?.windows.ifstallnetworkslot;
 					if ( !state?.network.open || !root || !page || !cell ) return;
+					// Port-only, not native (v1.696 interface, #5118): draw the later stall network when loaded.
+					const later = v1696Resources.resUiWindow( "stallnetwork" );
+					if ( later ) {
+						stallNetworkV1696Window( state, later );
+						return;
+					}
 					const network = state.network,
 						draft = stallHud.network(),
 						roots = stallCategories.roots(),
@@ -20404,13 +23301,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							root.rect[3]
 						] ),
 						at = ( id: number ) => Object.values( page ).find( n => n.id === id )!,
-						part = ( id: number ) => Object.values( cell ).find( n => n.id === id )!,
-						level = ( row: StallListing ) => {
-							const fields = row.item.tooltip?.fields;
-							return fields?.reqLevelType1 === 1 ? fields.requiredLevel ?? 0 : 0;
-						};
+						part = ( id: number ) => Object.values( cell ).find( n => n.id === id )!;
 					nativeFrame( root, px, py, hudCopy( root.text ), "stall-net-close" );
-					const rowIds = Array.from( { length: 15 }, ( _, i ) => 100 + i );
+					const rowIds = Array.from( { length: STALL_NETWORK_PAGE_ROWS }, ( _, i ) => 100 + i );
 					nativePage( page, px, py, [
 						41,
 						42,
@@ -20436,30 +23329,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					for ( const id of [ 44, 45, 46, 47, 52, 53 ] ) {
 						authoredText( at( id ), px, py, hudCopy( at( id ).text ) );
 					}
-					const choose = hudCopy( "UIIT_CTL_WARENETWORK_SCAN_SELECT" );
-					const combos = [
-						{
-							id: STALL_COMBO_LARGE,
-							entries: (roots ?? []).map( row => hudCopy( row.label ) ),
-							value: large ? hudCopy( large.label ) : choose,
-							disabled: !roots
-						},
-						{
-							id: STALL_COMBO_MEDIUM,
-							entries: (large?.children ?? []).map( row => hudCopy( row.label ) ),
-							value: medium ? hudCopy( medium.label ) : choose,
-							disabled: !large
-						},
-						{
-							id: STALL_COMBO_DEGREE,
-							entries: [
-								hudCopy( "UIIT_CTL_WARENETWORK_SCAN_END" ),
-								...Array.from( { length: medium?.degrees ?? 0 }, ( _, i ) => String( i + 1 ) )
-							],
-							value: draft.degree ? String( draft.degree ) : hudCopy( "UIIT_CTL_WARENETWORK_SCAN_END" ),
-							disabled: !medium?.degrees
-						}
-					];
+					const combos = stallNetworkCombos( draft, roots, hudCopy );
 					for ( const combo of combos ) {
 						comboBox(
 							authoredRect( at( combo.id ), px, py ),
@@ -20492,7 +23362,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// StallSearchResult section, after the Create section's result
 					// tile (BG_01), so it paints over that tile like the buttons.
 					nativePage( { [at( 65 ).name]: at( 65 ) }, px, py );
-					const order = stallNetworkOrder( network.rows, draft, network.rows.map( level ) );
+					const order = stallNetworkOrder( network.rows, draft, network.rows.map( stallListingLevel ) );
 					for ( let i = 0; i < rowIds.length; i++ ) {
 						const index = order[i], row = index === undefined ? undefined : network.rows[index];
 						const [ox, oy] = authoredRect( at( rowIds[i]! ), px, py );
@@ -20504,10 +23374,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							itemEffects( "stall-net-item:" + index, row.item, r );
 							itemCount( row.item, r );
 						}
-						authoredText( part( 11 ), ox, oy, String( network.page * 15 + index + 1 ) );
+						authoredText(
+							part( 11 ),
+							ox,
+							oy,
+							String( network.page * STALL_NETWORK_PAGE_ROWS + index + 1 )
+						);
 						authoredText( part( 13 ), ox, oy, row.item.name ?? "" );
 						authoredText( part( 14 ), ox, oy, String( row.quantity ) );
-						authoredText( part( 15 ), ox, oy, String( level( row ) || "" ) );
+						authoredText( part( 15 ), ox, oy, String( stallListingLevel( row ) || "" ) );
 						// 5AF9B0: the price grouped by thousands in UI_GetMoneyAmountColor's tier.
 						const price = moneyPresentation( String( row.price ) );
 						authoredText( { ...part( 16 ), color: price.color }, ox, oy, price.text );
@@ -20550,50 +23425,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					);
 					const open = combos.find( combo => combo.id === draft.combo && !combo.disabled );
 					if ( open ) {
-						// CIFComboBox_OpenList (51EA20) with the twelve visible rows
-						// CIFStallNetwork_OnCreate sets on each combo.
-						const list = comboListLayout(
-							authoredRect( at( open.id ), px, py ),
-							open.entries.length,
-							STALL_COMBO_ROWS,
-							text.height(),
-							draft.comboFirst
-						);
-						stallComboRange = list.range;
-						rect( list.popup, [ 0, 0, 0, 1 ] );
-						const ring = stretchRing(
-							list.popup,
-							ROOT + "interface/ifcommon/com_blacksquare_",
-							resources.size,
-							full
-						);
-						paths.push( ...ring.paths );
-						quads.push( ...ring.quads );
-						blocks.push( list.popup );
-						for ( const { index, rect: entry } of list.rows ) {
-							const id = "stall-net-choice:" + index;
-							// Inference from 536E20's colour triple (normal white, then
-							// 0xFF8080FF): the row under the cursor draws in the second.
-							const color: UiQuad["color"] = hover === id ? [ 128 / 255, 128 / 255, 1, 1 ] : white;
-							quads.push( ...text.quads( open.entries[index]!, entry, entry, color ) );
-							controls.push( { id, label: open.entries[index]!, rect: entry, kind: "button" } );
-						}
-						if ( list.track ) {
-							const scroll = chatScrollbar(
-								"stall-net-combo-scroll",
-								list.track,
-								open.entries.length,
-								STALL_COMBO_ROWS,
-								list.range - list.first,
-								resources.size,
-								full,
-								hover,
-								pressed
-							);
-							paths.push( ...scroll.paths );
-							quads.push( ...scroll.quads );
-							controls.push( ...scroll.controls );
-						}
+						// The twelve visible rows CIFStallNetwork_OnCreate sets on each combo.
+						stallComboRange = comboPopupList( {
+							anchor: authoredRect( at( open.id ), px, py ),
+							entries: open.entries,
+							rows: STALL_COMBO_ROWS,
+							first: draft.comboFirst,
+							prefix: "stall-net"
+						} );
 					}
 					endWindow( admission, "service:Stall network" );
 				}
@@ -20625,7 +23464,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					for ( let i = 0; i < 5; i++ ) {
 						const bar = barChrome(
 							[ ox + list.rect[0], oy + list.rect[1] + i * 23, 402, 24 ],
-							ROOT + "interface/ifcommon/com_bar01_",
+							barParts().map( part =>
+								nativeImage( ROOT + "interface/ifcommon/com_bar01_" + part + ".ddj" )
+							),
 							resources.size,
 							full
 						);
@@ -20642,7 +23483,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							if ( mask & right ) {
 								image(
 									[ boxRect[0], boxRect[1], 16, 16 ],
-									ROOT + "interface/ifcommon/com_checkbutton_on.png"
+									nativeImage( ROOT + "interface/ifcommon/com_checkbutton_on.ddj" )
 								);
 							}
 							controls.push( {
@@ -20695,9 +23536,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					authoredText( at( 12 ), gx, gy, ": " + rows.length + " / " + FRIEND_LIST_LIMIT );
 					authoredLabeledButton( at( 22 ), gx, gy, "friend-sort", hudCopy( at( 22 ).text ) );
 					const list = at( 30 ), lx = gx + list.rect[0], ly = gy + list.rect[1];
-					const select = ROOT + "interface/guild/gil_bar02_select.png",
-						deselect = ROOT + "interface/guild/gil_bar02_deselect.png",
-						contactOn = ROOT + "interface/guild/gil_contact_on.png";
+					const select = nativeImage( ROOT + "interface/guild/gil_bar02_select.ddj" ),
+						deselect = nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" ),
+						contactOn = nativeImage( ROOT + "interface/guild/gil_contact_on.ddj" );
 					paths.push( select, deselect, contactOn );
 					controls.push( {
 						id: "friend-list",
@@ -20781,16 +23622,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					quads.push(
 						...frameRing(
 							[ dx, dy, 306, 151 ],
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
 					quads.push(
 						...normalTile(
 							[ dx + 16, dy + 40, 274, 95 ],
-							MESSAGE_TILE,
-							resources.size( MESSAGE_TILE ),
+							MESSAGE_TILE_URL,
+							resources.size( MESSAGE_TILE_URL ),
 							full
 						)
 					);
@@ -20874,6 +23715,231 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				/*
 				================
+				drawV1696GuildPanel
+
+				Port-only, not native (v1.696 interface, #5118): the guild and
+				community pages under the later skin, over the v1.150 state and
+				click ids. False keeps the v1.150 window for this frame (the skin
+				is off or the layouts are still loading). The note tab draws the
+				later mailbox list over the v1.150 letter wire.
+				================
+				*/
+				function drawV1696GuildPanel( name: "Guild" | "Blocking" ): boolean {
+					const tab = name === "Blocking" ? V1696_BLOCK_TAB : guildTab;
+					if ( !v1696Windows.enabled() || !hudData ) return false;
+					// Inference: the later mailbox has no sort headers; it lists the newest letter first.
+					const letterRows = tab === V1696_NOTE_TAB ?
+						(game?.letters?.rows ?? []).map( ( row, index ) => ({
+							index,
+							sender: row.sender,
+							time: letterTimeText( row.received ),
+							read: row.read,
+							key: letterTimeKey( row.received )
+						}) ).sort( ( a, b ) => b.key - a.key || a.index - b.index ) :
+						[];
+					if ( tab === V1696_NOTE_TAB && !letterRows.some( row => row.index === letterSelected ) ) {
+						letterSelected = -1;
+					}
+					const social = game?.social, admission = beginWindow();
+					guildWarHud.reconcile( social );
+					const result = drawV1696Guild( drawFrame, {
+						windows: v1696Windows,
+						tab,
+						social,
+						socialMember,
+						guildMemberOffset,
+						guildSort,
+						guildDescending,
+						guildNameMode,
+						countries: hudData.countries,
+						grantOpen: grantPowerHud.isOpen(),
+						grantRows: grantPowerHud.visible( V1696_GRANT_VISIBLE_ROWS, V1696_GRANT_VISIBLE_ROWS ),
+						grantFirst: grantPowerHud.span().first,
+						grantTotal: grantPowerHud.span().total,
+						grantRights: GRANT_RIGHTS,
+						grantEditable: guildSelf( social )?.grade === 0,
+						grantCanPrevious: grantPowerHud.canScroll( -1 ),
+						grantCanNext: grantPowerHud.canScroll( 1 ),
+						noticeOpen: guildNoticeHud.isOpen(),
+						gpHistory: social?.gpHistory,
+						gpHistoryOffset,
+						unionRows: unionHud.order( social?.alliances ?? [] ),
+						warRows: guildWarHud.order( social?.wars ?? [] ),
+						warMembers: guildWarHud.members( social?.guild?.members ?? [] ),
+						warState: guildWarHud.state(),
+						friends: game?.friends,
+						friendOffset,
+						friendSelected,
+						blockTab,
+						blockOffset,
+						blockSelected,
+						blockedWhisper: game?.chat?.blocked ?? [],
+						blockedAll: localBlocks,
+						blockPending: !!game?.chat?.blockPending,
+						blockError: game?.chat?.blockError ?? null,
+						letterRows,
+						letterSelected,
+						letterOffset,
+						letterLimit: LETTER_MAILBOX_LIMIT,
+						copy: v1696Copy
+					} );
+					if ( !result.drawn || !result.rect ) {
+						// Nothing drew: drop the admitted common paths before v1.150 admits its own.
+						drawFrame.paths.length = admission[3];
+						return false;
+					}
+					guildMemberOffset = result.guildMemberOffset;
+					gpHistoryOffset = result.gpHistoryOffset;
+					gpHistoryRange = result.gpHistoryRange;
+					friendOffset = result.friendOffset;
+					friendSelected = result.friendSelected;
+					blockOffset = result.blockOffset;
+					blockSelected = result.blockSelected;
+					if ( tab === V1696_NOTE_TAB ) letterOffset = result.letterOffset;
+					const r = result.rect;
+					closeButton( r[0] + r[2] - 19, r[1] + 2, panelCloseId( name ) );
+					// The read and write windows stay v1.150's popups over the later list.
+					if ( tab === V1696_NOTE_TAB ) letterChildWindow();
+					endWindow( admission );
+					if ( name === "Guild" && friendDialog ) friendDialogBox();
+					if ( tab === V1696_NOTE_TAB && letterDeleting >= 0 ) letterDialogBox();
+					if ( name === "Guild" ) guildIntroduceWindow();
+					return true;
+				}
+				/*
+				================
+				guildIntroduceWindow
+
+				The About Guild editor (v1.696, #3917): the later client's
+				guild_intro window over the guild panel. Its edit (1215)
+				is a CNIFEdit the layout renderer only frames, so the
+				draft, its wrapped lines and the caret draw here, on the
+				same text-control contract as the notice board
+				(partyEdit). Confirm sends the port's edit (0x7FD8); the
+				standing text returns on 0x3FD9, the answer on 0x3FD8.
+				================
+				*/
+				function guildIntroduceWindow() {
+					if ( !guildIntroduceOpen ) return;
+					// The editor belongs to a guild: leaving or losing
+					// it closes the editor with the window.
+					if ( !game?.social?.guild ) {
+						guildIntroduceOpen = false;
+						return;
+					}
+					const win = v1696Windows.window( "guild_intro" );
+					if ( !win ) return;
+					const rect = v1696Windows.place( drawFrame, "guild-introduce", win.layout ),
+						root = win.layout.root,
+						at = ( key: string ): UiRect => {
+							const r = win.control( key )!.rect;
+							return [ rect[0] + r[0] - root.rect[0], rect[1] + r[1] - root.rect[1], r[2], r[3] ];
+						};
+					win.setText( root.key, hudCopy( "UIIT_PAG_GUILD_INTRODUCE" ) );
+					win.setId( "1228", "guild-introduce-confirm" );
+					win.setStates( "1228", {
+						focus: drawFrame.hover === "guild-introduce-confirm",
+						press: drawFrame.pressed === "guild-introduce-confirm" &&
+							drawFrame.hover === "guild-introduce-confirm"
+					} );
+					const count = introduceCharCount( guildIntroduceDraft );
+					win.setText(
+						"1216",
+						hudCopy( "UIIT_STT_GUILD_INTRODUCE_LIMIT" )
+							.replace( "%d", String( count ) )
+							.replace( "%d", String( GUILD_INTRODUCE_MAX_CHARS ) )
+					);
+					win.draw( drawFrame, rect[0], rect[1] );
+					const tip = at( "1214" ), edit = at( "1215" ), confirm = at( "1228" );
+					drawFrame.quads.push(
+						...drawFrame.text.quads(
+							hudCopy( "UIIT_STT_GUILD_INTRODUCE_TIP" ),
+							tip,
+							tip,
+							drawFrame.white,
+							{ vAlign: 0, overflow: "clip" }
+						),
+						...drawFrame.text.quads(
+							hudCopy( "UIIT_CTL_CONFIRM" ),
+							confirm,
+							confirm,
+							drawFrame.white,
+							{ hAlign: 1, vAlign: 1, overflow: "clip" }
+						)
+					);
+					drawGuildIntroduceEdit( edit );
+					closeButton( rect[0] + rect[2] - 19, rect[1] + 2, "guild-introduce-close" );
+				}
+				/*
+				================
+				drawGuildIntroduceEdit
+
+				The editor's draft over its CNIFEdit: the board's wrapped
+				lines, the selection and the caret, as the notice board
+				draws them (partyEdit's multiline arm).
+				================
+				*/
+				function drawGuildIntroduceEdit( r: UiRect ) {
+					const value = guildIntroduceDraft, id = "guild-introduce-text";
+					drawFrame.controls.push( {
+						id,
+						label: "About Guild",
+						kind: "text",
+						value,
+						rect: r,
+						maxLength: GUILD_INTRODUCE_MAX_CHARS,
+						multiline: true,
+						textAlign: "left"
+					} );
+					const LINE_HEIGHT = 16;
+					const measure = ( line: string ) => text.run( line ).width,
+						lines = textBoardLines( value, r[2], measure ),
+						start = Math.min( value.length, selection[0] ?? 0 ),
+						end = Math.min( value.length, selection[1] ?? start ),
+						caretLines = textBoardLines( value.slice( 0, end ), r[2], measure ),
+						capacity = Math.max( 1, Math.floor( r[3] / LINE_HEIGHT ) ),
+						first = focus === id ? Math.max( 0, caretLines.length - capacity ) : 0;
+					let offset = 0;
+					for ( const [index, line] of lines.entries() ) {
+						const y = r[1] + (index - first) * LINE_HEIGHT;
+						if ( index >= first && index < first + capacity ) {
+							if ( focus === id && end > offset && start < offset + line.length ) {
+								const left = measure( line.slice( 0, Math.max( 0, start - offset ) ) ),
+									right = measure( line.slice( 0, Math.min( line.length, end - offset ) ) );
+								rect( [ r[0] + left, y, right - left, LINE_HEIGHT ], [ .2, .4, .7, .6 ], "", [
+									0,
+									0,
+									1,
+									1
+								], r );
+							}
+							drawFrame.quads.push(
+								...drawFrame.text.quads( line, [ r[0], y, r[2], LINE_HEIGHT ], r, drawFrame.white, {
+									vAlign: 0,
+									overflow: "clip"
+								} )
+							);
+						}
+						offset += line.length;
+						if ( value[offset] === "\n" ) offset++;
+					}
+					if ( focus === id && caretVisible ) {
+						rect(
+							[
+								r[0] + measure( caretLines.at( -1 ) ?? "" ),
+								r[1] + (caretLines.length - 1 - first) * LINE_HEIGHT,
+								1,
+								LINE_HEIGHT
+							],
+							drawFrame.white,
+							"",
+							[ 0, 0, 1, 1 ],
+							r
+						);
+					}
+				}
+				/*
+				================
 				letterPage
 
 				CIFLetter (ifletter.txt) and its CIFLetterSlot rows (ifletterslot.txt,
@@ -20899,8 +23965,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					authoredLabeledButton( at( 21 ), gx, gy, "letter-sort-sender", hudCopy( at( 21 ).text ) );
 					authoredLabeledButton( at( 22 ), gx, gy, "letter-sort-time", hudCopy( at( 22 ).text ) );
 					const list = at( 30 ), lx = gx + list.rect[0], ly = gy + list.rect[1];
-					const select = ROOT + "interface/guild/gil_bar02_select.png",
-						deselect = ROOT + "interface/guild/gil_bar02_deselect.png";
+					const select = nativeImage( ROOT + "interface/guild/gil_bar02_select.ddj" ),
+						deselect = nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" );
 					paths.push( select, deselect );
 					controls.push( {
 						id: "letter-list",
@@ -21006,12 +24072,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					);
 					const at = ( id: number ) => Object.values( layout ).find( n => n.id === id )!;
 					const area: UiRect = [ ox, oy, width, LETTER_CHILD_HEIGHT ];
-					paths.push( ...PARTS.map( p => LETTER_CHILD_FRAME + p + ".png" ) );
+					paths.push( ...PARTS.map( p => nativeImage( LETTER_CHILD_FRAME + p + ".ddj" ) ) );
 					quads.push(
 						...frameRing(
 							area,
-							LETTER_CHILD_FRAME,
-							PARTS.map( p => resources.size( LETTER_CHILD_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( LETTER_CHILD_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( LETTER_CHILD_FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -21161,7 +24227,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					for ( let i = 0; i < Math.floor( list.rect[3] / 23 ); i++ ) {
 						const bar = barChrome(
 							[ gx + list.rect[0], gy + list.rect[1] + i * 23, 177, 24 ],
-							ROOT + "interface/ifcommon/com_bar01" + (rows[i]?.id === socialMember ? "select_" : "_"),
+							barParts().map( part =>
+								nativeImage(
+									ROOT + "interface/ifcommon/com_bar01" +
+										(rows[i]?.id === socialMember ? "select_" : "_") +
+										part + ".ddj"
+								)
+							),
 							resources.size,
 							full
 						);
@@ -21244,7 +24316,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						// 5FF670 fills nine empty rows with the native bar skin.
 						const bar = barChrome(
 							r,
-							ROOT + "interface/ifcommon/com_bar01" + (row?.id === state.selected ? "select_" : "_"),
+							barParts().map( part =>
+								nativeImage(
+									ROOT + "interface/ifcommon/com_bar01" +
+										(row?.id === state.selected ? "select_" : "_") +
+										part + ".ddj"
+								)
+							),
 							resources.size,
 							full
 						);
@@ -21458,7 +24536,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						================
 						*/
 						function memberRow( id: string, label: string, r: UiRect, selected: boolean ) {
-							image( r, ROOT + "interface/guild/gil_bar02_deselect.png" );
+							image( r, nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" ) );
 							if ( selected ) rect( r, [ .25, .3, .35, .6 ] );
 							controls.push( { id, label, rect: r, kind: "button", selected } );
 						}
@@ -21507,7 +24585,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								LINE_HEIGHT
 							] );
 							const noticeY = top + LINE_HEIGHT * 3;
-							image( [ left, noticeY, inner, 24 ], ROOT + "interface/guild/gil_windo02_off.png" );
+							image(
+								[ left, noticeY, inner, 24 ],
+								nativeImage( ROOT + "interface/guild/gil_windo02_off.ddj" )
+							);
 							put( guild.subject || hudCopy( "UIIT_MSG_GUILD_COMMON_NOTEXIST" ), [
 								left + 4,
 								noticeY,
@@ -21560,7 +24641,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										if ( mask & right ) {
 											image(
 												[ box[0], box[1], 16, 16 ],
-												ROOT + "interface/ifcommon/com_checkbutton_on.png"
+												nativeImage( ROOT + "interface/ifcommon/com_checkbutton_on.ddj" )
 											);
 										}
 										controls.push( {
@@ -21779,7 +24860,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								memberRow( "friend-row:" + row.jid, row.name, r, row.jid === friendSelected );
 								image(
 									[ r[0] + 6, r[1] + 5, 12, 12 ],
-									ROOT + "interface/guild/gil_contact_" + (row.online ? "on" : "off") + ".png"
+									nativeImageState(
+										ROOT + "interface/guild/gil_contact.ddj",
+										row.online ? "_on" : "_off"
+									)
 								);
 								put( row.name, [ r[0] + 24, r[1], r[2] - 30, r[3] ] );
 							} );
@@ -22090,7 +25174,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						endWindow( admission, "compact-guild" );
 						if ( friendDialog ) friendDialogBox();
 						if ( letterDeleting >= 0 ) letterDialogBox();
-					} else {
+					} else if ( !drawV1696GuildPanel( "Guild" ) ) {
 						const admission = beginWindow(),
 							root = hudData.root.GDR_COMMUNITY!,
 							[px, py] = windowOrigin( "Guild", [
@@ -22141,7 +25225,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							) {
 								const selected = guildWarHud.state().relation === i;
 								const r: UiRect = [ gx + 12 + i * 76, gy + 5, 76, 28 ];
-								image( r, ROOT + "interface/guild/gil_subj_tab_" + (selected ? "on" : "off") + ".png" );
+								image(
+									r,
+									nativeImageState(
+										ROOT + "interface/guild/gil_subj_tab.ddj",
+										selected ? "_on" : "_off"
+									)
+								);
 								quads.push(
 									...text.quads( hudCopy( symbol ), [ r[0], r[1] + 8, r[2], 14 ], full, white, {
 										hAlign: 1
@@ -22209,7 +25299,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								hudCopy( leaderLabel.text ),
 								true
 							);
-							const notice = at( 61 ), noticePath = ROOT + "interface/guild/gil_windo02_off.png";
+							const notice = at( 61 ),
+								noticePath = nativeImage( ROOT + "interface/guild/gil_windo02_off.ddj" );
 							authoredImage( notice, gx, gy, noticePath );
 							authoredText( at( 63 ), gx, gy, hudCopy( at( 63 ).text ) );
 							for (
@@ -22232,7 +25323,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							// 5E8850 creates empty 312x24 rows until six exist. Those native row
 							// textures are the backing; a bare scroll-manager rectangle is transparent.
 							for ( let i = 0; !grantPowerHud.isOpen() && !guildNoticeHud.isOpen() && i < 6; i++ ) {
-								const path = ROOT + "interface/guild/gil_bar02_deselect.png";
+								const path = nativeImage( ROOT + "interface/guild/gil_bar02_deselect.ddj" );
 								paths.push( path );
 								if ( resources.has( path ) ) {
 									rect( [ gx + 17, gy + 163 + i * 23, 312, 24 ], white, path );
@@ -22336,7 +25427,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										if ( row.id === socialMember ) {
 											image(
 												[ ox, oy, 312, 24 ],
-												ROOT + "interface/guild/gil_bar02_select.png"
+												nativeImage( ROOT + "interface/guild/gil_bar02_select.ddj" )
 											);
 										}
 										nativePage( slot, ox, oy, [ 9, 10 ] );
@@ -22440,7 +25531,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						if ( letterDeleting >= 0 ) letterDialogBox();
 					}
 				}
-				if ( panel === "Magic Pang" ) gachaWindow();
+				if ( panel === "Magic Pang" ) {
+					// The v1.696 machine opens on its select window (0xA73200) and
+					// shows the grid only after Start.
+					if ( game?.gacha?.pool && gachaHud.selectState().open ) gachaSelectWindow();
+					else gachaWindow();
+				}
 				if ( panel === "Chat" ) {
 					const admission = beginWindow();
 					const px = Math.max( 12, (w - 380) / 2 ), py = Math.max( 150, (h - 440) / 2 );
@@ -22466,8 +25562,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							line.channel === chatChannel ||
 							(chatChannel === 1 && (line.channel === 3 || line.channel === 6))
 						) ?? [];
-						chatPage = Math.min( chatPage, Math.max( 0, Math.ceil( history.length / 7 ) - 1 ) );
-						const end = history.length - chatPage * 7,
+						chatHud.state().chatPage = Math.min(
+							chatHud.state().chatPage,
+							Math.max( 0, Math.ceil( history.length / 7 ) - 1 )
+						);
+						const end = history.length - chatHud.state().chatPage * 7,
 							visible = history.slice( Math.max( 0, end - 7 ), end );
 						visible.forEach( ( line, i ) => {
 							const sender = line.name || next.entities.find( e => e.gid === line.gid )?.name ||
@@ -22484,7 +25583,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						} );
 						if ( history.length > 7 ) {
 							button( "chat-older", "Older", px + 22, py + 244, 160, end <= 7 );
-							button( "chat-newer", "Newer", px + 195, py + 244, 160, chatPage === 0 );
+							button( "chat-newer", "Newer", px + 195, py + 244, 160, chatHud.state().chatPage === 0 );
 						}
 						/*
 						================
@@ -22493,7 +25592,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						*/
 						function editBox( id: string, name: string, value: string, yy: number, maxLength: number ) {
 							const r: UiRect = [ px + 22, yy, 336, 26 ];
-							controls.push( { id, label: name, kind: "text", value, rect: r, maxLength } );
+							// The value is drawn 6 px into the box (the text quad below).
+							controls.push( {
+								id,
+								label: name,
+								kind: "text",
+								value,
+								rect: r,
+								maxLength,
+								textInsets: [ 6, 0, 0, 0 ]
+							} );
 							rect( r, [ .02, .03, .02, 1 ] );
 							quads.push(
 								...text.quads(
@@ -22547,7 +25655,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			if ( worldVisible ) {
 				const worldLabelStart = quads.length;
 				paths.push( ...combatGlyphPaths );
-				const path = ROOT + "icon/etc/icon_rudiment.png";
+				const path = nativeImage( ROOT + "icon/etc/icon_rudiment.ddj" );
 				const local = next.entities.find( e => e.gid === game?.localGid );
 				// 85F5DC: with the /id byte clear the kind-4 pass draws no row.
 				const overheads = new Map(
@@ -22583,7 +25691,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						) continue;
 						if (
 							overlay.fortressMark || overlay.caravanMark || overlay.guildText ||
-							overlay.contributorText ||
+							overlay.contributorText || overlay.tierText ||
 							overlay.status || overlay.stallText
 						) {
 							overlaid.add( entity.gid );
@@ -22713,7 +25821,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									layout[prefix + kind]!,
 									-37,
 									overlay.statusY,
-									ROOT + "interface/ifcommon/quick_" + kind.toLowerCase() + ".png",
+									nativeImage( ROOT + "interface/ifcommon/quick_" + kind.toLowerCase() + ".ddj" ),
 									fraction
 								);
 							}
@@ -22772,7 +25880,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					) continue;
 					// 86AB90: the dress bar under the head, 4.8 px a second, shrinking
 					// 0.48 px every 100 ms, in ARGB FFFFEE1F, whether or not the name shows.
-					const progress = entity.actionProgress, clock = next.simulationTimeMs ?? now;
+					// Port-only (#3910): an arena flag take arms the same gauge.
+					const progress = battleArenaGauge(
+							entity.actionProgress,
+							game?.battleArena,
+							entity.gid === game?.localGid
+						),
+						clock = next.simulationTimeMs ?? now;
 					if ( progress && clock - progress.startedAtMs < progress.seconds * 1000 ) {
 						const tenths = Math.floor( Math.max( 0, clock - progress.startedAtMs ) / 100 );
 						quads.push( {
@@ -22827,11 +25941,33 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// board, left of the name (overhead-layout.ts titledNameRow).
 					const title = overheads.get( entity.gid )?.contributorText ?? "",
 						titleWidth = title ? text.run( title, selected ? 2 : 0 ).width : 0;
+					// Port-only (#3530): the tier's coloured title rides the
+					// same board, between the Contributor title and the name;
+					// one combined lead keeps the whole line centred.
+					const tierTitle = overheads.get( entity.gid )?.tierText ?? "",
+						tierTitleWidth = tierTitle ? text.run( tierTitle, 2 ).width : 0;
+					// The Hwan title (native in the later client, #3919) rides
+					// the same board closest to the name, after the tier title.
+					// Every title's width is in the one lead, so the centred
+					// board stands behind the whole line and no two titles
+					// ever share a slot.
+					const hwanTitle = overheads.get( entity.gid )?.hwanText ?? "",
+						hwanTitleWidth = hwanTitle ? text.run( hwanTitle, 2 ).width : 0,
+						titleWidths = [ titleWidth, tierTitleWidth, hwanTitleWidth ].filter( w => w > 0 ),
+						leadWidth = titleWidths.reduce( ( sum, w ) => sum + w, 0 ) +
+							TITLE_NAME_GAP * Math.max( 0, titleWidths.length - 1 );
 					if ( named && beginnerMarkShown( entity, options ) ) {
-						const name = boardText(
+						const name = staffBoardName(
 								entity,
-								entity.boardName ?? entity.name ??
-									(entity.gid === game?.localGid ? next.session?.character : "") ?? ""
+								titledDisplayName(
+									boardText(
+										entity,
+										entity.boardName ?? entity.name ??
+											(entity.gid === game?.localGid ? next.session?.character : "") ?? ""
+									),
+									visibleTitleFormat( entity, game?.localGid, options )
+								),
+								game?.staffRoster
 							),
 							width = text.run( name, selected ? 2 : 0 ).width,
 							height = text.boardHeight();
@@ -22840,7 +25976,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							quads.push( {
 								characterAnchor: entity.gid,
 								alphaCutoff: 128 / 255,
-								rect: [ titledNameRow( titleWidth, width ).left - 21.5, -(height >> 1) - 1.5, 16, 16 ],
+								rect: [
+									titledNameRow( leadWidth, width ).left - 21.5,
+									-(height >> 1) - 1.5,
+									16,
+									16
+								],
 								clip: full,
 								uv: [ 0, 0, 1, 1 ],
 								texture: path,
@@ -22849,20 +25990,41 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						}
 					}
 					if ( !named ) continue;
-					const name = boardText(
+					const name = staffBoardName(
 							entity,
-							entity.boardName ?? entity.name ??
-								(entity.gid === game?.localGid ? next.session?.character : "") ?? ""
+							titledDisplayName(
+								boardText(
+									entity,
+									entity.boardName ?? entity.name ??
+										(entity.gid === game?.localGid ? next.session?.character : "") ?? ""
+								),
+								visibleTitleFormat( entity, game?.localGid, options )
+							),
+							game?.staffRoster
 						),
 						width = text.run( name, selected ? 2 : 0 ).width,
 						height = text.boardHeight();
-					const row = titledNameRow( name ? titleWidth : 0, width ),
+					const row = titledNameRow( name ? leadWidth : 0, width ),
 						left = row.nameLeft,
 						top = -(height >> 1);
+					// Port-only, not native (owner 2026-11-28): a staff member's
+					// board wears the animated layers (staff-nameplate.ts).
+					const staffFx = !!name && !!height && experimental.state().saved.staffNameplateFx &&
+						isStaffNameplate(
+							{
+								kind: entity.kind,
+								name: entity.name ||
+									(entity.gid === game?.localGid ? next.session?.character : undefined),
+								boardName: entity.boardName
+							},
+							game?.staffRoster
+						);
+					const board: UiQuad["rect"] = [ row.left - 1, top - 1, row.total + 2, height + 2 ];
+					if ( staffFx ) quads.push( staffNameplateAura( board, full, entity.gid ) );
 					if ( name && height ) {
 						quads.push( {
 							characterAnchor: entity.gid,
-							rect: [ row.left - 1, top - 1, row.total + 2, height + 2 ],
+							rect: board,
 							clip: full,
 							uv: [ 0, 0, 1, 1 ],
 							texture: "",
@@ -22873,7 +26035,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					// with the beginner mark on its left.
 					const job = jobMark( entity, options );
 					if ( job && height ) {
-						const jobPath = ROOT + "interface/ifcommon/" + job + ".png";
+						const jobPath = nativeImage( ROOT + "interface/ifcommon/" + job + ".ddj" );
 						paths.push( jobPath );
 						if ( resources.has( jobPath ) ) {
 							quads.push( {
@@ -22886,6 +26048,43 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								color: white
 							} );
 						}
+					}
+					// The board's titles stand left of the name in board
+					// order: Contributor, tier, then the Hwan title closest
+					// to the name (its lead is in the row, like the rest).
+					const tierLeft = row.left + (title ? titleWidth + TITLE_NAME_GAP : 0),
+						hwanLeft = tierLeft + (tierTitle ? tierTitleWidth + TITLE_NAME_GAP : 0);
+					// Port-only (#3530): the tier title, bold in its tier's colour.
+					if ( tierTitle && name && height ) {
+						quads.push(
+							...text.quads(
+								tierTitle,
+								[ tierLeft, top, tierTitleWidth, height ],
+								full,
+								overheads.get( entity.gid )?.tierColor ?? [ 1, 1, 1, 1 ],
+								{
+									vAlign: 0,
+									fontStyle: 2
+								}
+							).map( q => ({ ...q, characterAnchor: entity.gid }) )
+						);
+					}
+					// The Hwan title (native in the later client, #3919):
+					// bold, in its gold, just before the name, for every
+					// player the server's level roster named.
+					if ( hwanTitle && name && height ) {
+						quads.push(
+							...text.quads(
+								hwanTitle,
+								[ hwanLeft, top, hwanTitleWidth, height ],
+								full,
+								overheads.get( entity.gid )?.hwanColor ?? [ 1, 1, 1, 1 ],
+								{
+									vAlign: 0,
+									fontStyle: 2
+								}
+							).map( q => ({ ...q, characterAnchor: entity.gid }) )
+						);
 					}
 					// CICUser 858810 gives the actual [GM] name prefix priority over player
 					// relation colors. This is presentation, never a privilege check.
@@ -22910,6 +26109,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							fontStyle: selected ? 2 : 0
 						} ).map( q => ({ ...q, characterAnchor: entity.gid }) )
 					);
+					if ( staffFx ) quads.push( ...staffNameplateSparks( board, full, entity.gid ) );
 					// Only a companion's owner plate reads its owner; a scan of
 					// every row per player board was the HUD's largest cost.
 					const ownerEntity = entity.kind === "cos" ?
@@ -22968,14 +26168,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				const speakers = next.entities.filter( e => e.kind === "local-player" || e.kind === "player" );
 				bugReport?.chat( game?.chat?.lines ?? [] );
 				for ( const [gid, row] of speech.step( game?.chat?.lines ?? [], speakers, now, chatLinksOn() ) ) {
-					// Port-only, not native (Experimental "Fit window labels", off is
-					// the original): the board breaks between words. Retail breaks at
+					// Port-only, not native (owner 2026-11-21: the default, no row): the
+					// board breaks between words. Retail breaks at
 					// whichever glyph passes the width (CGFontTexture_UpdateExtent
 					// 7824F0), splitting words ("human r" / "eview").
 					const measure = ( value: string ) => text.run( value ).width,
-						lines = experimental.state().saved.fitWindowLabels ?
-							textLines( row.text, SPEECH_BOARD_WIDTH, measure ) :
-							textBoardLines( row.text, SPEECH_BOARD_WIDTH, measure ),
+						lines = textLines( row.text, SPEECH_BOARD_WIDTH, measure ),
 						lineHeight = text.boardHeight(),
 						height = lines.length * lineHeight,
 						width = Math.max( 0, ...lines.map( value => text.run( value ).width ) ),
@@ -23019,12 +26217,54 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			// CIFEventGuide::UpdateAcademy (6660F0): sound only on hidden -> shown.
 			if ( academyVisible && !academyWasVisible ) sound( "quest" );
 			academyWasVisible = academyVisible;
+			// The v1.696 client's Server Mission gauge (server-event-hud.ts),
+			// drawn once its v1.696 art is here.
+			const serverEvent = worldVisible ? serverEventHud.shown() : null;
+			if ( serverEvent ) {
+				const frameArt = nativeImage( SERVER_EVENT_ART + "wind.ddj" );
+				paths.push( frameArt );
+				if ( resources.has( frameArt ) ) {
+					const at = serverEventLayout( w, hudCorner ),
+						ratio = gaugeRatio( serverEvent.count, serverEvent.goal );
+					image( at.frame, frameArt );
+					image( at.snow, nativeImage( SERVER_EVENT_ART + "snow.ddj" ) );
+					if ( ratio > 0 ) {
+						image(
+							[ at.gauge[0], at.gauge[1], at.gauge[2] * ratio, at.gauge[3] ],
+							nativeImage( SERVER_EVENT_ART + "gage.ddj" ),
+							white,
+							[ 0, 0, ratio, 1 ]
+						);
+					}
+					quads.push(
+						...text.quads(
+							gaugeText( serverEvent.count, serverEvent.goal ),
+							at.text,
+							full,
+							SERVER_EVENT_TEXT_COLOR,
+							{
+								hAlign: 1,
+								vAlign: 1
+							}
+						)
+					);
+					const id = "server-event-close",
+						states = [ "close", "close_focus", "close_press" ].map( face =>
+							nativeImage( SERVER_EVENT_ART + face + ".ddj" )
+						),
+						wanted = states[pressed === id && hover === id ? 2 : hover === id ? 1 : 0]!;
+					paths.push( ...states );
+					image( at.close, resources.has( wanted ) ? wanted : states[0]! );
+					blocks.push( at.frame );
+					controls.push( { id, label: "", rect: at.close, kind: "button" } );
+				}
+			}
 			if ( worldVisible && game?.academy ) {
 				const academy = game.academy,
 					level = game.progression?.level ?? roster.find( c => c.name === next.session?.character )?.level;
 				if ( level !== undefined && level < 40 && !academy.member ) {
-					const path = ROOT + "icon/etc/wintereventguide_1.png",
-						r: UiRect = [ Math.max( 0, w - 46 ), 249, 40, 40 ];
+					const path = nativeImage( ROOT + "icon/etc/wintereventguide_1.ddj" ),
+						r: UiRect = guideIconsHud.slot( "academy", [ Math.max( 0, w - 46 ), 249, 40, 40 ], hudView );
 					image( r, path );
 					controls.push( {
 						id: "academy-open",
@@ -23046,11 +26286,19 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						r: UiRect = [ ax, ay, 786, 482 ];
 					blocks.push( r );
 					quads.push(
-						...frameRing( r, FRAME, PARTS.map( p => resources.size( FRAME + p + ".png" ) ), full )
+						...frameRing(
+							r,
+							frameParts().map( framePart( FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
+							full
+						)
 					);
 					quads.push(
 						...text.quads(
-							guideData.strings.UIIT_PAG_TC_MACHING ?? "Academy Matching",
+							// The later client titles the window with its own key.
+							skin.v1696() ?
+								skin.text( ACADEMY_V1696_TITLE, "Guardian Matching" ) :
+								guideData.strings.UIIT_PAG_TC_MACHING ?? "Academy Matching",
 							[ ax + 10, ay + 12, 766, 12 ],
 							full,
 							white,
@@ -23092,8 +26340,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						hover,
 						pressed,
 						filter: { name: academyName, grade: academyGrade, kind: academyKind, open: academyCombo },
-						level,
-						fitLabels: experimental.state().saved.fitWindowLabels
+						level
 					} );
 					quads.push( ...projected.quads );
 					paths.push( ...projected.paths );
@@ -23178,12 +26425,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 				}
 			}
-			if ( worldVisible && options.eventGuide && guidePending && panel !== "Game Guide" ) {
-				const path = ROOT + "icon/etc/eventguide_1.png", r: UiRect = [ Math.max( 0, w - 46 ), 179, 40, 40 ];
-				image( r, path );
-				controls.push( { id: "guide-indicator", label: "Open Event Guide", kind: "button", rect: r } );
-				blocks.push( r );
-			}
+			hudView.worldVisible = worldVisible;
+			hudView.guidePending = guidePending;
+			hudView.options = options;
+			hudView.panel = panel;
+			guideIconsHud.drawEventGuide( drawFrame, hudView );
 			if ( worldVisible && panel === "Game Guide" && guideData ) {
 				const admission = beginWindow();
 				const questLevel = game?.progression?.level ??
@@ -23212,7 +26458,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				const bounds: UiRect = [ gx, gy, 420, 452 ];
 				blocks.push( bounds );
 				quads.push(
-					...frameRing( bounds, FRAME, PARTS.map( p => resources.size( FRAME + p + ".png" ) ), full )
+					...frameRing(
+						bounds,
+						frameParts().map( framePart( FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( FRAME + p + ".ddj" ) ) ),
+						full
+					)
 				);
 				quads.push(
 					...text.quads(
@@ -23236,9 +26487,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					const node = nodes[name]!;
 					const r = authoredRect( node, gx, gy );
 					if ( node.type === "CIFFrame" ) {
-						const family = PARTS.map( p => node.texture + p + ".png" );
+						const family = PARTS.map( p => nativeImageFile( node.texture + p ) );
 						paths.push( ...family );
-						quads.push( ...frameRing( r, node.texture, family.map( p => resources.size( p ) ), full ) );
+						quads.push(
+							...frameRing(
+								r,
+								frameParts().map( p => nativeImageFile( node.texture + p ) ),
+								family.map( p => resources.size( p ) ),
+								full
+							)
+						);
 					} else if ( node.type === "CIFNormalTile" ) {
 						paths.push( node.texture );
 						quads.push( ...normalTile( r, node.texture, resources.size( node.texture ), full ) );
@@ -23270,10 +26528,17 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						sy = gy + 45,
 						menuRect: UiRect = [ sx, sy, 213, 390 ],
 						family = ROOT + "interface/messagebox/msgbox_window_",
-						tile = ROOT + "interface/ifcommon/bg_tile/com_bg_tile_d.png";
-					const familyPaths = PARTS.map( p => family + p + ".png" );
+						tile = nativeImage( ROOT + "interface/ifcommon/bg_tile/com_bg_tile_d.ddj" );
+					const familyPaths = PARTS.map( p => nativeImage( family + p + ".ddj" ) );
 					paths.push( ...familyPaths );
-					quads.push( ...frameRing( menuRect, family, familyPaths.map( p => resources.size( p ) ), full ) );
+					quads.push(
+						...frameRing(
+							menuRect,
+							frameParts().map( framePart( family ) ),
+							familyPaths.map( p => resources.size( p ) ),
+							full
+						)
+					);
 					blocks.push( menuRect );
 					for ( const node of Object.values( guideData.menu ) ) {
 						const r = authoredRect( node, sx, sy );
@@ -23281,9 +26546,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							paths.push( node.texture );
 							quads.push( ...normalTile( r, node.texture, resources.size( node.texture ), full ) );
 						} else {
-							const family = PARTS.map( p => node.texture + p + ".png" );
+							const family = PARTS.map( p => nativeImageFile( node.texture + p ) );
 							paths.push( ...family );
-							quads.push( ...frameRing( r, node.texture, family.map( p => resources.size( p ) ), full ) );
+							quads.push(
+								...frameRing(
+									r,
+									frameParts().map( p => nativeImageFile( node.texture + p ) ),
+									family.map( p => resources.size( p ) ),
+									full
+								)
+							);
 						}
 					}
 					for ( const [i, tab] of ([ "general", "events", "quests" ] as const).entries() ) {
@@ -23311,7 +26583,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							a => ({ id: a.id, title: a.title, depth: 1 })
 						) :
 						guideTab === "general" ?
-						guideData.general.filter( a => a.depth === 0 || guideGroups.has( a.parent ) ) :
+						withJobWarGuide( guideData.general, guideData.jobWar, {
+							jobWar: game?.jobWarGuide === true,
+							honor: game?.activityHonor === true
+						} ).filter( a => a.depth === 0 || guideGroups.has( a.parent ) ) :
 						questRows.filter( a => a.depth === 0 || guideGroups.has( a.parent ) );
 					guideIndexScroll = Math.min( guideIndexScroll, Math.max( 0, rows.length - 11 ) );
 					rows.slice( Math.round( guideIndexScroll ), Math.round( guideIndexScroll ) + 11 ).forEach(
@@ -23390,7 +26665,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				const article = guideTab === "events" ?
 					guideData.articles.find( a => a.id === guideEvent ) :
 					guideTab === "general" ?
-					guideData.general.find( a => a.id === guideEvent ) :
+					withJobWarGuide( guideData.general, guideData.jobWar, {
+						jobWar: game?.jobWarGuide === true,
+						honor: game?.activityHonor === true
+					} ).find( a => a.id === guideEvent ) :
 					questRows.find( a => a.id === guideEvent );
 				if ( guideEvent === 0 ) {
 					authoredImage( nodes.GDR_GUIDE_STARTPGDECO!, gx, gy );
@@ -23444,7 +26722,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						guideScroll >= overflow
 					] ] as const
 				) {
-					const path = ROOT + "interface/guide/gd_scroll_" + skin + ".png", size = resources.size( path );
+					const path = nativeImage( ROOT + "interface/guide/gd_scroll_" + skin + ".ddj" ),
+						size = resources.size( path );
 					paths.push( path );
 					const r: UiRect = [ scroll[0], sy, size?.[0] ?? 16, size?.[1] ?? 16 ];
 					if ( size ) rect( r, white, path );
@@ -23457,7 +26736,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					} );
 					blocks.push( r );
 				}
-				const thumb = ROOT + "interface/guide/gd_scroll_button.png", thumbSize = resources.size( thumb );
+				const thumb = nativeImage( ROOT + "interface/guide/gd_scroll_button.ddj" ),
+					thumbSize = resources.size( thumb );
 				paths.push( thumb );
 				guideScrollMax = overflow;
 				guideThumbTravel = thumbSize ? Math.max( 0, travel - thumbSize[1] ) : 0;
@@ -23648,7 +26928,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					guild = invite.type === 5 || union,
 					exchange = invite.type === 1,
 					inviter = next.entities.find( e => e.gid === invite.gid ),
-					layout = proposalLayout( invite.type, w, h, resources.size( PARTY_OPTION ), invitePosition ),
+					layout = proposalLayout(
+						invite.type,
+						w,
+						h,
+						resources.size( nativeImage( PARTY_OPTION ) ),
+						invitePosition
+					),
 					// 52F460 case 0x1C titles the union box and asks with the
 					// inviter's guild name on its single line.
 					heading = union ?
@@ -23669,12 +26955,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				================
 				*/
 				const copy = ( key: string, fallback: string ) => hudCopy( key ) || title.catalog( key ) || fallback;
-				quads.push( ...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ) );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+				);
 				quads.push(
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -23708,7 +26996,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				if ( !exchange ) {
 					layout.options.forEach( ( option, i ) => {
-						rect( option.image, white, PARTY_OPTION );
+						rect( option.image, white, nativeImage( PARTY_OPTION ) );
 						line(
 							copy(
 								i === 0 ?
@@ -23757,12 +27045,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				paths.push( ...partyProposalAssets() );
 				const layout = proposalLayout( 5, w, h, undefined, null );
-				quads.push( ...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ) );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+				);
 				quads.push(
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -23826,12 +27116,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					layout = hud.data()!.windows.ifpartyjoinprogress!;
 				controls = drawFrame.controls = [];
 				blocks.push( full );
-				paths.push( ...PARTS.map( p => prefix + p + ".png" ) );
+				paths.push( ...PARTS.map( p => nativeImage( prefix + p + ".ddj" ) ) );
 				quads.push(
 					...frameRing(
 						[ px, py, 365, 149 ],
-						prefix,
-						PARTS.map( p => resources.size( prefix + p + ".png" ) ),
+						frameParts().map( framePart( prefix ) ),
+						PARTS.map( p => resources.size( nativeImage( prefix + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -23891,12 +27181,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					} );
 				} else {
 					const prefix = ROOT + "interface/messagebox/msgbox2_window_";
-					paths.push( ...PARTS.map( p => prefix + p + ".png" ) );
+					paths.push( ...PARTS.map( p => nativeImage( prefix + p + ".ddj" ) ) );
 					quads.push(
 						...frameRing(
 							[ px, py, width, height ],
-							prefix,
-							PARTS.map( p => resources.size( prefix + p + ".png" ) ),
+							frameParts().map( framePart( prefix ) ),
+							PARTS.map( p => resources.size( nativeImage( prefix + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -23976,8 +27266,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										16,
 										16
 									],
-									path = ROOT + "interface/ifcommon/com_radiobutton_" +
-										(partyAuto[key] === i ? "on" : "off") + ".png";
+									path = nativeImageState(
+										ROOT + "interface/ifcommon/com_radiobutton.ddj",
+										partyAuto[key] === i ? "_on" : "_off"
+									);
 								image( r, path );
 								quads.push(
 									...text.quads(
@@ -23999,8 +27291,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							for ( let i = 0; i < 4; i++ ) {
 								const disabled = !partyPurposeAllowed( job, i ),
 									r: UiRect = [ px + 30 + i * 66, py + 77, 16, 16 ],
-									path = ROOT + "interface/ifcommon/com_radiobutton_" +
-										(partyForm.purpose === i ? "on" : "off") + ".png";
+									path = nativeImageState(
+										ROOT + "interface/ifcommon/com_radiobutton.ddj",
+										partyForm.purpose === i ? "_on" : "_off"
+									);
 								paths.push( path );
 								if ( resources.has( path ) ) {
 									rect( r, disabled ? [ .5, .5, .5, 1 ] : white, path );
@@ -24085,11 +27379,97 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				endWindow( [ mark[0], 0, mark[2], mark[3] ], "modal:" + panel );
 				blocks.push( full );
 			}
+			const mentorBox = hud.data()?.windows.ifmessagebox;
+			if ( worldVisible && academyDialog && mentorBox && panel === "Academy Matching" ) {
+				// 52A9F0 builds this CIFMessageBox branch from ifmessagebox's
+				// MentorMatchRegister section: an invitation-kind radio pair
+				// (507/508), the title edit (513, capped at 50 chars) and
+				// Confirm/Cancel (502/501) under the MACHING_ENTER title.
+				const mark = beginWindow(),
+					layout = messageBox( w, h, 340, 224 ),
+					[fx, fy] = layout.frame;
+				controls = drawFrame.controls = [];
+				blocks.push( full );
+				paths.push( ...partyProposalAssets() );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+					...frameRing(
+						layout.frame,
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+						full
+					),
+					...text.quads( hudCopy( "UIIT_CTL_TC_MACHING_ENTER" ), layout.title, full, white, {
+						hAlign: 1,
+						vAlign: 0
+					} )
+				);
+				const section = Object.fromEntries(
+					Object.entries( mentorBox ).filter( ( [, row] ) => row.id >= 501 && row.id <= 513 )
+				);
+				nativePage( section, fx, fy, [ 501, 502, 507, 508, 509, 510, 511, 512, 513 ] );
+				const at = ( id: number ) => Object.values( section ).find( row => row.id === id );
+				for ( const id of [ 509, 510, 511, 512 ] ) {
+					const node = at( id );
+					if ( node ) authoredText( node, fx, fy, hudCopy( node.text ) );
+				}
+				for (
+					const [nodeId, recruit] of [ [ 507, ACADEMY_KIND_STUDENT ], [
+						508,
+						ACADEMY_KIND_GUARDIAN
+					] ] as const
+				) {
+					const node = at( nodeId );
+					if ( !node ) continue;
+					const r = authoredRect( node, fx, fy ),
+						checked = academyForm.recruit === recruit,
+						face = nativeImageState(
+							ROOT + "interface/ifcommon/com_radiobutton.ddj",
+							checked ? "_on" : "_off"
+						);
+					paths.push( face );
+					if ( resources.size( face ) ) {
+						quads.push( { rect: r, clip: full, texture: face, uv: [ 0, 0, 1, 1 ], color: white } );
+					}
+					controls.push( {
+						id: "academy-form-kind:" + recruit,
+						label: hudCopy(
+							recruit === ACADEMY_KIND_STUDENT ?
+								"UIIT_STT_TC_STUDENT_INVITATION" :
+								"UIIT_STT_TC_SECOND_GUARDIAN_INVITATION"
+						),
+						kind: "button",
+						rect: r,
+						selected: checked
+					} );
+				}
+				const edit = at( 513 );
+				if ( edit ) {
+					partyEdit( edit, fx, fy, "academy-form-detail", academyForm.detail, ACADEMY_DETAIL_MAX_LENGTH );
+				}
+				for (
+					const [nodeId, control] of [
+						[ 502, "academy-form-confirm" ],
+						[ 501, "academy-form-cancel" ]
+					] as const
+				) {
+					const node = at( nodeId );
+					if ( node ) {
+						authoredLabeledButton(
+							{ ...node, rect: [ node.rect[0], node.rect[1], 76, 24 ] },
+							fx,
+							fy,
+							control,
+							hudCopy( node.text ),
+							control === "academy-form-confirm" && !academyForm.detail.length
+						);
+					}
+				}
+				endWindow( [ mark[0], 0, mark[2], mark[3] ], "modal:academy-form" );
+			}
 			if ( worldVisible && shopDialog && panel === "Shop" && game?.shop && hud.data() ) {
 				const admission = beginWindow(),
 					confirm = shopChoice?.kind !== "buy",
-					layout = messageBox( w, h, 327, confirm ? 175 : 177, shopPosition ),
-					[mx, my] = layout.frame,
 					shop = game.shop,
 					quote = merchantQuote(
 						shopChoice,
@@ -24098,7 +27478,19 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						shopQuantity,
 						game.progression?.gold
 					),
-					item = quote?.item;
+					item = quote?.item,
+					// A package priced in several currencies (gold and honor)
+					// stacks one 22px row per price; the box grows to fit them. Under
+					// Activity Honor only; off is the native single gold row.
+					priceRows = confirm ? [] : merchantPriceRows(
+						item,
+						quote?.quantity ?? 0,
+						quote?.total ?? null,
+						game.activityHonor === true
+					),
+					extraRows = Math.max( 0, priceRows.length - 1 ) * MERCHANT_PRICE_ROW_STEP,
+					layout = messageBox( w, h, 327, confirm ? 175 : 177 + extraRows, shopPosition ),
+					[mx, my] = layout.frame;
 				const page = confirm ?
 						merchantDialogPage( hud.data()!.windows.ifmessagebox!, true ) :
 						hud.data()!.windows.ifitemmallconfirmbuy!,
@@ -24109,15 +27501,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				paths.push( ...partyProposalAssets() );
 				quads.push(
 					...normalTile(
-						confirm ? layout.background : [ mx + 16, my + 40, 295, 128 ],
-						MESSAGE_TILE,
-						resources.size( MESSAGE_TILE ),
+						confirm ? layout.background : [ mx + 16, my + 40, 295, 128 + extraRows ],
+						MESSAGE_TILE_URL,
+						resources.size( MESSAGE_TILE_URL ),
 						full
 					),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -24167,18 +27559,32 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						authoredText( node, mx, my, hudCopy( node.text ) );
 					}
 				} else {
-					const row = hud.data()!.windows.ifitemmallconfirmslot!;
-					nativePage( row, mx, my + 100, [ 3, 4, 5, 10 ] );
+					// Port-only, not native (v1.696 interface, #5118): use the later price row.
+					const row = v1696Resources.window( "ifitemmallconfirmslot" ) ??
+						hud.data()!.windows.ifitemmallconfirmslot!;
 					// 6BD2FD supplies L"%d" to the currency-row editor. Inventory's grouped,
 					// threshold-colored money control is a different native presentation.
-					authoredText( row.GDR_ITEMMALL_CONFIRM_EDIT!, mx, my + 100, quote?.total?.toString() ?? "" );
-					authoredText(
-						row.GDR_ITEMMALL_CONFIRM_STA_1!,
-						mx,
-						my + 100,
-						hudCopy( "UIIT_CTL_WARENETWORK_RESULT_PRICE" )
-					);
-					authoredText( row.GDR_ITEMMALL_CONFIRM_STA_2!, mx, my + 100, hudCopy( "UIIT_STT_GOLD" ) );
+					// One row per price (merchantPriceRows): "Price" heads the first.
+					const rows = priceRows.length ? priceRows : [ { currency: 0, amount: null } ];
+					for ( const [index, price] of rows.entries() ) {
+						const ry = my + 100 + index * MERCHANT_PRICE_ROW_STEP;
+						nativePage( row, mx, ry, [ 3, 4, 5, 10 ] );
+						authoredText( row.GDR_ITEMMALL_CONFIRM_EDIT!, mx, ry, price.amount?.toString() ?? "" );
+						if ( index === 0 ) {
+							authoredText(
+								row.GDR_ITEMMALL_CONFIRM_STA_1!,
+								mx,
+								ry,
+								hudCopy( "UIIT_CTL_WARENETWORK_RESULT_PRICE" )
+							);
+						}
+						authoredText(
+							row.GDR_ITEMMALL_CONFIRM_STA_2!,
+							mx,
+							ry,
+							merchantPriceLabel( price.currency, hudCopy( "UIIT_STT_GOLD" ) )
+						);
+					}
 					authoredText( page.GDR_ITEMMALL_CONFIRM_STA_COUNT!, mx, my, hudCopy( "UIIT_STT_AMOUNT" ) );
 				}
 				const icon = iconPath( item?.icon );
@@ -24232,7 +27638,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							value: shopQuantity,
 							maxLength: 5,
 							disabled: locked,
-							textAlign: amount.hAlign === 2 ? "right" : amount.hAlign === 1 ? "center" : "left",
+							textAlign: authoredEditAlign( amount.hAlign ),
 							textInsets: amount.client
 						} );
 					}
@@ -24260,10 +27666,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				const ok = confirm ?
 						page.GDR_MBS_CONFIRM_BTN_SELL! :
-						{ ...page.GDR_ITEMMALL_CONFIRM_BTN_BUY!, rect: [ 82, 137, 0, 0 ] as UiRect },
+						{ ...page.GDR_ITEMMALL_CONFIRM_BTN_BUY!, rect: [ 82, 137 + extraRows, 0, 0 ] as UiRect },
 					cancel = confirm ?
 						page.GDR_MBS_CONFIRM_BTN_CANCEL! :
-						{ ...page.GDR_ITEMMALL_CONFIRM_BTN_CANCEL!, rect: [ 170, 137, 0, 0 ] as UiRect },
+						{ ...page.GDR_ITEMMALL_CONFIRM_BTN_CANCEL!, rect: [ 170, 137 + extraRows, 0, 0 ] as UiRect },
 					caption = hudCopy(
 						shopChoice?.kind === "sell" ?
 							"UIIT_STT_SELL" :
@@ -24281,6 +27687,72 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				);
 				authoredLabeledButton( cancel, mx, my, "shop-cancel", hudCopy( "UIIT_CTL_CANCEL" ), locked );
 				endWindow( [ admission[0], 0, 0, admission[3] ], "modal:" + panel );
+			}
+			const saleAsk = worldVisible && hud.data() ? cosHud.saleAsk() : null;
+			if ( saleAsk && game ) {
+				// CIFCOSStatus_OpenUseItemQuantityDialog (6A9F50): store mode 9,
+				// quantity mode 2 (a fixed count), centred on the screen, with the
+				// row's name, its price dword and its icon.
+				const admission = beginWindow(),
+					layout = messageBox( w, h, 327, 175, null ),
+					[mx, my] = layout.frame,
+					page = merchantDialogPage( hud.data()!.windows.ifmessagebox!, true ),
+					reference = hud.data()!.cosReferences.get( saleAsk.refObjId ),
+					name = view?.entities.find( e => e.gid === saleAsk.gid )?.name ??
+						game.cosRecords?.find( r => r.gid === saleAsk.gid )?.name ?? "";
+				controls = drawFrame.controls = [];
+				blocks = drawFrame.blocks = [ full ];
+				paths.push( ...partyProposalAssets() );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+					...frameRing(
+						layout.frame,
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+						full
+					),
+					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
+						hAlign: 1,
+						vAlign: 0
+					} )
+				);
+				nativePage( page, mx, my, [ 78, 79, 80, 81, 82, 83, 84, 85, 86, 87 ] );
+				authoredText( page.GDR_MBS_CONFIRM_EDIT_ITEM_NAME!, mx, my, name );
+				authoredText(
+					page.GDR_MBS_CONFIRM_EDIT_PRICE!,
+					mx,
+					my,
+					moneyPresentation( String( saleAsk.price ) ).text
+				);
+				authoredText( page.GDR_MBS_CONFIRM_EDIT_COUNT!, mx, my, "1" );
+				for (
+					const key of [
+						"GDR_MBS_CONFIRM_STA_PRICE",
+						"GDR_MBS_CONFIRM_STA_GOLD",
+						"GDR_MBS_CONFIRM_STA_COUNT"
+					]
+				) {
+					const node = page[key]!;
+					authoredText( node, mx, my, hudCopy( node.text ) );
+				}
+				const icon = iconPath( reference?.icon );
+				if ( icon ) authoredImage( { ...page.GDR_MBS_CONFIRM_BUY_ITEM_ICON!, texture: icon }, mx, my );
+				authoredLabeledButton(
+					page.GDR_MBS_CONFIRM_BTN_SELL!,
+					mx,
+					my,
+					"cos-sale-trade",
+					hudCopy( "UIIT_STT_SELL" ),
+					!!game.inventoryPending
+				);
+				authoredLabeledButton(
+					page.GDR_MBS_CONFIRM_BTN_CANCEL!,
+					mx,
+					my,
+					"cos-sale-cancel",
+					hudCopy( "UIIT_CTL_CANCEL" )
+				);
+				endWindow( [ admission[0], 0, 0, admission[3] ], "modal:cos-sale" );
 			}
 			if (
 				worldVisible && guildDialog && hud.data() && game &&
@@ -24307,14 +27779,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				quads.push(
 					...normalTile(
 						[ mx + 16, my + 40, width - 32, height - 56 ],
-						MESSAGE_TILE,
-						resources.size( MESSAGE_TILE ),
+						MESSAGE_TILE_URL,
+						resources.size( MESSAGE_TILE_URL ),
 						full
 					),
 					...frameRing(
 						[ mx, my, width, height ],
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -24346,6 +27818,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							true
 						);
 					}
+					const grantGuild = game?.social?.guild,
+						grantChoices = fortressGrantChoices(
+							grantGuild?.members.map( member => member.role ?? 0 ) ?? [],
+							!!grantGuild && !!game?.fortress?.wars.some( row => row.name === grantGuild.name )
+						);
 					if ( guildDialog === "role" ) {
 						const roles = [
 							"SUBCOMMANDER",
@@ -24365,8 +27842,17 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							)
 						);
 						roles.forEach( ( role, index ) => {
-							const label = Object.values( page ).find( node => node.id === 712 + index )!;
-							authoredText( label, mx, my, hudCopy( "UIIT_STT_FORT_GUILD_" + role ), true );
+							const label = Object.values( page ).find( node => node.id === 712 + index )!,
+								title = hudCopy( "UIIT_STT_FORT_GUILD_" + role ),
+								choice = grantChoices[index];
+							// Client 5F5524 reddens a title whose radio it disables.
+							authoredText(
+								choice?.enabled === false ? { ...label, color: tooltipColor( 0xffff4a4a ) } : label,
+								mx,
+								my,
+								choice ? title + " (" + choice.remaining + ")" : title,
+								true
+							);
 						} );
 					}
 					if ( donate ) {
@@ -24413,9 +27899,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								my,
 								id,
 								hudCopy( node.text ),
+								// No SP comparison: native 5F4B00/5F49F0 have none, and an
+								// OK greyed by it gave no reason (#4413); the server's
+								// 0xB40F refusal names the SP shortage.
 								!cancel && (donate ?
-									!/^\d+$/.test( socialAmount ) || Number( socialAmount ) < 1 ||
-									Number( socialAmount ) > (game.progression?.skillPoints ?? 0) :
+									!/^\d+$/.test( socialAmount ) || Number( socialAmount ) < 1 :
 									notice ?
 									false :
 									!socialMember)
@@ -24447,7 +27935,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								label: node.name,
 								rect: authoredRect( node, mx, my ),
 								kind: "button",
-								selected: chosen
+								selected: chosen,
+								disabled: grantChoices[index]?.enabled === false
 							} );
 						}
 					}
@@ -24464,7 +27953,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							{ hAlign: 1 }
 						)
 					);
-					image( r, ROOT + "interface/messagebox/msgbox_blackbox.png" );
+					image( r, nativeImage( ROOT + "interface/messagebox/msgbox_blackbox.ddj" ) );
 					controls.push( {
 						id: "social-name",
 						label: hudCopy( "UIIT_CTL_GUILD_NAME_GRANT" ),
@@ -24516,11 +28005,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						enemy = game?.social?.wars?.find( row => row.id === warDialog.selected )?.name ?? "";
 					paths.push( ...partyProposalAssets() );
 					quads.push(
-						...normalTile( box.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+						...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 						...frameRing(
 							box.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -24552,7 +28041,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					nativeFrame(
 						{
 							...root,
-							texture: ROOT + "interface/messagebox/msgbox2_window_",
+							texture: MESSAGE_FRAME_TEXTURE,
 							rect: [ 0, 0, width, height ]
 						},
 						x,
@@ -24666,11 +28155,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( box.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						box.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -24736,6 +28225,19 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					no: "crest-delete-no"
 				} );
 			}
+			if ( worldVisible && collectionBook.state().ask ) {
+				// The v1.188 Collection Book (#4898, port choice 2): the native
+				// confirm box's title and its one-line question before the
+				// talisman's ordinary use registers it.
+				controls = drawFrame.controls = [];
+				blocks = drawFrame.blocks = [ full ];
+				simpleMessageBox( {
+					title: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+					lines: [ hudCopy( "UIIT_MSG_COLLECTION_WINDOW_RECORD_CONFIRM" ) ],
+					yes: "collection-book-yes",
+					no: "collection-book-no"
+				} );
+			}
 			if ( worldVisible && crestRegisterAsk ) {
 				// 52F460 types 0x15/0x18 (#2282): the register box's own
 				// title and its USER_CREST/FILE/FOLDER instruction lines.
@@ -24756,11 +28258,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -24786,6 +28288,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				);
 			}
 			if ( !game?.npcConversation || game.npcConversation.phase !== "menu" ) jobHud.reset();
+			// A closed or answered talk forgets the arena manager's page.
+			if ( !game?.npcConversation || game.npcConversation.phase !== "menu" ) battleArena.closeTalkPage();
 			const productionAsk = fortressProductionHud.question(), productionBox = hud.data()?.windows.ifmessagebox;
 			if ( worldVisible && productionAsk && productionBox ) {
 				// 656CA0 / 65C6D0 open CIFMessageBox kind 0xC (MsgBoxMakeItem) or 0xD
@@ -24804,11 +28308,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -24876,11 +28380,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25086,7 +28590,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								16
 							],
 							selected = judgeSatisfaction === option.satisfaction,
-							path = ROOT + "interface/ifcommon/com_radiobutton_" + (selected ? "on" : "off") + ".png",
+							path = nativeImageState(
+								ROOT + "interface/ifcommon/com_radiobutton.ddj",
+								selected ? "_on" : "_off"
+							),
 							label = hudCopy( option.labelKey );
 						image( r, path );
 						quads.push( ...text.quads( label, [ r[0] + 20, r[1] + 2, 50, 12 ], full, white ) );
@@ -25191,11 +28698,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					blocks = drawFrame.blocks = [ full ];
 					paths.push( ...partyProposalAssets() );
 					quads.push(
-						...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+						...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 						...frameRing(
 							layout.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						),
 						...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25286,7 +28793,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						nativePage( electionSlot, rx, ry );
 						authoredImage( slotNode( 10 ), rx, ry );
 						if ( option === guildVote.option ) {
-							image( [ rx + 14, ry + 7, 16, 16 ], ROOT + "interface/ifcommon/com_checkbutton_on.png" );
+							image(
+								[ rx + 14, ry + 7, 16, 16 ],
+								nativeImage( ROOT + "interface/ifcommon/com_checkbutton_on.ddj" )
+							);
 						}
 						authoredText( slotNode( 11 ), rx, ry, name, true );
 						authoredText( slotNode( 12 ), rx, ry, String( candidate.ballots ), true );
@@ -25361,7 +28871,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						const name = Object.values( transferSlot ).find( n => n.id === 11 )!;
 						authoredText( name, rx, ry, member.name, true );
 						if ( member.id === guildField.member ) {
-							image( [ rx + 15, ry + 7, 16, 16 ], ROOT + "interface/ifcommon/com_checkbutton_on.png" );
+							image(
+								[ rx + 15, ry + 7, 16, 16 ],
+								nativeImage( ROOT + "interface/ifcommon/com_checkbutton_on.ddj" )
+							);
 						}
 						controls.push( {
 							id: "guild-transfer-member:" + member.id,
@@ -25414,7 +28927,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					const nameWidth = Math.min( 180, text.run( name ).width ), center = levelRoot.rect[2] / 2;
 					image(
 						[ x + center - nameWidth / 2 - 18, y + 43, 16, 16 ],
-						ROOT + "interface/guild/gil_mark01.png"
+						nativeImage( ROOT + "interface/guild/gil_mark01.ddj" )
 					);
 					authoredText( at( 5 ), x, y, name, true );
 					authoredText(
@@ -25474,11 +28987,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					blocks = drawFrame.blocks = [ full ];
 					paths.push( ...partyProposalAssets() );
 					quads.push(
-						...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+						...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 						...frameRing(
 							layout.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						),
 						...text.quads( hudCopy( "UIIT_STT_INPUT_BOX" ), layout.title, full, white, {
@@ -25575,11 +29088,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					blocks = drawFrame.blocks = [ full ];
 					paths.push( ...partyProposalAssets() );
 					quads.push(
-						...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+						...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 						...frameRing(
 							layout.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						),
 						...text.quads( hudCopy( title ), layout.title, full, white, { hAlign: 1, vAlign: 0 } ),
@@ -25628,7 +29141,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 				}
 			}
-			if ( panel !== "Shop" ) repairHud.reset();
+			// 5D8C6F: the fortress smith's talk row asks with no shop window.
+			const talkRepairAsk = !repairHud.armed() && !view?.gameplay?.shop &&
+				view?.gameplay?.npcConversation?.phase === "menu";
+			if ( panel !== "Shop" && !talkRepairAsk ) repairHud.reset();
 			const repairCost = repairHud.confirmCost();
 			if ( worldVisible && repairCost !== null ) {
 				// 5B2B10 raises box 0x0C: Repair All's question and its total.
@@ -25637,11 +29153,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					// 530D51: the type-0xC repair box (52F460) titles itself
@@ -25782,11 +29298,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets(), ...message.paths );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25813,11 +29329,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25850,7 +29366,57 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					...layout.refuse.slice( 0, 3 ) as [number, number, number]
 				);
 			}
-			if ( worldVisible && (cosHud.cleanConfirm() !== null || cosHud.targetUse() !== null) ) {
+			const switchRaces = cosHud.weaponSwitchRaces(), switchKinds = cosHud.weaponSwitchKinds();
+			const switchRows = switchRaces.length > 0 ? switchRaces : switchKinds;
+			if ( worldVisible && switchRows.length > 0 ) {
+				// Port-only: the weapon switch box, the reverse return box's
+				// geometry with a row per offered race (first step) or kind
+				// (second step), and Cancel or Back under them.
+				const raceStep = switchRaces.length > 0;
+				const box = reverseReturnLayout( w, h, switchRows.length );
+				controls = drawFrame.controls = [];
+				blocks = drawFrame.blocks = [ full ];
+				paths.push( ...partyProposalAssets() );
+				quads.push(
+					...normalTile( box.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+					...frameRing(
+						box.frame,
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+						full
+					),
+					...text.quads( WEAPON_SWITCH_TITLE, box.title, full, white, { hAlign: 1, vAlign: 0 } ),
+					...text.quads(
+						raceStep ? WEAPON_SWITCH_RACE_QUESTION : WEAPON_SWITCH_QUESTION,
+						box.question,
+						full,
+						white,
+						{ hAlign: 1, vAlign: 0 }
+					)
+				);
+				switchRows.forEach( ( value, index ) => {
+					const row = box.points[index]!;
+					if ( raceStep ) {
+						button( WEAPON_SWITCH_RACE_PREFIX + value, weaponRaceName( value ), row[0], row[1], row[2] );
+						return;
+					}
+					const symbol = weaponTypeSymbol( value );
+					button(
+						WEAPON_SWITCH_KIND_PREFIX + value,
+						symbol ? hudCopy( symbol ) : String( value ),
+						row[0],
+						row[1],
+						row[2]
+					);
+				} );
+				button(
+					"weapon-switch-cancel",
+					raceStep ? hudCopy( "UIIT_CTL_CANCEL" ) : WEAPON_SWITCH_BACK,
+					box.refuse[0],
+					box.refuse[1],
+					box.refuse[2]
+				);
+			} else if ( worldVisible && (cosHud.cleanConfirm() !== null || cosHud.targetUse() !== null) ) {
 				// 6A2350 case 5 raises the type 0xD box with the two
 				// UIIT_MSG_COS_CLEAN_CONFIRM lines before a transport is destroyed.
 				// The item-target pick (cursor A6 at 567372, kind 0x1F pushed at
@@ -25863,7 +29429,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					message = text.guide(
 						guideTokens(
 							targeted ?
-								"<center>" + hudCopy( "UIIT_MSG_QUESTION_SILKMALL_ITEM_USE" ) + "</center>" :
+								"<center>" + (cosHud.targetUseBox() === "race-switch" ?
+									RACE_SWITCH_QUESTION :
+									hudCopy( "UIIT_MSG_QUESTION_SILKMALL_ITEM_USE" )) +
+								"</center>" :
 								"<center>" +
 								hudCopy( "UIIT_MSG_COS_CLEAN_CONFIRM1" ) +
 								"<br>" +
@@ -25879,11 +29448,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets(), ...message.paths );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25903,12 +29472,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					...layout.refuse.slice( 0, 3 ) as [number, number, number]
 				);
 			}
-			if ( worldVisible && mallUse.pending() !== null ) {
+			const mallAsk = worldVisible ? mallUse.pending() : null;
+			if ( mallAsk !== null ) {
 				// CIFMessageBox kind 0x1F (52F460): the same fixed 308x148 box
-				// (5C82D0) as the kind-0x1F confirm above, one question line.
+				// (5C82D0) as the kind-0x1F confirm above, one question line -
+				// the gate's question (mall-use.ts mallUseQuestion).
 				const layout = guildProposalLayout( w, h ),
 					message = text.guide(
-						guideTokens( "<center>" + hudCopy( "UIIT_MSG_QUESTION_SILKMALL_ITEM_USE" ) + "</center>" ),
+						guideTokens( "<center>" + hudCopy( mallAsk.question ) + "</center>" ),
 						[ layout.frame[0] + 4, layout.frame[1] + 48, 300, 49 ],
 						full,
 						white,
@@ -25918,11 +29489,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets(), ...message.paths );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -25942,6 +29513,45 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					...layout.refuse.slice( 0, 3 ) as [number, number, number]
 				);
 			}
+			if ( worldVisible && magicCubeHud.pending() !== null ) {
+				// Port-only (#3906): same 308x148 confirm shape as mall-use,
+				// body UIIT_MSG_MAGIC_CUBE_USE from the v1.696 text table.
+				const layout = guildProposalLayout( w, h ),
+					message = text.guide(
+						guideTokens( "<center>" + hudCopy( MAGIC_CUBE_USE_CONFIRM_KEY ) + "</center>" ),
+						[ layout.frame[0] + 4, layout.frame[1] + 48, 300, 49 ],
+						full,
+						white,
+						resources.size
+					);
+				controls = drawFrame.controls = [];
+				blocks = drawFrame.blocks = [ full ];
+				paths.push( ...partyProposalAssets(), ...message.paths );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+					...frameRing(
+						layout.frame,
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+						full
+					),
+					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
+						hAlign: 1,
+						vAlign: 0
+					} ),
+					...message.quads
+				);
+				button(
+					"magic-cube-use-confirm",
+					hudCopy( "UIIT_CTL_YES" ),
+					...layout.accept.slice( 0, 3 ) as [number, number, number]
+				);
+				button(
+					"magic-cube-use-cancel",
+					hudCopy( "UIIT_CTL_NO" ),
+					...layout.refuse.slice( 0, 3 ) as [number, number, number]
+				);
+			}
 			const teleportShown = mapTeleport.pending();
 			if ( worldVisible && teleportShown ) {
 				// Map teleport: the recall-appoint message box geometry.
@@ -25950,11 +29560,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26008,11 +29618,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets(), ...message.paths );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
@@ -26164,11 +29774,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26184,7 +29794,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						[ x + 73, y + 44, 212, 48 ]
 					], [ "interface/messagebox/msgbox_quantity.png", [ x + 223, y + 102, 42, 24 ] ] ] as const
 				) {
-					const path = ROOT + file;
+					const path = nativeImage( ROOT + file );
 					image( r, path );
 				}
 				const icon = iconPath( item?.icon );
@@ -26223,7 +29833,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					kind: "text",
 					value: promptAmount,
 					rect: edit,
-					maxLength: 5
+					maxLength: 5,
+					// The count is drawn centred in its box (hAlign 1 below).
+					textAlign: "center"
 				} );
 				quads.push(
 					...text.quads( promptAmount, edit, edit, white, { hAlign: 1, vAlign: 1, overflow: "clip" } )
@@ -26272,11 +29884,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26292,7 +29904,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						[ x + 25, y + 51, 32, 32 ]
 					], [ "interface/messagebox/msgbox_iteminfo.png", [ x + 73, y + 44, 212, 48 ] ] ] as const
 				) {
-					const path = ROOT + file;
+					const path = nativeImage( ROOT + file );
 					image( r, path );
 				}
 				quads.push(
@@ -26309,7 +29921,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					kind: "text",
 					value: amount,
 					rect: edit,
-					maxLength: 20
+					maxLength: 20,
+					// The amount is drawn right-aligned in its box (hAlign 2 below).
+					textAlign: "right"
 				} );
 				quads.push(
 					...text.quads( amount, [ edit[0], edit[1], edit[2] - 2, edit[3] ], edit, white, {
@@ -26352,6 +29966,38 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					76
 				);
 			}
+			/*
+			================
+			stallNetworkBuyV1696Box
+
+			Port-only, not native (v1.696 interface, #5118): draw the later purchase box.
+			================
+			*/
+			function stallNetworkBuyV1696Box(
+				later: ResLayout,
+				offer: StallOffer | StallListing | undefined,
+				buyDisabled: boolean
+			) {
+				// Centred at its root's size (nifstallnetworkmsgbox.2dt 300, 454x192).
+				const [, , width, height] = later.root.rect;
+				const x = Math.floor( (w - width) / 2 ), y = Math.floor( (h - height) / 2 );
+				const price = moneyPresentation( String( offer?.price ?? 0 ) );
+				const r = stallNetworkV1696.buy( later ).draw( drawFrame, {
+					x,
+					y,
+					copy: hudCopy,
+					buyDisabled,
+					name: offer?.item.name ?? "",
+					quantity: String( offer?.quantity ?? 0 ),
+					price: price.text,
+					priceColor: price.color
+				} );
+				const icon = offer && iconPath( offer.item.icon );
+				if ( !icon || !offer ) return;
+				image( r, icon );
+				itemEffects( "stall-prompt-item", offer.item, r );
+				itemCount( offer.item, r );
+			}
 			const stallBox = stallHud.prompt(), stallPages = hud.data();
 			if (
 				worldVisible && game?.stall &&
@@ -26365,24 +30011,32 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						undefined;
 				controls = drawFrame.controls = [];
 				blocks = drawFrame.blocks = [ full ];
-				// 5A2795 / 5ADA0F use 6888C0's text-sized MsgBoxSimple. The personal
-				// purchase question uses that same native construction by inference.
-				simpleMessageBox( {
-					title: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
-					lines: stallBox.kind === "register" ?
-						[ "01", "02", "03" ].map( key => hudCopy( "UIIT_MSG_WARENETWORK_REGIST_" + key ) ) :
-						[
-							hudCopy( "UIIT_MSG_WARENETWORK_BUY_CONFIRM" ).replace( "%s", offer?.item.name ?? "" )
-								.replace(
-									"%d",
-									String( offer?.quantity ?? 0 )
-								),
-							String( offer?.price ?? "" )
-						],
-					yes: "stall-prompt-ok",
-					no: "stall-prompt-cancel",
-					yesDisabled: stallBox.kind === "network-buy" && stall.network.buying !== null
-				} );
+				// Port-only, not native (v1.696 interface, #5118): use the later network purchase box.
+				const laterBuy = stallBox.kind === "network-buy" ?
+					v1696Resources.resUiWindow( "nifstallnetworkmsgbox" ) :
+					null;
+				if ( laterBuy ) {
+					stallNetworkBuyV1696Box( laterBuy, offer, stall.network.buying !== null );
+				} else {
+					// 5A2795 / 5ADA0F use 6888C0's text-sized MsgBoxSimple. The personal
+					// purchase question uses that same native construction by inference.
+					simpleMessageBox( {
+						title: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+						lines: stallBox.kind === "register" ?
+							[ "01", "02", "03" ].map( key => hudCopy( "UIIT_MSG_WARENETWORK_REGIST_" + key ) ) :
+							[
+								hudCopy( "UIIT_MSG_WARENETWORK_BUY_CONFIRM" ).replace( "%s", offer?.item.name ?? "" )
+									.replace(
+										"%d",
+										String( offer?.quantity ?? 0 )
+									),
+								String( offer?.price ?? "" )
+							],
+						yes: "stall-prompt-ok",
+						no: "stall-prompt-cancel",
+						yesDisabled: stallBox.kind === "network-buy" && stall.network.buying !== null
+					} );
+				}
 			} else if (
 				worldVisible && game?.stall && stallPages &&
 				(stallBox?.kind === "title" || stallBox?.kind === "greeting" || stallBox?.kind === "price")
@@ -26395,11 +30049,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				paths.push( ...partyProposalAssets() );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26482,21 +30136,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					authoredLabeledButton( at( 216 ), x, y, "stall-prompt-cancel", hudCopy( "UIIT_CTL_CANCEL" ) );
 				}
 			}
-			if (
-				worldVisible && carriedItem && ITEM_CARRY_PANELS.includes( panel )
-			) {
-				const item = carriedRow( carriedItem, game ), path = iconPath( item?.icon );
-				if ( path ) {
-					paths.push( path );
-					if ( resources.has( path ) ) {
-						rect( [ carriedItem.x - 16, carriedItem.y - 16, 32, 32 ], white, path );
-					}
-				}
-			}
 			if ( worldVisible && rebirthDue && !deathDismissed ) {
-				const layout = rebirthDialog( w, h, deathPosition ),
-					art = ROOT + "interface/messagebox/msgbox_rebirth.png",
-					base = ROOT + "interface/messagebox/msgbox_rebirth_button.png";
+				const reviveLines = fortressReviveLines( game?.fortress, game?.social?.guild ),
+					layout = rebirthDialog( w, h, deathPosition, !!reviveLines ),
+					art = nativeImage( ROOT + "interface/messagebox/msgbox_rebirth.ddj" ),
+					baseFile = ROOT + "interface/messagebox/msgbox_rebirth_button.ddj",
+					base = nativeImage( baseFile );
 				blocks.push( layout.frame );
 				controls.push( {
 					id: "rebirth-body",
@@ -26514,23 +30159,29 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					...partyProposalAssets(),
 					art,
 					base,
-					base.replace( ".png", "_focus.png" ),
-					base.replace( ".png", "_press.png" )
+					nativeImageState( baseFile, "_focus" ),
+					nativeImageState( baseFile, "_press" )
 				);
-				quads.push( ...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ) );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+				);
 				quads.push(
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
+				const lines = reviveLines ?? [ "UIIT_MSG_MSGBOX_ASK_SELF_REBIRTH_2" ];
 				for (
-					const [key, r] of [ [ "UIIT_STT_CONFIRM_BOX", layout.title ], [
-						"UIIT_MSG_MSGBOX_ASK_SELF_REBIRTH_2",
-						layout.second
-					] ] as const
+					const [key, r] of [
+						[ "UIIT_STT_CONFIRM_BOX", layout.title ] as const,
+						...lines.flatMap( ( key, i ) => {
+							const r = layout.lines[i];
+							return r ? [ [ key, r ] as const ] : [];
+						} )
+					]
 				) quads.push( ...text.quads( hudCopy( key ), r, full, white, { hAlign: 1, vAlign: 0 } ) );
 				const tokens = guideTokens( hudCopy( "UIIT_MSG_MSGBOX_ASK_SELF_REBIRTH_1" ) ),
 					width = tokens.reduce( ( n, t ) => n + (t.kind === "text" ? text.run( t.value ).width : 0), 0 );
@@ -26569,9 +30220,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				) {
 					const down = pressed === id && hover === id,
 						path = down ?
-							base.replace( ".png", "_press.png" ) :
+							nativeImageState( baseFile, "_press" ) :
 							(hover === id || focus === id) ?
-							base.replace( ".png", "_focus.png" ) :
+							nativeImageState( baseFile, "_focus" ) :
 							base;
 					controls.push( { id, label: hudCopy( key ), kind: "button", rect: r } );
 					if ( resources.has( path ) ) rect( r, white, path );
@@ -26626,11 +30277,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					rect: layout.drag
 				} );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					// Both boxes carry the agreement caption (52F460 case 3, 7644E0 case 7).
@@ -26673,8 +30324,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					focus = drawFrame.focus = null;
 					composing = false;
 				}
-				paths.push( ...partyProposalAssets() );
-				const layout = instanceBoxLayout( w, h, instancePrompt.position() );
+				// The simple message box's look (frame.ts simpleMessageBox);
+				// only the body and the drag region are this box's own.
+				const layout = simpleMessageBox( {
+					title: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+					lines: [ instanceQuestionText() ],
+					yes: "instance-accept",
+					no: "instance-refuse",
+					position: instancePrompt.position()
+				} );
 				controls.push( {
 					id: "instance-body",
 					label: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
@@ -26687,22 +30345,292 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					draggable: true,
 					rect: layout.drag
 				} );
+			}
+			// The party summon invitation (0xB4C6 kind 2, #3918): the
+			// shared confirm box with the leader's question line. The
+			// server never offers two prompts at once (one-transaction
+			// rule), so this simply draws after the instance box.
+			if ( game?.social?.summonPrompt && worldVisible ) {
+				const kept = ( id: string | null ) =>
+					!!id &&
+					(id.startsWith( "rebirth-" ) || id.startsWith( "invite-" ) || id.startsWith( "resurrection-" ) ||
+						id.startsWith( "instance-" ) || id.startsWith( "party-summon-" ));
+				controls = drawFrame.controls = controls.filter( c => kept( c.id ) );
+				blocks = drawFrame.blocks = [ full ];
+				if ( !kept( focus ) ) {
+					focus = drawFrame.focus = null;
+					composing = false;
+				}
+				paths.push( ...partyProposalAssets() );
+				const layout = partySummonBoxLayout( w, h, partySummonPrompt.position() ),
+					question = partySummonQuestion( game.social.summonPrompt.name );
+				controls.push( {
+					id: "party-summon-body",
+					label: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+					kind: "region",
+					rect: layout.frame
+				}, {
+					id: "party-summon-drag",
+					label: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+					kind: "region",
+					draggable: true,
+					rect: layout.drag
+				} );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					),
 					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
 						hAlign: 1,
 						vAlign: 0
 					} ),
-					...text.quads( hudCopy( instanceQuestion()[0]! ), layout.question, full, white, { vAlign: 0 } )
+					...text.quads(
+						hudCopy( question.key ).replace( "%s", question.arg ),
+						layout.question,
+						full,
+						white,
+						{ vAlign: 0 }
+					)
 				);
-				button( "instance-accept", hudCopy( "UIIT_CTL_YES" ), layout.accept[0], layout.accept[1], 76 );
-				button( "instance-refuse", hudCopy( "UIIT_CTL_NO" ), layout.refuse[0], layout.refuse[1], 76 );
+				button( "party-summon-accept", hudCopy( "UIIT_CTL_YES" ), layout.accept[0], layout.accept[1], 76 );
+				button( "party-summon-refuse", hudCopy( "UIIT_CTL_NO" ), layout.refuse[0], layout.refuse[1], 76 );
+			}
+			// The party summon window (0xB4C6 kind 1, #3918; the later
+			// client's interface 214, drawn programmatically as no
+			// authored layout for it ships here): title, the native
+			// header lines, member rows with their eligibility, and
+			// the Summon button. Non-modal: the party window and the
+			// world stay usable beside it.
+			if ( partySummonHud.visible() && game?.social?.summon && worldVisible ) {
+				// Port-only, not native (v1.696 interface, #5118): select the later summon layout on demand.
+				const later = skin.v1696() ? v1696Resources.resUiWindow( "nifsummonpartyuserwnd" ) : null;
+				if ( later ) {
+					const social = game.social,
+						summon = social.summon!,
+						origin = partySummonWindowLayout( w, h, summon.rows.length, partySummonHud.position() ).frame,
+						[px, py] = origin,
+						width = later.root.rect[2],
+						height = later.root.rect[3],
+						limit = summon.limitSeconds ?
+							Math.floor( summon.limitSeconds / 60 ) + ":" +
+							String( summon.limitSeconds % 60 ).padStart( 2, "0" ) :
+							"-",
+						copy = ( key: string ) => skin.text( key, hudCopy( key ) ),
+						rows = summon.rows.slice( 0, 8 ).map( row => {
+							const member = social.members.find( m => m.id === row.gid ),
+								possible = row.eligibility === PARTY_SUMMON_POSSIBLE;
+							return {
+								name: member?.name ?? String( row.gid ),
+								state: copy(
+									possible ? "UIIT_CTL_PARTY_SUMMON_POSSILBE" : "UIIT_CTL_PARTY_SUMMON_IMPOSSILBE"
+								),
+								stateColor: row.entered ?
+									[ 0x99 / 255, 0x99 / 255, 0x99 / 255, 1 ] as const :
+									possible ?
+									[ 0x02 / 255, 0xda / 255, 0x11 / 255, 1 ] as const :
+									white,
+								level: member ? String( member.level ) : "",
+								limit
+							};
+						} );
+					const rect: UiRect = [ px, py, width, height ];
+					controls.push( {
+						id: "party-summon-window-body",
+						label: copy( "UIIT_PAG_PARTY_SUMMON" ),
+						kind: "region",
+						rect
+					}, {
+						id: "party-summon-window-drag",
+						label: copy( "UIIT_PAG_PARTY_SUMMON" ),
+						kind: "region",
+						draggable: true,
+						rect: [ px, py, width, 30 ]
+					} );
+					blocks.push( rect );
+					// The four legacy header lines have no place in the later layout.
+					partySummonV1696.view( later ).draw( drawFrame, { x: px, y: py, copy, rows } );
+					closeButton( px + width - 19, py + 2, "party-summon-close" );
+				} else {
+					const summon = game.social.summon,
+						layout = partySummonWindowLayout( w, h, summon.rows.length, partySummonHud.position() ),
+						remaining = summon.rows[0]?.remaining ?? Math.max( 0, summon.allowed - summon.summoned ),
+						minutes = Math.floor( summon.limitSeconds / 60 ),
+						seconds = String( summon.limitSeconds % 60 ).padStart( 2, "0" ),
+						headers = [
+							hudCopy( "UIIT_STT_PARTY_SUMMON" ).replace( "%d", String( summon.allowed ) ),
+							hudCopy( "UIIT_STT_PARTY_SUMMON_PERSONNEL" ).replace( "%d", String( summon.summoned ) ),
+							hudCopy( "UIIT_STT_PARTY_SUMMON_LIMIT_TIME" ) + ": " +
+							(summon.limitSeconds ? minutes + ":" + seconds : "-"),
+							hudCopy( "UIIT_STT_PARTY_SUMMON_LIMIT_COUNT" ) + ": " + remaining
+						];
+					paths.push( ...partyProposalAssets() );
+					controls.push( {
+						id: "party-summon-window-body",
+						label: hudCopy( "UIIT_PAG_PARTY_SUMMON" ),
+						kind: "region",
+						rect: layout.frame
+					}, {
+						id: "party-summon-window-drag",
+						label: hudCopy( "UIIT_PAG_PARTY_SUMMON" ),
+						kind: "region",
+						draggable: true,
+						rect: layout.drag
+					} );
+					quads.push(
+						...normalTile( layout.frame, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+						...frameRing(
+							layout.frame,
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+							full
+						),
+						...text.quads( hudCopy( "UIIT_PAG_PARTY_SUMMON" ), layout.title, full, white, {
+							hAlign: 1,
+							vAlign: 0
+						} )
+					);
+					for ( let i = 0; i < headers.length; i++ ) {
+						quads.push( ...text.quads( headers[i]!, layout.headers[i]!, full, white, { vAlign: 0 } ) );
+					}
+					quads.push(
+						...text.quads( hudCopy( "UIIT_STT_PARTY_SUMMON_MEMBER_NAME" ), layout.columns[0], full, white, {
+							vAlign: 0
+						} ),
+						...text.quads( hudCopy( "UIIT_STT_PARTY_SUMMON_ENTRANCE" ), layout.columns[1], full, white, {
+							vAlign: 0
+						} )
+					);
+					for ( let i = 0; i < summon.rows.length; i++ ) {
+						const row = summon.rows[i]!,
+							name = game.social.members.find( m => m.id === row.gid )?.name ?? String( row.gid ),
+							possible = row.eligibility === PARTY_SUMMON_POSSIBLE,
+							color: readonly [number, number, number, number] = row.entered ?
+								[ 0x99 / 255, 0x99 / 255, 0x99 / 255, 1 ] :
+								possible ?
+								[ 0x02 / 255, 0xda / 255, 0x11 / 255, 1 ] :
+								white;
+						quads.push(
+							...text.quads( name, layout.rows[i]!.name, full, white, { vAlign: 0 } ),
+							...text.quads(
+								hudCopy(
+									possible ? "UIIT_CTL_PARTY_SUMMON_POSSILBE" : "UIIT_CTL_PARTY_SUMMON_IMPOSSILBE"
+								),
+								layout.rows[i]!.state,
+								full,
+								color,
+								{ vAlign: 0 }
+							)
+						);
+					}
+					button(
+						"party-summon",
+						hudCopy( "UIIT_CTL_PARTY_SUMMON" ),
+						layout.summon[0],
+						layout.summon[1],
+						96
+					);
+					button( "party-summon-close", hudCopy( CLOSE_CAPTION ), layout.close[0], layout.close[1], 76 );
+				}
+			}
+			// The Forgotten World recall prompt (S->C 0x751A, #4896): the
+			// member's 20 s confirm box with the leader's name (finding
+			// claim 3.4), in the shared proposal geometry.
+			if ( game?.social?.partyRecallPrompt && worldVisible ) {
+				const kept = ( id: string | null ) =>
+					!!id &&
+					(id.startsWith( "rebirth-" ) || id.startsWith( "invite-" ) || id.startsWith( "resurrection-" ) ||
+						id.startsWith( "instance-" ) || id.startsWith( "party-summon-" ) ||
+						id.startsWith( "party-recall-" ));
+				controls = drawFrame.controls = controls.filter( c => kept( c.id ) );
+				blocks = drawFrame.blocks = [ full ];
+				if ( !kept( focus ) ) {
+					focus = drawFrame.focus = null;
+					composing = false;
+				}
+				paths.push( ...partyProposalAssets() );
+				const layout = partySummonBoxLayout( w, h, null ),
+					name = game.social.partyRecallPrompt.name;
+				controls.push( {
+					id: "party-recall-body",
+					label: hudCopy( "UIIT_STT_CONFIRM_BOX" ),
+					kind: "region",
+					rect: layout.frame
+				} );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
+					...frameRing(
+						layout.frame,
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
+						full
+					),
+					...text.quads( hudCopy( "UIIT_STT_CONFIRM_BOX" ), layout.title, full, white, {
+						hAlign: 1,
+						vAlign: 0
+					} ),
+					...text.quads(
+						hudCopy( "UIIT_STT_GNGWC_PARTY_MEMBER_CALL" ).replace( "%s", name ),
+						layout.question,
+						full,
+						white,
+						{ vAlign: 0 }
+					)
+				);
+				button( "party-recall-accept", hudCopy( "UIIT_CTL_YES" ), layout.accept[0], layout.accept[1], 76 );
+				button( "party-recall-refuse", hudCopy( "UIIT_CTL_NO" ), layout.refuse[0], layout.refuse[1], 76 );
+			}
+			/*
+			================
+			drawPartyRecall
+
+			The Forgotten World recall roster (0xB519, #4896): the v1.188
+			CNIFSummonPartyUserWnd over its own layout (party-recall-view.ts),
+			centred, with the title bar's close. The owner holds the selection
+			and whether Summon is enabled.
+			================
+			*/
+			function drawPartyRecall( social: SocialState, layout: ResLayout ) {
+				const view = partyRecallViews.view( layout ),
+					[width, height] = view.size(),
+					px = Math.round( (w - width) / 2 ),
+					py = Math.round( (h - height) / 2 ),
+					rect: UiRect = [ px, py, width, height ],
+					rows = (social.partyRecall?.rows ?? []).slice( 0, PARTY_RECALL_SLOT_COUNT ).map( row => ({
+						gid: row.gid,
+						name: social.members.find( m => m.id === row.gid )?.name ?? String( row.gid ),
+						state: godRecallStatusLabel( row.status, hudCopy ),
+						stateColor: godRecallStatusColor( row.status ),
+						stateHelp: godRecallStatusHelp( row.status, hudCopy ),
+						level: String( row.level ),
+						limit: godRecallWaitLabel( row.cooldownMinutes, hudCopy )
+					}) );
+				controls.push( {
+					id: "party-recall-window-body",
+					label: hudCopy( "UIIT_PAG_PARTY_SUMMON" ),
+					kind: "region",
+					rect
+				} );
+				blocks.push( rect );
+				view.draw( drawFrame, {
+					x: px,
+					y: py,
+					copy: hudCopy,
+					rows,
+					selected: partyRecallHud.selected(),
+					summonEnabled: partyRecallHud.canSummon( uiNow )
+				} );
+				closeButton( px + width - 19, py + 2, "party-recall-close" );
+			}
+			// The window draws once its layout is decoded; a build whose VSRO
+			// import never ran has none and opens no window.
+			if ( partyRecallHud.visible() && game?.social?.partyRecall && worldVisible ) {
+				resLayoutResources.request( "res-ui", PARTY_RECALL_LAYOUT );
+				const layout = resLayoutResources.take( "res-ui", PARTY_RECALL_LAYOUT );
+				if ( layout ) drawPartyRecall( game.social, layout );
 			}
 			const fatalAssetFailure = next.frontend?.error ?? next.resourceError ?? hud.error() ?? text.error() ??
 				guideResources.error() ??
@@ -26722,13 +30650,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				blocks = drawFrame.blocks = [ full ];
 				if ( nativeLoadError ) {
 					quads.push(
-						...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full )
+						...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
 					);
 					quads.push(
 						...frameRing(
 							layout.frame,
-							MESSAGE_FRAME,
-							PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+							frameParts().map( framePart( MESSAGE_FRAME ) ),
+							PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 							full
 						)
 					);
@@ -26796,11 +30724,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					rect: layout.drag
 				} );
 				quads.push(
-					...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ),
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full ),
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26867,12 +30795,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					rect: layout.drag
 				} );
 				paths.push( ...partyProposalAssets() );
-				quads.push( ...normalTile( layout.background, MESSAGE_TILE, resources.size( MESSAGE_TILE ), full ) );
+				quads.push(
+					...normalTile( layout.background, MESSAGE_TILE_URL, resources.size( MESSAGE_TILE_URL ), full )
+				);
 				quads.push(
 					...frameRing(
 						layout.frame,
-						MESSAGE_FRAME,
-						PARTS.map( p => resources.size( MESSAGE_FRAME + p + ".png" ) ),
+						frameParts().map( framePart( MESSAGE_FRAME ) ),
+						PARTS.map( p => resources.size( nativeImage( MESSAGE_FRAME + p + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -26910,11 +30840,171 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				// puts the later rail in force; the row off is the native
 				// rail, and switching rails restarts browsing there.
 				itemMall.setCategoriesLater( experimental.state().saved.mallCategories );
+				// The later client's renewal window is the desktop Item Mall
+				// whenever the later import published it (renewal-mall-view.ts;
+				// owner 2026-11-20, agreed with rptlee: default, not
+				// Experimental). A build without the import keeps the classic
+				// window, and the phone reflow keeps its own layout.
+				const renewalMall = !compact ? data.renewalMall : null;
+				itemMall.setRenewal( renewalMall !== null );
+				itemMall.setNames( data.strings );
 				let state = itemMall.read( game.itemMall );
 				const root = data.windows.ifitemmall!;
 				const frame = data.root.GDR_ITEM_MALL!;
 				const ox = Math.floor( (w - frame.rect[2]) / 2 );
 				const oy = Math.floor( (h - frame.rect[3]) / 2 );
+				/*
+				================
+				drawMallSilkPage
+
+				The Buying list page (port-only, #2269): CIFSilkBuyList's
+				OnCreate (0x6CED10) builds these sections of the classic
+				shop layout but never fills a row; the rows are the
+				worker's recorded-history publication for the selected
+				period. Both mall windows draw it - the classic at its
+				shop origin, the renewal centred on its own window -
+				because the page state is the mall owner's, not either
+				window's. (sx, sy) is the shop layout's origin.
+				================
+				*/
+				function drawMallSilkPage( sx: number, sy: number ) {
+					const shop = data.windows.ifitemmallshop!;
+					for ( const node of authoredPaintOrder( shop ) ) {
+						if (
+							node.creationSection === 3 || node.creationSection === 4 ||
+							node.creationSection === 5 || node.creationSection === 9
+						) authoredChrome( node, sx, sy );
+					}
+					const history = game?.itemMallSilkHistory;
+					const shown = history?.period === state.silk.period ? history : undefined;
+					authoredChrome(
+						{ ...mallControl( shop, 40 ), text: "UIIT_STT_SILK_INQUIRY_MONTH_SILK" },
+						sx,
+						sy
+					);
+					authoredText( mallControl( shop, 30 ), sx, sy, hudCopy( "UIIT_STT_SILK_INQUIRY_NUMBER" ) );
+					authoredText(
+						mallControl( shop, 31 ),
+						sx,
+						sy,
+						hudCopy( "UIIT_STT_SILK_INQUIRY_CHARGE_SILK" )
+					);
+					authoredText( mallControl( shop, 32 ), sx, sy, hudCopy( "UIIT_STT_SILK_INQUIRY_DATE" ) );
+					authoredText(
+						mallControl( shop, 36 ),
+						sx,
+						sy,
+						shown?.pending ?
+							hudCopy( "UIIT_MSG_SILK_INQUIRY_WAIT" ) :
+							shown && shown.rows.length === 0 ?
+							hudCopy( "UIIT_MSG_SILK_INQUIRY_NOT_INQUIRY" ) :
+							""
+					);
+					authoredText(
+						mallControl( shop, 26 ),
+						sx,
+						sy,
+						shown ? `${shown.total}${hudCopy( "UIIT_STT_ROLL_OF_CLOTH" )}` : ""
+					);
+					if ( shown ) {
+						// The layout authors fourteen row bars (80..93 at y=189,
+						// step 23); the newest recorded uses fill them in order.
+						for ( let index = 0; index < Math.min( shown.rows.length, 14 ); index++ ) {
+							const row = shown.rows[index]!, y = sy + 189 + index * 23;
+							quads.push(
+								...text.quads( String( index + 1 ), [ sx + 24, y, 50, 24 ], full, white, {
+									hAlign: 1,
+									vAlign: 1
+								} ),
+								...text.quads( String( row.charged ), [ sx + 74, y, 146, 24 ], full, white, {
+									hAlign: 1,
+									vAlign: 1
+								} ),
+								...text.quads(
+									mallSilkHistoryDate( row.at ),
+									[ sx + 220, y, 154, 24 ],
+									full,
+									white,
+									{ hAlign: 1, vAlign: 1 }
+								)
+							);
+						}
+					}
+					authoredLabeledButton(
+						mallControl( shop, 28 ),
+						sx,
+						sy,
+						"item-mall-silk-inquire",
+						hudCopy( "UIIT_CTL_SILK_INQUIRY" ),
+						!!shown?.pending || !!game?.inventoryPending
+					);
+					const combo = authoredRect( mallControl( shop, 70 ), sx, sy );
+					comboBox(
+						combo,
+						"item-mall-silk-combo",
+						hudCopy( "UIIT_STT_SILK_INQUIRY_PERIOD" ),
+						hudCopy( mallSilkPeriodTexts[state.silk.period]! )
+					);
+					if ( state.silk.comboOpen ) {
+						const list: UiRect = [
+							combo[0],
+							combo[1] + combo[3],
+							combo[2],
+							mallSilkPeriodTexts.length * 18
+						];
+						rect( list, [ 0, 0, 0, 1 ] );
+						blocks.push( list );
+						for ( let index = 0; index < mallSilkPeriodTexts.length; index++ ) {
+							const cell: UiRect = [ list[0], list[1] + index * 18, list[2], 18 ];
+							if ( index === state.silk.period ) rect( cell, [ .2, .25, .3, 1 ] );
+							quads.push(
+								...text.quads(
+									hudCopy( mallSilkPeriodTexts[index]! ),
+									[ cell[0] + 4, cell[1], cell[2] - 8, cell[3] ],
+									cell,
+									white
+								)
+							);
+							controls.push( {
+								id: "item-mall-silk-period:" + index,
+								label: hudCopy( mallSilkPeriodTexts[index]! ),
+								rect: cell,
+								kind: "button",
+								selected: index === state.silk.period
+							} );
+						}
+					}
+				}
+				/*
+				================
+				mallSilkPagePlace
+
+				Where the Buying list page stands on the renewal window:
+				its authored frame (the classic shop's sections 3, 4, 5
+				and 9) centred on the window, as the native list is its
+				own window over the mall. Returns the shop origin to
+				draw at and the panel's screen rect to block input with.
+				================
+				*/
+				function mallSilkPagePlace( origin: readonly [number, number] ) {
+					const shop = data.windows.ifitemmallshop!;
+					let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+					for ( const node of authoredPaintOrder( shop ) ) {
+						if (
+							node.creationSection !== 3 && node.creationSection !== 4 &&
+							node.creationSection !== 5 && node.creationSection !== 9
+						) continue;
+						left = Math.min( left, node.rect[0] );
+						top = Math.min( top, node.rect[1] );
+						right = Math.max( right, node.rect[0] + node.rect[2] );
+						bottom = Math.max( bottom, node.rect[1] + node.rect[3] );
+					}
+					if ( !Number.isFinite( left ) ) return { sx: origin[0], sy: origin[1], block: null };
+					const sx = origin[0] + Math.round( (RENEWAL_MALL_WIDTH - (right - left)) / 2 ) - left;
+					const sy = origin[1] + Math.round( (RENEWAL_MALL_HEIGHT - (bottom - top)) / 2 ) - top;
+					const block: UiRect = [ sx + left, sy + top, right - left, bottom - top ];
+					return { sx, sy, block };
+				}
 				// Underlying windows retain state while the mall is open; CGWndBase
 				// input dispatch (9FEC50 -> CGInterface_OnWorldMessage 67CCA0) still
 				// forwards world pointer events outside CIFItemMall's bounds.
@@ -26971,16 +31061,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							rect: r,
 							value: String( value ),
 							maxLength,
-							disabled: busy
+							disabled: busy,
+							// The value is drawn 4 px into the box (mallText above).
+							textInsets: [ 4, 0, 0, 0 ]
 						} );
 					}
 					authoredChrome( { ...mallControl( root, 21 ), rect: [ 12, 40, w - 24, h - 52 ], text: "" }, 0, 0 );
 					authoredChrome( { ...frame, type: "CIFFrame", rect: full, text: "" }, 0, 0 );
 					mallText( hudCopy( frame.text ), [ margin, 12, contentWidth - 72, 22 ] );
 					mallText(
-						`Silk ${game.itemMall?.silk ?? 0}   Gift ${game.itemMall?.giftSilk ?? 0}   Points ${
-							game.itemMall?.points ?? 0
-						}`,
+						`Silk ${game.itemMall?.silk ?? 0}   Earned ${game.itemMall?.earnedSilk ?? 0}   Gift ${
+							game.itemMall?.giftSilk ?? 0
+						}   Points ${game.itemMall?.points ?? 0}`,
 						[ margin, 52, Math.max( 1, contentWidth - 64 ), 28 ]
 					);
 					if ( state.pointDialog || state.selected || state.question ) {
@@ -26988,16 +31080,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...normalTile(
 								[ margin, 80, contentWidth, h - 80 - margin ],
-								MESSAGE_TILE,
-								resources.size( MESSAGE_TILE ),
+								MESSAGE_TILE_URL,
+								resources.size( MESSAGE_TILE_URL ),
 								full
 							)
 						);
 						quads.push(
 							...frameRing(
 								[ margin, 80, contentWidth, h - 80 - margin ],
-								MESSAGE_FRAME,
-								PARTS.map( part => resources.size( MESSAGE_FRAME + part + ".png" ) ),
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( part => resources.size( nativeImage( MESSAGE_FRAME + part + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -27025,7 +31117,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							] );
 						} else if ( state.selected && game.itemMall ) {
 							const offer = state.selected;
-							mallText( hudCopy( offer.name ), [ dx, dy, dw, 32 ] );
+							mallText( mallTitle( hudCopy( offer.name ), offer ), [ dx, dy, dw, 32 ] );
 							const price = mallCurrencyRows( offer, state.quantity, state.points ).rows.map( row =>
 								`${hudCopy( row.label )}: ${row.amount}`
 							).join( "   " );
@@ -27056,6 +31148,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									busy
 								);
 							}
+							// Port-only (#4133): the confirm states the outcome
+							// before the player buys.
+							mallText(
+								mallPurchaseOutcomeText(
+									game.itemMall,
+									offer.silk * state.quantity,
+									offer.giftSilk * state.quantity,
+									state.points,
+									false
+								),
+								[ dx, h - touch - margin - 40, dw, 32 ]
+							);
 							mallButton( "item-mall-purchase", hudCopy( "UIIT_STT_BUY" ), [
 								dx,
 								h - touch - margin,
@@ -27074,7 +31178,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							mallText( hudCopy( quote.caption ), [ dx, dy, dw, 32 ] );
 							mallText(
 								question.offers.length === 1 ?
-									hudCopy( question.offers[0]!.name ) :
+									mallTitle( hudCopy( question.offers[0]!.name ), question.offers[0]! ) :
 									`${question.offers.length} items`,
 								[ dx, dy + 36, dw, 32 ]
 							);
@@ -27091,6 +31195,19 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										busy
 									);
 								}
+							}
+							if ( (question.kind === "basket" || question.kind === "worn") && game.itemMall ) {
+								// Port-only (#4133): as the single purchase above.
+								mallText(
+									mallPurchaseOutcomeText(
+										game.itemMall,
+										question.offers.reduce( ( sum, offer ) => sum + offer.silk, 0 ),
+										question.offers.reduce( ( sum, offer ) => sum + offer.giftSilk, 0 ),
+										state.points,
+										true
+									),
+									[ dx, h - touch - margin - 40, dw, 32 ]
+								);
 							}
 							mallButton( "item-mall-question-confirm", hudCopy( quote.confirm ), [
 								dx,
@@ -27244,6 +31361,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							if ( searchTop ) {
 								rect( [ margin, 124, contentWidth, 32 ], [ .02, .025, .03, 1 ] );
 								if ( !state.search ) mallText( "Search", [ margin + 4, 132, contentWidth - 8, 16 ] );
+								// Never locked: its edits are local state, and a locked
+								// editor silently eats its editing keys (#4153).
 								controls.push( {
 									id: "item-mall-search",
 									label: "Search",
@@ -27251,7 +31370,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									rect: [ margin, 124, contentWidth, 32 ],
 									value: state.search,
 									maxLength: 32,
-									disabled: busy
+									// The prompt is drawn 4 px into the box (mallText above).
+									textInsets: [ 4, 0, 0, 0 ]
 								} );
 							}
 							const tabWidth = (contentWidth - gap * (tabColumns - 1)) / tabColumns;
@@ -27295,11 +31415,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								}
 								controls.push( {
 									id: "item-mall-offer:" + offer.packageId,
-									label: hudCopy( offer.name ),
+									label: mallTitle( hudCopy( offer.name ), offer ),
 									kind: "button",
 									rect: [ x + 4, y + 4, 32, 32 ]
 								} );
-								mallText( hudCopy( offer.name ), [ x + 40, y + 4, cardWidth - 44, 36 ] );
+								mallText( mallTitle( hudCopy( offer.name ), offer ), [
+									x + 40,
+									y + 4,
+									cardWidth - 44,
+									36
+								] );
 								mallText( `Silk ${offer.silk}   Gift ${offer.giftSilk}`, [
 									x + 4,
 									y + 40,
@@ -27365,472 +31490,616 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.length = mallAdmission[0];
 						controls = drawFrame.controls = [];
 					} else {
-						const painted = resolveTextOverlaps(
-							quads.slice( mallAdmission[0] ),
-							experimental.state().saved.fitWindowLabels
-						);
+						const painted = resolveTextOverlaps( quads.slice( mallAdmission[0] ) );
 						quads.length = mallAdmission[0];
 						quads.push( ...painted );
 					}
 					mallButton( "item-mall-close", "Close", [ w - margin - 64, margin, 64, touch ] );
 				} else {
-					itemMall.setPageSize( 6 );
+					itemMall.setPageSize( renewalMall ? RENEWAL_GOODS_PER_PAGE : MALL_ROWS_PER_PAGE );
 					state = itemMall.read( game.itemMall );
-					nativeFrame( frame, ox, oy, hudCopy( frame.text ), "item-mall-close" );
-					nativePage( root, ox, oy );
-					// 6BC17E..6BC197 explicitly disable Buying List and Obtained List
-					// through CIFButton_SetEnabled(false), even in the retail client.
-					// Port-only (#2269): the Experimental silk history option enables
-					// Buying List (6); Obtained List (7) stays native-disabled.
-					const silkHistoryEnabled = experimental.state().saved.silkHistory;
-					for ( const node of Object.values( root ) ) {
-						if ( node.type !== "CIFButton" ) continue;
-						// Control ids are unique: the frame X already owns "item-mall-close".
-						const id = node.id === 8 ? "item-mall-close-button" : node.id === 3 ?
-							"item-mall-home" :
-							node.id === 6 && silkHistoryEnabled ?
-							"item-mall-silk-open" :
-							"item-mall-root:" + node.id;
-						authoredLabeledButton(
-							node,
-							ox,
-							oy,
-							id,
-							hudCopy( node.text ),
-							node.id === 4 || node.id === 5 ?
-								state.worn.length === 0 || state.batchPending || !!game.inventoryPending :
-								node.id === 6 ?
-								!silkHistoryEnabled :
-								node.id !== 8 && node.id !== 3
-						);
-					}
-					for ( let index = 0; index < state.categories.length; index++ ) {
-						const category = state.categories[index]!;
-						const disabled = category.key !== "basket" &&
-							!game.itemMall?.tabs.some( row => row.category === category.key );
-						const node = mallMenuControl(
-							mallControl( root, 8 ),
-							index,
-							state.category === index,
-							disabled,
-							state.categories
-						);
-						authoredLabeledButton( node, ox, oy, node.name, hudCopy( node.text ), disabled );
-						authoredImage( mallCategoryIcon( node, index, disabled, state.categories ), ox, oy );
-					}
-					const infoOrigin = mallControl( root, 90 ).rect;
-					const info = data.windows.ifitemmallmyinfo!;
-					// CIFItemMallMyInfo_OnCreate (6BDA60) always hides the money sign
-					// (5); on an English client (GameConfig +0x138 language 4, the
-					// type.txt Language this port ships) it also hides the Point row
-					// (17 box, 18 value, 19 "P", 22 caption).
-					nativePage( info, ox + infoOrigin[0], oy + infoOrigin[1], [
-						5,
-						10,
-						11,
-						12,
-						14,
-						17,
-						18,
-						19,
-						22
-					] );
-					// 6BDA60 disables Buy silk (7) and Coupon (9) only when their link
-					// strings are shorter than 5; v1.150's open retail web pages.
-					// Deliberate deviation, port-only, not native: there is no shop to
-					// link to, so both stay disabled.
-					for ( const id of [ 7, 9 ] ) {
-						const node = mallControl( info, id );
-						authoredLabeledButton(
-							node,
-							ox + infoOrigin[0],
-							oy + infoOrigin[1],
-							"item-mall-funding:" + id,
-							hudCopy( node.text ),
-							true
-						);
-					}
-					if ( game.localGid ) {
-						const picture = authoredRect( mallControl( info, 4 ), ox + infoOrigin[0], oy + infoOrigin[1] );
-						paths.push( PICTURE_CLIP_PLAYER );
-						quads.push( {
-							portraitGid: game.localGid,
-							texture: "__portrait",
-							rect: picture,
-							uv: [ 0, 0, 1, 1 ],
-							color: white,
-							clip: full,
-							mask: pictureClip( PICTURE_CLIP_PLAYER, picture )
-						}, {
-							doll: { gid: state.previewGid ?? game.localGid, yaw: 0 },
-							texture: "__doll",
-							rect: (() => {
-								const [x, y, width, height] = authoredRect( mallControl( root, 9 ), ox, oy );
-								// 6BB5BA applies the native viewport insets before its 30-degree camera.
-								return [ x + 2, y + 15, width - 2, height - 37 ];
-							})(),
-							uv: [ 0, 0, 1, 1 ],
-							color: white,
-							clip: full
+					if ( renewalMall ) {
+						const origin = renewalMallOrigin( w, h );
+						const windowRect: UiRect = [ origin[0], origin[1], RENEWAL_MALL_WIDTH, RENEWAL_MALL_HEIGHT ];
+						blocks.push( windowRect );
+						const ops = renewalMallView( {
+							data: renewalMall,
+							browse: state,
+							balance: game.itemMall,
+							character: { name: next.session?.character ?? "", level: game.progression?.level },
+							origin,
+							strings: data.strings,
+							busy: !!game.inventoryPending,
+							wearable: state.offers.map( offer =>
+								!!game.itemMall && itemMall.canWear( offer, game.itemMall )
+							),
+							searchFocused: focus === "item-mall-search",
+							silkHistoryEnabled: experimental.state().saved.silkHistory
 						} );
-					}
-					for (
-						const [id, value] of [
-							[ 10, next.session?.character ],
-							[ 11, game.progression?.level ],
-							[ 12, game.itemMall?.silk ],
-							[ 14, game.itemMall?.giftSilk ]
-						] as const
-					) {
-						authoredText(
-							mallControl( info, id ),
-							ox + infoOrigin[0],
-							oy + infoOrigin[1],
-							String( value ?? "" )
-						);
-					}
-					const trunkOrigin = mallControl( root, 102 ).rect;
-					const tx = ox + trunkOrigin[0], ty = oy + trunkOrigin[1];
-					nativePage( data.windows.ifitemmalltrunk!, tx, ty );
-					nativePage( data.windows.ifitemmallinventory!, tx, ty );
-					// 6CD535 creates 32x32 cells at (17,19), using the inventory's
-					// ordinary 32-slot pages and 36-pixel pitch. Share slot admission.
-					const mallBag = inventorySlots(
-						tx - 1,
-						ty + 6,
-						game.inventorySlotCount ?? 0,
-						game.equipmentSlotCount ?? 13,
-						state.bagPage
-					);
-					for ( const cell of mallBag.slots ) {
-						const item = game.inventory.find( row => row.slot === cell.slot );
-						const path = cell.enabled ? item && iconPath( item.icon ) : data.popupArt.blocked;
-						if ( path ) image( cell.rect, path );
-						if ( cell.enabled && item ) {
-							equipmentOverlay( item, cell.rect );
-							itemEffects( "item-mall-slot:" + cell.slot, item, cell.rect );
-							itemCount( item, cell.rect );
-							controls.push( {
-								id: "item-mall-slot:" + cell.slot,
-								label: item.name ?? "",
-								rect: cell.rect,
-								kind: "button"
-							} );
-						}
-					}
-					const selector = mallControl( data.windows.ifitemmallinventory!, 12 );
-					const expansion = data.windows.ifitemmalltrunkexpbar!;
-					for ( let index = 0; index < 3; index++ ) {
-						const position = mallControl( data.windows.ifitemmallinventory!, 51 + index ).rect;
-						const count = Math.max(
-							0,
-							Math.min(
-								32,
-								(game.inventorySlotCount ?? 0) -
-									(game.equipmentSlotCount ?? 13) - 32 * index
-							)
-						);
-						const ex = tx + position[0], ey = ty + position[1];
-						nativePage( expansion, ex, ey );
-						authoredImage(
-							{
-								...mallControl( expansion, 2 ),
-								texture: ROOT + "interface/mall/mall_inven_icon" + (count > 0 ? "" : "_disable") +
-									".png"
-							},
-							ex,
-							ey
-						);
-						const spaces = mallControl( expansion, 3 ),
-							icon = mallControl( expansion, 2 ),
-							spacesText = count > 0 ?
-								hudCopy( "UIIT_STT_SILKMALL_REMAIN_INVENTORY" ).replace( "%d", String( count ) ) :
-								hudCopy( "UIIT_STT_NONE" ),
-							bar = mallControl( expansion, 1 ),
-							spacesLeft = ex + icon.rect[0] + icon.rect[2] + MALL_SPACES_GAP,
-							spacesRight = ex + bar.rect[0] + bar.rect[2] - MALL_BAR_BEVEL;
-						// GDR_ITEM_MALL_TRUNK_EXP_NUM right-aligns "32 spaces" (58
-						// pixels) in 31, over the bag icon on its left. Port-only, not
-						// native (Experimental "Fit window labels"): the count is laid
-						// between the icon and the bar art's bevel, on the icon's
-						// height ("32" over "spaces" in the narrow face).
-						if (
-							!frameDraw.fittedLabel( drawFrame, {
-								node: spaces,
-								room: [ spacesLeft, ey + icon.rect[1], spacesRight - spacesLeft, icon.rect[3] ],
-								values: [ spacesText ]
-							} )
-						) authoredText( spaces, ex, ey, spacesText );
-					}
-					const spin = data.windows.ifspincontrol!;
-					const spinX = tx + selector.rect[0], spinY = ty + selector.rect[1];
-					authoredText( mallControl( spin, 0 ), spinX, spinY, String( mallBag.page + 1 ) );
-					for ( const [id, delta] of [ [ 1, -1 ], [ 2, 1 ] ] as const ) {
-						const page = mallBag.page + delta;
-						authoredButton(
-							mallControl( spin, id ),
-							spinX,
-							spinY,
-							"item-mall-bag-page:" + page,
-							"",
-							page < 0 || page >= mallBag.pages
-						);
-					}
-					const shopOrigin = mallControl( root, 50 ).rect;
-					const shop = data.windows.ifitemmallshop!;
-					for ( const node of authoredPaintOrder( shop ) ) {
-						if (
-							state.silk.open ?
-								node.creationSection === 3 || node.creationSection === 4 ||
-								node.creationSection === 5 || node.creationSection === 9 :
-								node.creationSection === 0 || state.category === -1 && node.creationSection === 2
-						) {
-							authoredChrome( node, ox + shopOrigin[0], oy + shopOrigin[1] );
-						}
-					}
-
-					const sx = ox + shopOrigin[0], sy = oy + shopOrigin[1];
-					if ( state.silk.open ) {
-						// Port-only (#2269): the Buying list page. CIFSilkBuyList's
-						// OnCreate (0x6CED10) builds these same sections but never
-						// fills a row; the rows are the worker's recorded-history
-						// publication for the selected period.
-						const history = game.itemMallSilkHistory;
-						const shown = history?.period === state.silk.period ? history : undefined;
-						authoredChrome(
-							{ ...mallControl( shop, 40 ), text: "UIIT_STT_SILK_INQUIRY_MONTH_SILK" },
-							sx,
-							sy
-						);
-						authoredText( mallControl( shop, 30 ), sx, sy, hudCopy( "UIIT_STT_SILK_INQUIRY_NUMBER" ) );
-						authoredText( mallControl( shop, 31 ), sx, sy, hudCopy( "UIIT_STT_SILK_INQUIRY_CHARGE_SILK" ) );
-						authoredText( mallControl( shop, 32 ), sx, sy, hudCopy( "UIIT_STT_SILK_INQUIRY_DATE" ) );
-						authoredText(
-							mallControl( shop, 36 ),
-							sx,
-							sy,
-							shown?.pending ?
-								hudCopy( "UIIT_MSG_SILK_INQUIRY_WAIT" ) :
-								shown && shown.rows.length === 0 ?
-								hudCopy( "UIIT_MSG_SILK_INQUIRY_NOT_INQUIRY" ) :
-								""
-						);
-						authoredText(
-							mallControl( shop, 26 ),
-							sx,
-							sy,
-							shown ? `${shown.total}${hudCopy( "UIIT_STT_ROLL_OF_CLOTH" )}` : ""
-						);
-						if ( shown ) {
-							// The layout authors fourteen row bars (80..93 at y=189,
-							// step 23); the newest recorded uses fill them in order.
-							for ( let index = 0; index < Math.min( shown.rows.length, 14 ); index++ ) {
-								const row = shown.rows[index]!, y = sy + 189 + index * 23;
+						paths.push( ...renewalMallPictures( ops, PARTS ) );
+						for ( const op of ops ) {
+							if ( op.kind === "frame" ) {
+								const sizes = PARTS.map( part =>
+									resources.size( nativeImageFile( op.prefix + part ) )
+								);
 								quads.push(
-									...text.quads( String( index + 1 ), [ sx + 24, y, 50, 24 ], full, white, {
-										hAlign: 1,
-										vAlign: 1
-									} ),
-									...text.quads( String( row.charged ), [ sx + 74, y, 146, 24 ], full, white, {
-										hAlign: 1,
-										vAlign: 1
-									} ),
-									...text.quads(
-										mallSilkHistoryDate( row.at ),
-										[ sx + 220, y, 154, 24 ],
-										full,
-										white,
-										{ hAlign: 1, vAlign: 1 }
+									...frameRing(
+										op.rect,
+										frameParts().map( p => nativeImageFile( op.prefix + p ) ),
+										sizes,
+										full
 									)
 								);
-							}
-						}
-						authoredLabeledButton(
-							mallControl( shop, 28 ),
-							sx,
-							sy,
-							"item-mall-silk-inquire",
-							hudCopy( "UIIT_CTL_SILK_INQUIRY" ),
-							!!shown?.pending || !!game.inventoryPending
-						);
-						const combo = authoredRect( mallControl( shop, 70 ), sx, sy );
-						comboBox(
-							combo,
-							"item-mall-silk-combo",
-							hudCopy( "UIIT_STT_SILK_INQUIRY_PERIOD" ),
-							hudCopy( mallSilkPeriodTexts[state.silk.period]! )
-						);
-						if ( state.silk.comboOpen ) {
-							const list: UiRect = [
-								combo[0],
-								combo[1] + combo[3],
-								combo[2],
-								mallSilkPeriodTexts.length * 18
-							];
-							rect( list, [ 0, 0, 0, 1 ] );
-							blocks.push( list );
-							for ( let index = 0; index < mallSilkPeriodTexts.length; index++ ) {
-								const cell: UiRect = [ list[0], list[1] + index * 18, list[2], 18 ];
-								if ( index === state.silk.period ) rect( cell, [ .2, .25, .3, 1 ] );
-								quads.push(
-									...text.quads(
-										hudCopy( mallSilkPeriodTexts[index]! ),
-										[ cell[0] + 4, cell[1], cell[2] - 8, cell[3] ],
-										cell,
-										white
-									)
+							} else if ( op.kind === "image" ) {
+								image( op.rect, op.path );
+							} else if ( op.kind === "tile" ) {
+								quads.push( ...normalTile( op.rect, op.path, resources.size( op.path ), full ) );
+							} else if ( op.kind === "icon" ) {
+								const icon = iconPath( op.icon );
+								if ( icon ) image( op.rect, icon );
+							} else if ( op.kind === "text" && op.wrap ) {
+								// A card's name: broken by the drawn runs' own widths into
+								// the box's two lines (renewalNameLayout), the second cut
+								// with "..." when more remain. Never wider than the box; the
+								// clip lets the second line's descenders finish below it.
+								const name = renewalNameLayout(
+									textLines( op.value, op.rect[2], value => text.run( value ).width ),
+									op.rect[3]
 								);
+								const nameClip: UiRect = [
+									op.rect[0],
+									op.rect[1],
+									op.rect[2],
+									op.rect[3] + RENEWAL_NAME_DESCENT
+								];
+								name.lines.forEach( ( line, index ) => {
+									const lineRect: UiRect = [
+										op.rect[0],
+										op.rect[1] + index * name.pitch,
+										op.rect[2],
+										name.pitch
+									];
+									quads.push( ...text.quads( line, lineRect, nameClip, op.color, {
+										fontIndex: 0,
+										hAlign: op.hAlign,
+										vAlign: 0,
+										overflow: "ellipsis"
+									} ) );
+								} );
+							} else if ( op.kind === "text" ) {
+								// A caption: one line, centred as asked, cut with "...".
+								quads.push( ...text.quads( op.value, op.rect, op.rect, op.color, {
+									fontIndex: 0,
+									hAlign: op.hAlign,
+									vAlign: op.vAlign,
+									overflow: "ellipsis"
+								} ) );
+							} else if ( op.kind === "button" ) {
+								if ( op.texture ) image( op.rect, op.texture, op.disabled ? RENEWAL_DISABLED : white );
 								controls.push( {
-									id: "item-mall-silk-period:" + index,
-									label: hudCopy( mallSilkPeriodTexts[index]! ),
-									rect: cell,
+									id: op.id,
+									label: op.label,
+									rect: op.rect,
 									kind: "button",
-									selected: index === state.silk.period
+									disabled: op.disabled
+								} );
+							} else if ( op.kind === "help" ) {
+								// A wallet row's hover help (foundation/ui/mall-wallet.ts).
+								controls.push( {
+									id: op.id,
+									kind: "region",
+									label: op.text,
+									helpText: op.text,
+									rect: op.rect
+								} );
+							} else if ( op.kind === "edit" ) {
+								controls.push( {
+									id: op.id,
+									label: op.label,
+									rect: op.rect,
+									kind: "text",
+									value: op.value,
+									maxLength: op.maxLength,
+									// The value is drawn at the op's textRect, inside
+									// its hit rect: the editor's text starts there.
+									textInsets: [
+										op.textRect[0] - op.rect[0],
+										op.textRect[1] - op.rect[1],
+										0,
+										0
+									]
+								} );
+								// The focused field's blinking caret, after its text and
+								// centred on its line, as every single-line edit draws it.
+								if ( focus === op.id && caretVisible ) {
+									const box = op.textRect, lineHeight = text.extentHeight( 0 );
+									const caretX = Math.min(
+										box[0] + box[2] - EDIT_CARET_WIDTH,
+										box[0] + text.run( op.value ).width
+									);
+									const caretY = box[1] + Math.floor( (box[3] - lineHeight) / 2 );
+									rect(
+										[ caretX, caretY, EDIT_CARET_WIDTH, lineHeight ],
+										white,
+										"",
+										[ 0, 0, 1, 1 ],
+										box
+									);
+								}
+							} else if ( game.localGid ) {
+								quads.push( {
+									doll: { gid: state.previewGid ?? game.localGid, yaw: 0 },
+									texture: "__doll",
+									rect: op.rect,
+									uv: [ 0, 0, 1, 1 ],
+									color: white,
+									clip: full
 								} );
 							}
+						}
+						closeButton( origin[0] + RENEWAL_MALL_WIDTH - 26, origin[1] + 10, "item-mall-close" );
+						if ( state.silk.open ) {
+							const place = mallSilkPagePlace( origin );
+							if ( place.block ) blocks.push( place.block );
+							drawMallSilkPage( place.sx, place.sy );
 						}
 					} else {
-						const currentTab = state.tabs[state.tab];
-						// Port-only (#3257): the later rail's search field
-						// stands where the subtitle stands while browsing.
-						const searching = state.categoriesLater && state.category >= 0 &&
-							state.categories[state.category]?.key !== "basket";
-						const description = state.category === -1 ?
-							"UIIT_STT_SILKMALL_MAIN_INTRO" :
-							state.categories[state.category]?.key === "basket" ?
-							"UIIT_STT_SILKMALL_MAIN_ZZIM_SUB_TITLE_ZZIM" :
-							currentTab ?
-							mallDescription( currentTab.category, currentTab.tab ) :
-							"";
-						if ( searching ) {
-							rect( [ sx + 26, sy + 39, 363, 32 ], [ .02, .025, .03, 1 ] );
-							if ( !state.search ) {
-								quads.push( ...text.quads( "Search", [ sx + 30, sy + 47, 355, 16 ], full, white, {
-									hAlign: 0,
-									vAlign: 0
-								} ) );
-							}
-							controls.push( {
-								id: "item-mall-search",
-								label: "Search",
-								kind: "text",
-								rect: [ sx + 26, sy + 39, 363, 32 ],
-								value: state.search,
-								maxLength: 32,
-								disabled: state.batchPending || !!game.inventoryPending
-							} );
-						} else {
-							authoredChrome( { ...mallControl( shop, 41 ), text: description }, sx, sy );
-						}
-						if ( state.category === -1 ) {
-							authoredChrome(
-								{ ...mallControl( shop, 53 ), text: "UIIT_STT_SILKMALL_MAIN_EXPLAIN" },
-								sx,
-								sy
-							);
-						}
-						if ( state.categories[state.category]?.key === "basket" ) {
-							const tab = mallTabControl( mallControl( root, 8 ), 0, true );
-							authoredLabeledButton( tab, sx, sy, tab.name, hudCopy( "UIIT_STT_SILKMALL_ZZIM" ) );
-							const buyAll = mallControl( shop, 42 );
+						nativeFrame( frame, ox, oy, hudCopy( frame.text ), "item-mall-close" );
+						nativePage( root, ox, oy );
+						// 6BC17E..6BC197 explicitly disable Buying List and Obtained List
+						// through CIFButton_SetEnabled(false), even in the retail client.
+						// Port-only (#2269): the Experimental silk history option enables
+						// Buying List (6); Obtained List (7) stays native-disabled.
+						const silkHistoryEnabled = experimental.state().saved.silkHistory;
+						for ( const node of Object.values( root ) ) {
+							if ( node.type !== "CIFButton" ) continue;
+							// Control ids are unique: the frame X already owns "item-mall-close".
+							const id = node.id === 8 ? "item-mall-close-button" : node.id === 3 ?
+								"item-mall-home" :
+								node.id === 6 && silkHistoryEnabled ?
+								"item-mall-silk-open" :
+								"item-mall-root:" + node.id;
 							authoredLabeledButton(
-								buyAll,
-								sx,
-								sy,
-								"item-mall-buy-all",
-								hudCopy( buyAll.text ),
-								state.count === 0 || state.batchPending || !!game.inventoryPending
+								node,
+								ox,
+								oy,
+								id,
+								hudCopy( node.text ),
+								node.id === 4 || node.id === 5 ?
+									state.worn.length === 0 || state.batchPending || !!game.inventoryPending :
+									node.id === 6 ?
+									!silkHistoryEnabled :
+									node.id !== 8 && node.id !== 3
 							);
 						}
-						if ( state.category >= 0 ) {
-							for ( let index = 0; index < state.tabs.length; index++ ) {
-								const tab = state.tabs[index]!;
-								const control = mallTabControl( mallControl( root, 8 ), index, index === state.tab );
-								const caption = state.categoriesLater ?
-									(mallTabCaptionLater( tab.category, index ) ?? hudCopy( tab.label )) :
-									hudCopy( tab.label );
-								authoredLabeledButton( control, sx, sy, control.name, caption );
-							}
-							pageManager(
-								mallControl( shop, 74 ).rect,
-								sx,
-								sy,
-								state.page,
-								mallPageLayout( mallControl( shop, 74 ).rect, state.page, state.count ).pages,
-								"item-mall-page:"
+						for ( let index = 0; index < state.categories.length; index++ ) {
+							const category = state.categories[index]!;
+							const disabled = category.key !== "basket" &&
+								!game.itemMall?.tabs.some( row => row.category === category.key );
+							const node = mallMenuControl(
+								mallControl( root, 8 ),
+								index,
+								state.category === index,
+								disabled,
+								state.categories
 							);
-
-							const row = data.windows.ifitemmallshopslot!;
-							for ( let index = 0; index < MALL_ROWS_PER_PAGE; index++ ) {
-								const offer = state.offers[index];
-								const origin = mallControl( shop, 61 + index ).rect;
-								const rx = sx + origin[0], ry = sy + origin[1];
-								if ( !offer ) {
-									// CIFItemMallShopSlot_ApplyVisibilityAndButtonStates (6C9420):
-									// an empty slot hides its bar, name, price, silk mark, icon and
-									// buttons, but the slot and its background (50) stay.
-									authoredChrome( mallControl( row, 50 ), rx, ry );
-									continue;
-								}
-								nativePage( row, rx, ry, [ 8, 10, 11 ] );
-								authoredText( mallControl( row, 11 ), rx, ry, hudCopy( offer.name ) );
-								authoredText( mallControl( row, 10 ), rx, ry, String( offer.silk ) );
-								authoredText( mallControl( row, 8 ), rx, ry, hudCopy( "UIIT_STT_SILKMALL_SILK" ) );
-								const icon = iconPath( offer.icon );
-								if ( icon ) authoredImage( { ...mallControl( row, 1 ), texture: icon }, rx, ry );
-								const mark = state.categoriesLater ? mallBadgeMark( offer.badge ) : undefined;
-								if ( mark ) {
-									const iconRect = authoredRect( mallControl( row, 1 ), rx, ry );
-									const chip: UiRect = [ iconRect[0] + iconRect[2] - 12, iconRect[1], 12, 12 ];
-									rect( chip, mark.color );
-									quads.push( ...text.quads(
-										mark.letter,
-										[
-											chip[0],
-											chip[1] + 1,
-											chip[2],
-											chip[3] - 2
-										],
-										full,
-										white,
-										{ hAlign: 1, vAlign: 1 }
-									) );
-								}
+							authoredLabeledButton( node, ox, oy, node.name, hudCopy( node.text ), disabled );
+							authoredImage( mallCategoryIcon( node, index, disabled, state.categories ), ox, oy );
+						}
+						const infoOrigin = mallControl( root, 90 ).rect;
+						const info = data.windows.ifitemmallmyinfo!;
+						// CIFItemMallMyInfo_OnCreate (6BDA60) always hides the money sign
+						// (5); on an English client (GameConfig +0x138 language 4, the
+						// type.txt Language this port ships) it also hides the Point row
+						// (17 box, 18 value, 19 "P", 22 caption). Port-only (#4133): the
+						// earned Silk row takes the Point row's place, so its box (17)
+						// draws natively and only the "P" unit (19) and caption (22) are
+						// redrawn below. The Bonus Silk caption (21) is redrawn too: its
+						// authored 56-pixel rect wraps "Bonus Silk" onto two lines.
+						nativePage( info, ox + infoOrigin[0], oy + infoOrigin[1], [
+							5,
+							10,
+							11,
+							12,
+							14,
+							18,
+							19,
+							21,
+							22
+						] );
+						// 6BDA60 disables Buy silk (7) and Coupon (9) only when their link
+						// strings are shorter than 5; v1.150's open retail web pages.
+						// Deliberate deviation, port-only, not native: there is no shop to
+						// link to, so both stay disabled.
+						for ( const id of [ 7, 9 ] ) {
+							const node = mallControl( info, id );
+							authoredLabeledButton(
+								node,
+								ox + infoOrigin[0],
+								oy + infoOrigin[1],
+								"item-mall-funding:" + id,
+								hudCopy( node.text ),
+								true
+							);
+						}
+						if ( game.localGid ) {
+							const picture = authoredRect(
+								mallControl( info, 4 ),
+								ox + infoOrigin[0],
+								oy + infoOrigin[1]
+							);
+							paths.push( PICTURE_CLIP_PLAYER );
+							quads.push( {
+								portraitGid: game.localGid,
+								texture: "__portrait",
+								rect: picture,
+								uv: [ 0, 0, 1, 1 ],
+								color: white,
+								clip: full,
+								mask: pictureClip( PICTURE_CLIP_PLAYER, picture )
+							}, {
+								doll: { gid: state.previewGid ?? game.localGid, yaw: 0 },
+								texture: "__doll",
+								rect: (() => {
+									const [x, y, width, height] = authoredRect( mallControl( root, 9 ), ox, oy );
+									// 6BB5BA applies the native viewport insets before its 30-degree camera.
+									return [ x + 2, y + 15, width - 2, height - 37 ];
+								})(),
+								uv: [ 0, 0, 1, 1 ],
+								color: white,
+								clip: full
+							} );
+						}
+						for (
+							const [id, value] of [
+								[ 10, next.session?.character ],
+								[ 11, game.progression?.level ],
+								[ 12, game.itemMall?.silk ],
+								[ 14, game.itemMall?.giftSilk ]
+							] as const
+						) {
+							authoredText(
+								mallControl( info, id ),
+								ox + infoOrigin[0],
+								oy + infoOrigin[1],
+								String( value ?? "" )
+							);
+						}
+						// Port-only, not native (#4133): the earned Silk balance rides
+						// the Point row's place (17 box, 18 value, 19 unit, 22
+						// caption), which the English client never draws (6BDA60 above). It
+						// reads exactly like the Silk and Bonus Silk rows above it: a
+						// right-aligned caption, the black box, the value and the
+						// "Silk" unit. No native string names earned silk, so the
+						// caption and the hover help are the port's own.
+						const pointCaption = mallControl( info, 22 );
+						const giftCaption = mallControl( info, 21 );
+						// One line, right edge kept: the Point caption's width.
+						authoredText(
+							{
+								...giftCaption,
+								rect: [
+									pointCaption.rect[0],
+									giftCaption.rect[1],
+									pointCaption.rect[2],
+									giftCaption.rect[3]
+								]
+							},
+							ox + infoOrigin[0],
+							oy + infoOrigin[1],
+							hudCopy( giftCaption.text )
+						);
+						if ( game.itemMall ) {
+							authoredText( pointCaption, ox + infoOrigin[0], oy + infoOrigin[1], EARNED_SILK_CAPTION );
+							authoredText(
+								mallControl( info, 18 ),
+								ox + infoOrigin[0],
+								oy + infoOrigin[1],
+								String( game.itemMall.earnedSilk )
+							);
+							authoredText(
+								mallControl( info, 19 ),
+								ox + infoOrigin[0],
+								oy + infoOrigin[1],
+								hudCopy( "UIIT_STT_ROLL_OF_CLOTH" )
+							);
+							// Port-only, not native: hovering a wallet row, caption to
+							// unit, says what that balance is, so a player can tell the
+							// three Silk kinds apart.
+							const walletRowHelp = (
+								id: string,
+								row: readonly [number, number, number],
+								help: string
+							) => {
+								const [captionId, boxId, unitId] = row;
+								const at = ( control: number ) =>
+									authoredRect(
+										mallControl( info, control ),
+										ox + infoOrigin[0],
+										oy + infoOrigin[1]
+									);
+								const [cx] = at( captionId ), [bx, by, bw, bh] = at( boxId ), [ux, , uw] = at( unitId );
 								controls.push( {
-									id: "item-mall-offer:" + offer.packageId,
-									label: hudCopy( offer.name ),
-									rect: authoredRect( mallControl( row, 1 ), rx, ry ),
+									id,
+									kind: "region",
+									label: help,
+									helpText: help,
+									rect: [ cx, by, Math.max( bx + bw, ux + uw ) - cx, bh ]
+								} );
+							};
+							const tradable = game.itemMall.earnedTradable;
+							walletRowHelp( "item-mall-silk", MALL_SILK_ROW, silkWalletHelp( "silk", tradable ) );
+							walletRowHelp(
+								"item-mall-bonus-silk",
+								MALL_BONUS_SILK_ROW,
+								silkWalletHelp( "bonus", tradable )
+							);
+							walletRowHelp(
+								"item-mall-earned-silk",
+								MALL_EARNED_SILK_ROW,
+								silkWalletHelp( "earned", tradable )
+							);
+						}
+						const trunkOrigin = mallControl( root, 102 ).rect;
+						const tx = ox + trunkOrigin[0], ty = oy + trunkOrigin[1];
+						nativePage( data.windows.ifitemmalltrunk!, tx, ty );
+						nativePage( data.windows.ifitemmallinventory!, tx, ty );
+						// 6CD535 creates 32x32 cells at (17,19), using the inventory's
+						// ordinary 32-slot pages and 36-pixel pitch. Share slot admission.
+						const mallBag = inventorySlots(
+							tx - 1,
+							ty + 6,
+							game.inventorySlotCount ?? 0,
+							game.equipmentSlotCount ?? 13,
+							state.bagPage
+						);
+						for ( const cell of mallBag.slots ) {
+							const item = game.inventory.find( row => row.slot === cell.slot );
+							const path = cell.enabled ? item && iconPath( item.icon ) : data.popupArt.blocked;
+							if ( path ) image( cell.rect, path );
+							if ( cell.enabled && item ) {
+								equipmentOverlay( item, cell.rect );
+								itemEffects( "item-mall-slot:" + cell.slot, item, cell.rect );
+								itemCount( item, cell.rect );
+								controls.push( {
+									id: "item-mall-slot:" + cell.slot,
+									label: item.name ?? "",
+									rect: cell.rect,
 									kind: "button"
 								} );
-								for ( const node of Object.values( row ) ) {
-									if ( node.type !== "CIFButton" ) continue;
-									const action = node.id === 3 ? "item-mall-wear:" + index : node.id === 4 ?
-										"item-mall-buy:" + index :
-										node.id === 6 ?
-										"item-mall-reserve:" + index :
-										"item-mall-row:" + index + ":" + node.id;
-									authoredLabeledButton(
-										node,
+							}
+						}
+						const selector = mallControl( data.windows.ifitemmallinventory!, 12 );
+						const expansion = data.windows.ifitemmalltrunkexpbar!;
+						for ( let index = 0; index < 3; index++ ) {
+							const position = mallControl( data.windows.ifitemmallinventory!, 51 + index ).rect;
+							const count = Math.max(
+								0,
+								Math.min(
+									32,
+									(game.inventorySlotCount ?? 0) -
+										(game.equipmentSlotCount ?? 13) - 32 * index
+								)
+							);
+							const ex = tx + position[0], ey = ty + position[1];
+							nativePage( expansion, ex, ey );
+							authoredImage(
+								{
+									...mallControl( expansion, 2 ),
+									texture: nativeImageState(
+										ROOT + "interface/mall/mall_inven_icon.ddj",
+										count > 0 ? "" : "_disable"
+									)
+								},
+								ex,
+								ey
+							);
+							const spaces = mallControl( expansion, 3 ),
+								icon = mallControl( expansion, 2 ),
+								spacesText = count > 0 ?
+									hudCopy( "UIIT_STT_SILKMALL_REMAIN_INVENTORY" ).replace( "%d", String( count ) ) :
+									hudCopy( "UIIT_STT_NONE" ),
+								bar = mallControl( expansion, 1 ),
+								spacesLeft = ex + icon.rect[0] + icon.rect[2] + MALL_SPACES_GAP,
+								spacesRight = ex + bar.rect[0] + bar.rect[2] - MALL_BAR_BEVEL;
+							// GDR_ITEM_MALL_TRUNK_EXP_NUM right-aligns "32 spaces" (58
+							// pixels) in 31, over the bag icon on its left. Port-only, not
+							// native (former Experimental "Fit window labels"): the count is laid
+							// between the icon and the bar art's bevel, on the icon's
+							// height ("32" over "spaces" in the narrow face).
+							if (
+								!frameDraw.fittedLabel( drawFrame, {
+									node: spaces,
+									room: [ spacesLeft, ey + icon.rect[1], spacesRight - spacesLeft, icon.rect[3] ],
+									values: [ spacesText ]
+								} )
+							) authoredText( spaces, ex, ey, spacesText );
+						}
+						const spin = data.windows.ifspincontrol!;
+						const spinX = tx + selector.rect[0], spinY = ty + selector.rect[1];
+						authoredText( mallControl( spin, 0 ), spinX, spinY, String( mallBag.page + 1 ) );
+						for ( const [id, delta] of [ [ 1, -1 ], [ 2, 1 ] ] as const ) {
+							const page = mallBag.page + delta;
+							authoredButton(
+								mallControl( spin, id ),
+								spinX,
+								spinY,
+								"item-mall-bag-page:" + page,
+								"",
+								page < 0 || page >= mallBag.pages
+							);
+						}
+						const shopOrigin = mallControl( root, 50 ).rect;
+						const shop = data.windows.ifitemmallshop!;
+						if ( !state.silk.open ) {
+							for ( const node of authoredPaintOrder( shop ) ) {
+								if (
+									node.creationSection === 0 || state.category === -1 && node.creationSection === 2
+								) authoredChrome( node, ox + shopOrigin[0], oy + shopOrigin[1] );
+							}
+						}
+
+						const sx = ox + shopOrigin[0], sy = oy + shopOrigin[1];
+						if ( state.silk.open ) {
+							drawMallSilkPage( sx, sy );
+						} else {
+							const currentTab = state.tabs[state.tab];
+							// Port-only (#3257): the later rail's search field
+							// stands where the subtitle stands while browsing.
+							const searching = state.categoriesLater && state.category >= 0 &&
+								state.categories[state.category]?.key !== "basket";
+							const description = state.category === -1 ?
+								"UIIT_STT_SILKMALL_MAIN_INTRO" :
+								state.categories[state.category]?.key === "basket" ?
+								"UIIT_STT_SILKMALL_MAIN_ZZIM_SUB_TITLE_ZZIM" :
+								currentTab ?
+								mallDescription( currentTab.category, currentTab.tab ) :
+								"";
+							if ( searching ) {
+								rect( [ sx + 26, sy + 39, 363, 32 ], [ .02, .025, .03, 1 ] );
+								if ( !state.search ) {
+									quads.push( ...text.quads( "Search", [ sx + 30, sy + 47, 355, 16 ], full, white, {
+										hAlign: 0,
+										vAlign: 0
+									} ) );
+								}
+								// Never locked: its edits are local state, and a locked
+								// editor silently eats its editing keys (#4153).
+								controls.push( {
+									id: "item-mall-search",
+									label: "Search",
+									kind: "text",
+									rect: [ sx + 26, sy + 39, 363, 32 ],
+									value: state.search,
+									maxLength: 32,
+									// The prompt is drawn 4 px into the box (the text
+									// quad above, at sx + 30).
+									textInsets: [ 4, 0, 0, 0 ]
+								} );
+							} else {
+								authoredChrome( { ...mallControl( shop, 41 ), text: description }, sx, sy );
+							}
+							if ( state.category === -1 ) {
+								authoredChrome(
+									{ ...mallControl( shop, 53 ), text: "UIIT_STT_SILKMALL_MAIN_EXPLAIN" },
+									sx,
+									sy
+								);
+							}
+							if ( state.categories[state.category]?.key === "basket" ) {
+								const tab = mallTabControl( mallControl( root, 8 ), 0, true );
+								authoredLabeledButton( tab, sx, sy, tab.name, hudCopy( "UIIT_STT_SILKMALL_ZZIM" ) );
+								const buyAll = mallControl( shop, 42 );
+								authoredLabeledButton(
+									buyAll,
+									sx,
+									sy,
+									"item-mall-buy-all",
+									hudCopy( buyAll.text ),
+									state.count === 0 || state.batchPending || !!game.inventoryPending
+								);
+							}
+							if ( state.category >= 0 ) {
+								for ( let index = 0; index < state.tabs.length; index++ ) {
+									const tab = state.tabs[index]!;
+									const control = mallTabControl(
+										mallControl( root, 8 ),
+										index,
+										index === state.tab
+									);
+									const caption = state.categoriesLater ?
+										(mallTabCaptionLater( tab.category, index ) ?? hudCopy( tab.label )) :
+										hudCopy( tab.label );
+									authoredLabeledButton( control, sx, sy, control.name, caption );
+								}
+								pageManager(
+									mallControl( shop, 74 ).rect,
+									sx,
+									sy,
+									state.page,
+									mallPageLayout( mallControl( shop, 74 ).rect, state.page, state.count ).pages,
+									"item-mall-page:"
+								);
+
+								const row = data.windows.ifitemmallshopslot!;
+								for ( let index = 0; index < MALL_ROWS_PER_PAGE; index++ ) {
+									const offer = state.offers[index];
+									const origin = mallControl( shop, 61 + index ).rect;
+									const rx = sx + origin[0], ry = sy + origin[1];
+									if ( !offer ) {
+										// CIFItemMallShopSlot_ApplyVisibilityAndButtonStates (6C9420):
+										// an empty slot hides its bar, name, price, silk mark, icon and
+										// buttons, but the slot and its background (50) stay.
+										authoredChrome( mallControl( row, 50 ), rx, ry );
+										continue;
+									}
+									nativePage( row, rx, ry, [ 8, 10, 11 ] );
+									authoredText(
+										mallControl( row, 11 ),
 										rx,
 										ry,
-										action,
-										hudCopy(
-											node.id === 6 && state.categories[state.category]?.key === "basket" ?
-												"UIIT_STT_SILKMALL_DEL" :
-												node.text
-										),
-										(node.id === 3 ?
-											!game.itemMall || !itemMall.wearEnabled( offer, game.itemMall ) :
-											node.id !== 4 && node.id !== 6) ||
-											!!game.inventoryPending || state.batchPending
+										mallTitle( hudCopy( offer.name ), offer )
 									);
+									authoredText( mallControl( row, 10 ), rx, ry, String( offer.silk ) );
+									authoredText( mallControl( row, 8 ), rx, ry, hudCopy( "UIIT_STT_SILKMALL_SILK" ) );
+									const icon = iconPath( offer.icon );
+									if ( icon ) authoredImage( { ...mallControl( row, 1 ), texture: icon }, rx, ry );
+									const mark = state.categoriesLater ? mallBadgeMark( offer.badge ) : undefined;
+									if ( mark ) {
+										const iconRect = authoredRect( mallControl( row, 1 ), rx, ry );
+										const chip: UiRect = [ iconRect[0] + iconRect[2] - 12, iconRect[1], 12, 12 ];
+										rect( chip, mark.color );
+										quads.push( ...text.quads(
+											mark.letter,
+											[
+												chip[0],
+												chip[1] + 1,
+												chip[2],
+												chip[3] - 2
+											],
+											full,
+											white,
+											{ hAlign: 1, vAlign: 1 }
+										) );
+									}
+									controls.push( {
+										id: "item-mall-offer:" + offer.packageId,
+										label: mallTitle( hudCopy( offer.name ), offer ),
+										rect: authoredRect( mallControl( row, 1 ), rx, ry ),
+										kind: "button"
+									} );
+									for ( const node of Object.values( row ) ) {
+										if ( node.type !== "CIFButton" ) continue;
+										const action = node.id === 3 ? "item-mall-wear:" + index : node.id === 4 ?
+											"item-mall-buy:" + index :
+											node.id === 6 ?
+											"item-mall-reserve:" + index :
+											"item-mall-row:" + index + ":" + node.id;
+										authoredLabeledButton(
+											node,
+											rx,
+											ry,
+											action,
+											hudCopy(
+												node.id === 6 && state.categories[state.category]?.key === "basket" ?
+													"UIIT_STT_SILKMALL_DEL" :
+													node.text
+											),
+											(node.id === 3 ?
+												!game.itemMall || !itemMall.wearEnabled( offer, game.itemMall ) :
+												node.id !== 4 && node.id !== 6) ||
+												!!game.inventoryPending || state.batchPending
+										);
+									}
 								}
 							}
 						}
 					}
 					if ( state.selected && game.itemMall ) {
 						const page = data.windows.ifitemmallconfirmbuy!;
-						const row = data.windows.ifitemmallconfirmslot!;
+						// Port-only, not native (v1.696 interface, #5118): use the later price row.
+						const row = v1696Resources.window( "ifitemmallconfirmslot" ) ??
+							data.windows.ifitemmallconfirmslot!;
 						const currencyLayout = mallCurrencyRows( state.selected, state.quantity, state.points );
 						const currencies = currencyLayout.rows;
 						const dialogWidth = 327, height = currencyLayout.height;
@@ -27838,12 +32107,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						controls = drawFrame.controls = [];
 						blocks.push( [ mx, my, dialogWidth, height ] );
 						const prefix = ROOT + "interface/messagebox/msgbox2_window_";
-						paths.push( ...PARTS.map( part => prefix + part + ".png" ) );
+						paths.push( ...PARTS.map( part => nativeImage( prefix + part + ".ddj" ) ) );
 						quads.push(
 							...frameRing(
 								[ mx, my, dialogWidth, height ],
-								prefix,
-								PARTS.map( part => resources.size( prefix + part + ".png" ) ),
+								frameParts().map( framePart( prefix ) ),
+								PARTS.map( part => resources.size( nativeImage( prefix + part + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -27867,7 +32136,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							authoredChrome( node, mx, my );
 							if ( node.text ) authoredText( node, mx, my, hudCopy( node.text ) );
 						}
-						authoredText( mallControl( page, 40 ), mx, my, hudCopy( state.selected.name ) );
+						authoredText(
+							mallControl( page, 40 ),
+							mx,
+							my,
+							mallTitle( hudCopy( state.selected.name ), state.selected )
+						);
 						authoredText( mallControl( page, 42 ), mx, my, String( state.quantity ) );
 						const icon = iconPath( state.selected.icon );
 						if ( icon ) authoredImage( { ...mallControl( page, 11 ), texture: icon }, mx, my );
@@ -27877,6 +32151,22 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							authoredText( mallControl( row, 3 ), mx, cy, String( currency.amount ) );
 							authoredText( mallControl( row, 4 ), mx, cy, hudCopy( currency.label ) );
 						}
+						// Port-only (#4133): the confirm states the outcome
+						// before the player buys; no native string names it.
+						// It takes the notice row the layout grew for it
+						// (#4424), under the currency rows.
+						authoredText(
+							{ ...mallControl( page, 40 ), rect: [ 20, currencyLayout.noticeY, dialogWidth - 40, 14 ] },
+							mx,
+							my,
+							mallPurchaseOutcomeText(
+								game.itemMall,
+								state.selected.silk * state.quantity,
+								state.selected.giftSilk * state.quantity,
+								state.points,
+								false
+							)
+						);
 						controls.push( {
 							id: "item-mall-quantity",
 							label: hudCopy( "UIIT_STT_AMOUNT" ),
@@ -27884,7 +32174,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							kind: "text",
 							value: String( state.quantity ),
 							maxLength: 5,
-							disabled: game.inventoryPending
+							disabled: game.inventoryPending,
+							// GDR_ITEMMALL_CONFIRM_EDIT_COUNT draws by its authored
+							// alignment (right, authoredText above).
+							textAlign: authoredEditAlign( mallControl( page, 42 ).hAlign )
 						} );
 						if ( state.selected.allowsPoints ) {
 							authoredLabeledButton(
@@ -27946,14 +32239,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...normalTile(
 								[ mx + 16, my + 40, layout.width - 32, layout.height - 56 ],
-								MESSAGE_TILE,
-								resources.size( MESSAGE_TILE ),
+								MESSAGE_TILE_URL,
+								resources.size( MESSAGE_TILE_URL ),
 								full
 							),
 							...frameRing(
 								[ mx, my, layout.width, layout.height ],
-								MESSAGE_FRAME,
-								PARTS.map( part => resources.size( MESSAGE_FRAME + part + ".png" ) ),
+								frameParts().map( framePart( MESSAGE_FRAME ) ),
+								PARTS.map( part => resources.size( nativeImage( MESSAGE_FRAME + part + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -27972,7 +32265,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							const offer = question.offers[0]!;
 							authoredImage( mallControl( store, 10 ), mx, my );
 							authoredImage( mallControl( store, 1 ), mx, my );
-							authoredText( mallControl( store, 1 ), mx, my, hudCopy( offer.name ) );
+							authoredText( mallControl( store, 1 ), mx, my, mallTitle( hudCopy( offer.name ), offer ) );
 							const icon = iconPath( offer.icon );
 							if ( icon ) authoredImage( { ...mallControl( store, 12 ), texture: icon }, mx, my );
 						} else {
@@ -27986,7 +32279,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 										{ ...template, rect: [ 70, y, 100, 16 ], hAlign: 2 },
 										mx,
 										my,
-										hudCopy( offer.name )
+										mallTitle( hudCopy( offer.name ), offer )
 									);
 									authoredText(
 										{ ...template, rect: [ 165, y, 40, 16 ], hAlign: 2 },
@@ -28055,6 +32348,22 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								);
 							}
 						}
+						if ( question.kind === "basket" || question.kind === "worn" ) {
+							// Port-only (#4133): as the single purchase above,
+							// on the notice row the layout grew for it (#4424).
+							authoredText(
+								{ ...template, rect: [ 16, layout.noticeY, layout.width - 32, 14 ] },
+								mx,
+								my,
+								mallPurchaseOutcomeText(
+									game.itemMall,
+									question.offers.reduce( ( sum, offer ) => sum + offer.silk, 0 ),
+									question.offers.reduce( ( sum, offer ) => sum + offer.giftSilk, 0 ),
+									state.points,
+									true
+								)
+							);
+						}
 						authoredLabeledButton(
 							{ ...mallControl( store, 215 ), rect: [ layout.buttonX, layout.buttonY, 76, 22 ] },
 							mx,
@@ -28073,7 +32382,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					}
 					if ( state.pointDialog && game.itemMall ) {
 						const prefix = ROOT + "interface/messagebox/msgbox2_window_";
-						const pointPage = data.windows.ifitemmallusepoint!;
+						// Port-only, not native (v1.696 interface, #5118): use the later point dialog.
+						const pointPage = v1696Resources.window( "ifitemmallusepoint" ) ??
+							data.windows.ifitemmallusepoint!;
 						const pointWidth = 233, pointHeight = 177;
 						const px = Math.floor( (w - pointWidth) / 2 ), py = Math.floor( (h - pointHeight) / 2 );
 						controls = drawFrame.controls = [];
@@ -28081,8 +32392,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						quads.push(
 							...frameRing(
 								[ px, py, pointWidth, pointHeight ],
-								prefix,
-								PARTS.map( part => resources.size( prefix + part + ".png" ) ),
+								frameParts().map( framePart( prefix ) ),
+								PARTS.map( part => resources.size( nativeImage( prefix + part + ".ddj" ) ) ),
 								full
 							)
 						);
@@ -28096,7 +32407,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							kind: "text",
 							value: String( state.pointDraft ),
 							maxLength: 10,
-							disabled: game.inventoryPending
+							disabled: game.inventoryPending,
+							// GDR_ITEMMALL_USE_POINT_EDIT_USE_POINT draws by its
+							// authored alignment (right, authoredText above).
+							textAlign: authoredEditAlign( mallControl( pointPage, 41 ).hAlign )
 						} );
 						authoredLabeledButton(
 							mallControl( pointPage, 50 ),
@@ -28110,7 +32424,64 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					endWindow( mallAdmission, "item-mall" );
 				}
 			}
+			// Port-only (#3906): Magic Cube linked-storage window. Client-local
+			// after the use confirm; contents from linkedStorage on the bag row.
+			if ( worldVisible && game && magicCubeHud.cubeSlot() !== null ) {
+				const cubeSlot = magicCubeHud.cubeSlot()!,
+					cube = game.inventory.find( row => row.slot === cubeSlot ),
+					capacity = cube?.linkedStorage?.capacity ?? cube?.nativeFields?.itemParam9_2bc ?? 0,
+					cols = 5,
+					rows = Math.max( 1, Math.ceil( capacity / cols ) ),
+					width = 36 + cols * 36 + 20,
+					height = 70 + rows * 36 + 48,
+					busy = !!game.inventoryPending;
+				if ( cube && isMagicCube( cube.typeFlags ) && capacity > 0 ) {
+					const admission = beginWindow();
+					const [px, py] = windowOrigin( "Magic Cube", [
+						Math.max( 0, Math.floor( (w - width) / 2 ) - 120 ),
+						Math.floor( (h - height) / 2 ),
+						width,
+						height
+					] );
+					controls.push( {
+						id: "magic-cube-body",
+						label: cube.name ?? "Magic Cube",
+						kind: "region",
+						rect: [ px, py + 34, width, height - 34 ]
+					} );
+					windowBox( cube.name ?? "Magic Cube", px, py, width, height );
+					paths.push( MESSAGE_TILE_URL, ...PARTS.map( part => nativeImage( FRAME + part + ".ddj" ) ) );
+					quads.push(
+						...normalTile(
+							[ px + 12, py + 40, width - 24, height - 56 ],
+							MESSAGE_TILE_URL,
+							resources.size( MESSAGE_TILE_URL ),
+							full
+						)
+					);
+					quads.push(
+						...text.quads(
+							`${cube.quantity} / ${capacity}`,
+							[ px + 16, py + 44, width - 32, 18 ],
+							full,
+							white,
+							{ hAlign: 1 }
+						)
+					);
+					for ( let slot = 0; slot < capacity; slot++ ) {
+						const x = px + 18 + (slot % cols) * 36,
+							y = py + 68 + Math.floor( slot / cols ) * 36;
+						rect( [ x - 1, y - 1, 34, 34 ], [ 0.38, 0.34, 0.25, 1 ] );
+						rect( [ x, y, 32, 32 ], [ 0.035, 0.04, 0.035, 1 ] );
+						const item = cube.linkedStorage?.rows.find( row => row.slot === slot );
+						nativeItem( `magic-cube-slot:${slot}`, item, [ x, y, 32, 32 ], busy );
+					}
+					button( "magic-cube-close", hudCopy( CLOSE_CAPTION ), px + width - 74, py + 5, 62 );
+					endWindow( admission, "magic-cube" );
+				}
+			}
 			if ( game?.arenaChest?.phase === "closed" || game?.arenaChest?.error ) arenaHiddenID = "";
+			if ( game?.arenaChest?.phase !== "claimable" ) arenaDiscard.chestID = "";
 			if (
 				worldVisible && game?.arenaChest && game.arenaChest.phase !== "closed" &&
 				game.arenaChest.phase !== "countdown" && game.arenaChest.id !== arenaHiddenID
@@ -28123,17 +32494,27 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				const pages = Math.max( 1, Math.ceil( chest.items.length / 32 ) );
 				arenaPage = Math.min( arenaPage, pages - 1 );
-				const px = Math.floor( (w - width) / 2 ), py = Math.floor( (h - height) / 2 );
-				controls = drawFrame.controls = [];
 				const admission = beginWindow();
-				blocks.push( full );
+				const [px, py] = windowOrigin( "Survival Arena", [
+					Math.max( 0, Math.floor( (w - width - 380) / 2 ) ),
+					Math.floor( (h - height) / 2 ),
+					width,
+					height
+				] );
+				controls.push( {
+					id: "arena-chest-body",
+					label: "Survival rewards",
+					kind: "region",
+					rect: [ px, py + 34, width, height - 34 ]
+				} );
+				if ( chest.phase === "checkpoint" ) blocks.push( full );
 				windowBox( "Survival Arena", px, py, width, height );
-				paths.push( MESSAGE_TILE, ...PARTS.map( part => FRAME + part + ".png" ) );
+				paths.push( MESSAGE_TILE_URL, ...PARTS.map( part => nativeImage( FRAME + part + ".ddj" ) ) );
 				quads.push(
 					...normalTile(
 						[ px + 16, py + 40, width - 32, height - 56 ],
-						MESSAGE_TILE,
-						resources.size( MESSAGE_TILE ),
+						MESSAGE_TILE_URL,
+						resources.size( MESSAGE_TILE_URL ),
 						full
 					)
 				);
@@ -28149,21 +32530,27 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						hAlign: 2
 					} )
 				);
+				button( "arena-inventory", "Inventory", px + width - 107, py + 44, 83 );
 				rect( [ px + 30, py + 100, width - 60, 1 ], [ 0.46, 0.4, 0.28, 0.8 ] );
 				for ( let slot = 0; slot < 32; slot++ ) {
 					const x = px + 86 + (slot % 8) * 36, y = py + 120 + Math.floor( slot / 8 ) * 36;
 					rect( [ x - 1, y - 1, 34, 34 ], [ 0.38, 0.34, 0.25, 1 ] );
 					rect( [ x, y, 32, 32 ], [ 0.035, 0.04, 0.035, 1 ] );
 				}
-				for ( const item of chest.items.slice( arenaPage * 32, (arenaPage + 1) * 32 ) ) {
-					const local = item.slot - arenaPage * 32;
+				for ( const [local, item] of chest.items.slice( arenaPage * 32, (arenaPage + 1) * 32 ).entries() ) {
 					nativeItem( `arena-chest-item:${item.slot}`, item, [
 						px + 86 + (local % 8) * 36,
 						py + 120 + Math.floor( local / 8 ) * 36,
 						32,
 						32
 					] );
-					controls[controls.length - 1] = { ...controls[controls.length - 1]!, draggable: false };
+					if ( chest.phase !== "claimable" || game.inventoryPending ) {
+						controls[controls.length - 1] = {
+							...controls[controls.length - 1]!,
+							draggable: false,
+							carry: false
+						};
+					}
 				}
 				button( "arena-prev", "Previous", px + 50, py + 274, 100, arenaPage === 0 );
 				button( "arena-next", "Next page", px + 310, py + 274, 100, arenaPage >= pages - 1 );
@@ -28179,7 +32566,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				const saved = chest.phase === "claimable" || chest.phase === "recoverable";
 				quads.push(
 					...text.quads(
-						saved ?
+						chest.phase === "claimable" ?
+							"Drag rewards into your inventory or take all." :
+							saved ?
 							"Speak to Event So-ok to collect or resume." :
 							`Automatic collection in ${Math.floor( seconds / 60 )}:${
 								String( seconds % 60 ).padStart( 2, "0" )
@@ -28199,8 +32588,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						{ hAlign: 1 }
 					)
 				);
-				const notice = chest.error ??
-					(chest.stage === 5 ?
+				const discarding = chest.phase === "claimable" && arenaDiscard.chestID === chest.id;
+				const notice = discarding ? "Discard the remaining items? You keep your gold." : chest.error ??
+					(chest.phase === "claimable" ?
+						"Close to save any remaining items for later." :
+						chest.stage === 5 ?
 						"All five stages cleared. Collect your rewards!" :
 						"Next clear replaces this chest. Death loses it.");
 				quads.push(
@@ -28212,19 +32604,35 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						{ hAlign: 1 }
 					)
 				);
-				button( "arena-claim", "Collect & leave", px + 42, py + 394, 160 );
-				if ( chest.phase === "claimable" ) button( "arena-close", "Close", px + 258, py + 394, 160 );
-				else {button(
-						"arena-continue",
-						"Next stage",
-						px + 258,
-						py + 394,
-						160,
-						chest.stage >= 5 || chest.phase !== "checkpoint" && chest.phase !== "recoverable"
-					);}
-				if ( chest.phase === "recoverable" ) button( "arena-close", "Close", px + width - 76, py + 44, 50 );
+				if ( chest.phase === "claimable" ) {
+					button( "arena-claim", "Take all", px + 24, py + 394, 130 );
+					button( "arena-discard", discarding ? "Confirm discard" : "Discard rest", px + 165, py + 394, 130 );
+					button( "arena-close", "Close", px + 306, py + 394, 130 );
+				} else {
+					const hasNextStage = chest.stage < 5;
+					button( "arena-claim", "Take all & end run", px + (hasNextStage ? 42 : 150), py + 394, 160 );
+					if ( hasNextStage ) button( "arena-continue", "Next stage", px + 258, py + 394, 160 );
+				}
+				if ( chest.phase === "recoverable" ) button( "arena-close", "Close", px + width - 74, py + 5, 62 );
 
 				endWindow( admission, "arena-chest" );
+			}
+			if ( worldVisible && game?.caravanHire ) {
+				// Port-only and modal (caravan-hire-window.ts): the hire window
+				// takes every control and the whole screen while it is open.
+				controls = drawFrame.controls = [];
+				blocks.push( full );
+				const caravanHirePaint: CaravanHirePaint = {
+					beginWindow: frame => frameDraw.beginWindow( frame ),
+					endWindow: ( frame, mark, owner ) => frameDraw.endWindow( frame, mark, owner ),
+					windowBox: ( frame, spec ) => frameDraw.windowBox( frame, spec ),
+					closeButton: ( frame, x, y, id ) => frameDraw.closeButton( frame, x, y, id ),
+					button: ( frame, spec ) => frameDraw.button( frame, spec ),
+					rect: ( frame, spec ) => frameDraw.rect( frame, spec ),
+					image: ( frame, spec ) => frameDraw.image( frame, spec ),
+					label: ( frame, spec ) => frameDraw.label( frame, spec )
+				};
+				drawCaravanHire( drawFrame, caravanHirePaint, { hire: game.caravanHire, hud: caravanHireHud } );
 			}
 			if ( worldVisible && game && withdrawal.confirming() && hud.data() ) {
 				const state = withdrawal.read( game, hud.data()?.masteryCosts ?? {}, hud.data()?.withdrawalGoldPrices );
@@ -28246,12 +32654,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					texture: "",
 					color: [ 0.04, 0.035, 0.025, 0.96 ]
 				} );
-				paths.push( ...PARTS.map( part => prefix + part + ".png" ) );
+				paths.push( ...PARTS.map( part => nativeImage( prefix + part + ".ddj" ) ) );
 				quads.push(
 					...frameRing(
 						[ px, py, width, height ],
-						prefix,
-						PARTS.map( part => resources.size( prefix + part + ".png" ) ),
+						frameParts().map( framePart( prefix ) ),
+						PARTS.map( part => resources.size( nativeImage( prefix + part + ".ddj" ) ) ),
 						full
 					)
 				);
@@ -28352,8 +32760,36 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				}
 				endWindow( admission, "withdrawal-confirm" );
 			}
+			if (
+				worldVisible && carriedItem &&
+				(ITEM_CARRY_PANELS.includes( panel ) || carriedItem.source.startsWith( "magic-cube-slot:" ) ||
+					carriedItem.source.startsWith( "arena-chest-item:" ))
+			) {
+				const item = carriedRow( carriedItem, game ), path = iconPath( item?.icon );
+				if ( path ) {
+					paths.push( path );
+					if ( resources.has( path ) ) {
+						rect( [ carriedItem.x - 16, carriedItem.y - 16, 32, 32 ], white, path );
+					}
+				}
+			}
+			if ( worldVisible && carriedMacroPotion?.icon ) {
+				paths.push( carriedMacroPotion.icon );
+				if ( resources.has( carriedMacroPotion.icon ) ) {
+					rect(
+						[ carriedMacroPotion.x - 16, carriedMacroPotion.y - 16, 32, 32 ],
+						white,
+						carriedMacroPotion.icon
+					);
+				}
+			}
 			if ( worldVisible && carriedShortcut && game ) {
-				const binding = quickSlotDrag( carriedShortcut.id, 0, game ),
+				const binding = quickSlotDrag(
+						carriedShortcut.id,
+						0,
+						quickslotState( game ),
+						extendedQuickslotHud.skinSlotCount()
+					),
 					skill = binding?.kind === 0x49 ?
 						skillMetadataById( game, binding.payload ) :
 						undefined,
@@ -28383,8 +32819,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			}
 			if ( worldVisible ) {
 				paths.push(
-					ROOT + "interface/ifcommon/com_tooltip_corner.png",
-					ROOT + "interface/ifcommon/com_tooltip_edge.png"
+					nativeImage( ROOT + "interface/ifcommon/com_tooltip_corner.ddj" ),
+					nativeImage( ROOT + "interface/ifcommon/com_tooltip_edge.ddj" )
 				);
 				const control = controls.find( c => c.id === hover ),
 					key = control && hudTooltipKey( control.id, avatarView, blockTab ),
@@ -28399,8 +32835,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				let tooltip: readonly TooltipRow[] = value ? [ { value, color: 0xffffffff } ] : [];
 				// Port-only set panel: the rows of the second box beside an item's own (Experimental set tooltip).
 				let sideTooltip: readonly TooltipRow[] = [];
-				const petBinding = control?.id.startsWith( "hotbar:" ) ?
-					game?.quickSlots?.find( entry =>
+				const petBinding = control?.id.startsWith( "hotbar:" ) && game ?
+					quickslotState( game ).quickSlots?.find( entry =>
 						entry.slot === Number( control.id.slice( 7 ) ) && entry.kind === 0x4a &&
 						entry.payload > PET_SKILL_SHORTCUT_BASE
 					) :
@@ -28420,7 +32856,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							game.petTraining.points,
 							design.option === 1 ||
 								(game.petTraining.skills.find( entry => entry.id === skill.id - 1 )?.level ?? 0) >=
-									design.maxLevel
+									(petSkillDesign( design.id - 1 )?.maxLevel ?? design.maxLevel)
 						);
 					}
 				}
@@ -28446,7 +32882,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						lookup = ( symbol: string ) =>
 							!symbol || symbol === "xxx" ?
 								"" :
-								localization.text( symbol, "" ) || hudData.strings[symbol] || "";
+								localization.text( symbol, "" ) || hudData.strings[symbol] || MAGIC_CUBE_COPY[symbol] ||
+								"";
 					const items = tooltipItems(
 							id,
 							game,
@@ -28456,13 +32893,18 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								undefined
 						),
 						item = items[0];
-					if ( id.startsWith( "item-mall-offer:" ) ) {
-						const offer = game.itemMall?.offers.find( row =>
-							row.packageId === Number( id.slice( "item-mall-offer:".length ) )
-						);
+					if ( id.startsWith( "item-mall-offer:" ) || id.startsWith( "item-mall-popup:" ) ) {
+						// The classic row's icon names its package; a renewal card
+						// names its place on the page (renewal-mall-view.ts).
+						const offer = id.startsWith( "item-mall-offer:" ) ?
+							game.itemMall?.offers.find( row =>
+								row.packageId === Number( id.slice( "item-mall-offer:".length ) )
+							) :
+							game.itemMall &&
+							itemMall.read( game.itemMall ).offers[Number( id.slice( "item-mall-popup:".length ) )];
 						if ( offer ) {
 							tooltip = [
-								{ value: lookup( offer.name ), color: 0xffffffff, heading: true },
+								{ value: mallTitle( lookup( offer.name ), offer ), color: 0xffffffff, heading: true },
 								...tooltipDescription( lookup( offer.description ) ),
 								...mallTooltipRows( offer, {
 									rollOfCloth: lookup( "UIIT_STT_ROLL_OF_CLOTH" ),
@@ -28494,16 +32936,20 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						next.entities.find( e => e.gid === game.localGid )?.movementMode
 					);
 					if ( action ) tooltip = [ { value: lookup( action ), color: 0xffffffff } ];
+					const portal = action && fortressPortalTooltipLine( id, game, next.simulationTimeMs ?? 0, lookup );
+					if ( portal ) tooltip = [ ...tooltip, { value: portal, color: 0xffffffff } ];
 					let skill = id.startsWith( "skill:" ) ? Number( id.slice( 6 ) ) : 0;
 					if ( id.startsWith( "hotbar:" ) ) {
-						const binding = game.quickSlots?.find( row => row.slot === Number( id.slice( 7 ) ) );
+						const binding = quickslotState( game ).quickSlots?.find( row =>
+							row.slot === Number( id.slice( 7 ) )
+						);
 						if ( binding?.kind === 0x49 ) skill = binding.payload;
 					}
 					if ( item || skill ) {
 						const country = game.guide?.country,
 							gender = next.session?.characters?.find( row => row.name === next.session?.character )
 								?.gender,
-							sex = gender === 0 ? 1 : gender === 1 ? 0 : undefined,
+							sex = wearerSex( game.localSex, gender ),
 							sealUnderHeading = experimental.state().saved.sealUnderHeading,
 							expansion = game.levelCap === EXPANSION_LEVEL_CAP,
 							// Port-only set block: the published groups with the bag they are counted in.
@@ -28513,14 +32959,29 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								game.inventory
 							),
 							setGroups = sets?.groups,
-							setEquipment = sets?.equipment;
+							setEquipment = sets?.equipment,
+							// The Hole block's reuse line: the session's cooldown
+							// rows on the quickslot's simulation clock.
+							cooldowns = { rows: game.itemCooldowns ?? [], nowMs: quickslotTime },
+							// Port-only SRO_SHIPWRECK_FROM_90: the shard admits level
+							// 90 to the 91-100 Shipwreck Holes; the band prints it.
+							shipwreckFrom90 = game.shipwreckFrom90 === true,
+							// Its live whole second rides the memo key below, so a
+							// running clock ticks under a held hover.
+							cooldownSecond = item ? holeClockSecond( item, cooldowns ) : HOLE_CLOCK_STILL,
+							// The fortress items' use restriction rows colour by these.
+							fortress = fortressItemViewer( game.fortress, game.social );
 						if (
 							tooltipMemo && tooltipMemo.item === item && tooltipMemo.skill === skill &&
 							tooltipMemo.progression === game.progression && tooltipMemo.learned === game.skills &&
 							tooltipMemo.catalog === hudData.tooltipSkills && tooltipMemo.country === country &&
 							tooltipMemo.sex === sex && tooltipMemo.sealUnderHeading === sealUnderHeading &&
 							tooltipMemo.expansion === expansion &&
-							tooltipMemo.setGroups === setGroups && tooltipMemo.setEquipment === setEquipment
+							tooltipMemo.shipwreckFrom90 === shipwreckFrom90 &&
+							tooltipMemo.setGroups === setGroups && tooltipMemo.setEquipment === setEquipment &&
+							tooltipMemo.cooldownRows === game.itemCooldowns &&
+							tooltipMemo.cooldownSecond === cooldownSecond &&
+							tooltipMemo.fortressState === game.fortress && tooltipMemo.social === game.social
 						) {
 							tooltip = tooltipMemo.rows;
 							sideTooltip = tooltipMemo.side;
@@ -28530,7 +32991,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									item,
 									game.progression ?? { masteries: [] },
 									lookup,
-									{ country, sex, sealUnderHeading, expansion, sets }
+									{
+										country,
+										sex,
+										sealUnderHeading,
+										expansion,
+										sets,
+										cooldowns,
+										shipwreckFrom90,
+										fortress
+									}
 								) :
 								skillTooltip(
 									{
@@ -28555,8 +33025,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								sex,
 								sealUnderHeading,
 								expansion,
+								shipwreckFrom90,
 								setGroups,
 								setEquipment,
+								cooldownRows: game.itemCooldowns,
+								cooldownSecond,
+								fortressState: game.fortress,
+								social: game.social,
 								rows: tooltip,
 								side: sideTooltip
 							};
@@ -28568,7 +33043,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									item,
 									game.progression ?? { masteries: [] },
 									lookup,
-									{ country, sex, sealUnderHeading, expansion, sets }
+									{
+										country,
+										sex,
+										sealUnderHeading,
+										expansion,
+										sets,
+										cooldowns,
+										shipwreckFrom90,
+										fortress
+									}
 								)
 							);
 						}
@@ -28586,7 +33070,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 									guildPointUnit: lookup( "UIIT_STT_GUILD_POINT_GP" ),
 									// Port-only (SRO_NASRUN): no native string names the token.
 									nasrunToken: "Devil's Spirit tokens",
-									nasrunTokenHeld: "You hold"
+									nasrunTokenHeld: "You hold",
+									// Port-only (#3910): the arena coin row's word.
+									arenaCoin: BATTLE_ARENA_COPY.UIIT_MSG_ARENA_HONORMEDAL,
+									arenaCoinUnit: lookup( "UIIT_STT_UNIT" )
 								} )
 							];
 						}
@@ -28600,8 +33087,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						tooltip,
 						control.rect,
 						full,
-						( s, strong ) => text.run( s, strong ? 2 : 0 ).width,
-						experimental.state().saved.fitWindowLabels
+						( s, strong ) => text.run( s, strong ? 2 : 0 ).width
 					);
 					paths.push( ...bubble.paths );
 					if ( bubble.paths.every( resources.has ) ) {
@@ -28620,8 +33106,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							sideTooltip,
 							bubble.quads[0]!.rect,
 							full,
-							( s, strong ) => text.run( s, strong ? 2 : 0 ).width,
-							experimental.state().saved.fitWindowLabels
+							( s, strong ) => text.run( s, strong ? 2 : 0 ).width
 						);
 						paths.push( ...side.paths );
 						if ( side.paths.every( resources.has ) ) {
@@ -28650,12 +33135,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				paths.push( iconPath );
 				const iconSize = resources.size( iconPath );
 				if ( iconSize ) {
-					const iconRect: UiRect = [
+					const iconRect: UiRect = guideIconsHud.slot( "quest", [
 						w - QUEST_INFO_ICON_X_INSET,
 						QUEST_INFO_ICON_Y,
 						iconSize[0],
 						iconSize[1]
-					];
+					], hudView );
 					rect( iconRect, white, iconPath );
 					controls.push( {
 						id: "quest-info-icon",
@@ -28665,7 +33150,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					} );
 				}
 			}
+			hudView.hudCorner = hudCorner;
+			hudView.game = game;
+			guideIconsHud.drawMacroGuide( drawFrame, hudView );
+			const guideIconsChanged = guideIconsHud.endFrame();
 			mapHud.details( { worldVisible, panel, pressed, hover, full, paths, quads, text, resources, rect } );
+			targetMenuHud.draw( drawFrame, hudView );
 			const preConsoleQuads = quads.length,
 				preConsoleControls = controls.length,
 				preConsoleBlocks = blocks.length;
@@ -28855,6 +33345,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						`Health ${local?.hp ?? "unknown"}; mana ${local?.mp ?? "unknown"}; target ${
 							target?.name ?? "none"
 						}. ${next.entities.length} nearby entities.` :
+						// A failed session names its reason (Session HTTP request
+						// rejected, ...): the bare phase told a screen reader only
+						// "failed" while the cause reached the diagnostics alone.
+						phase === "failed" && next.session?.error ?
+						title.message( next.session.error ) :
 						phase),
 				controls
 			};
@@ -28874,13 +33369,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			// An open map wants every tile a drag can reveal, even when it opened
 			// before its warm build ran.
 			if ( panel === "Map" ) {
-				const expandedMap = expandedWorldMapOn( game );
-				paths.push(
-					...worldMapImagePaths(
-						expandedMap ? hud.data()?.expandedMapIcons : hud.data()?.mapIcons,
-						expandedMap ? hud.data()?.mapLayout : undefined
-					)
-				);
+				const chosen = chosenWorldMap( game, hud.data() );
+				paths.push( ...worldMapImagePaths( chosen.icons, chosen.layout ) );
 			}
 			// Every item list the player already holds is warm, not only the bag:
 			// a pet's bag, the avatar slots and an opened storage drew their icons
@@ -28902,8 +33392,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			// Publication: the demand is final for this layout. Frozen, it lets
 			// resources.step skip re-reading it on the frames until the next layout.
 			Object.freeze( paths );
-			dirty = resources.step( paths, now );
+			// The art open windows wait on goes first (#5595).
+			dirty = resources.step( paths, now, windowMissing );
 			if ( dirty ) layoutResourcesRevision++;
+			if ( guideIconsChanged ) dirty = true;
 			if ( windowWarm.active() ) {
 				// Keep the demand, publish nothing, and close the unseen window.
 				windowWarm.end( paths );
@@ -28916,7 +33408,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 			gauges.end();
 			// Text runs travel to the renderer whole: the GPU packer writes one record
 			// per glyph straight into its buffer (text-run.ts, device/ui.ts).
-			quads = drawFrame.quads = resolveTextOverlaps( quads, experimental.state().saved.fitWindowLabels );
+			quads = drawFrame.quads = resolveTextOverlaps( quads );
 			probe?.detailEnd( "ui-finalize" );
 			probe?.detailBegin( "ui-compare" );
 			// Semantics are returned only when they change (uiPublication): a
@@ -28942,6 +33434,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 		================
 		*/
 		dispose() {
+			extendedQuickslotHud.dismiss(); // Port-only, not native (v1.696 interface, #5118): release claimed keys.
 			if ( !disposed ) persistWindowPositions();
 			itemMall.reset();
 			skillTraining.reset();
@@ -28970,6 +33463,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					resources,
 					hud,
 					guideResources,
+					v1696Resources,
 					minimapResources,
 					mapHud,
 					stallCategories,

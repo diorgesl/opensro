@@ -52,7 +52,8 @@ func (rt *Runtime) MonsterAttackPlan(instance monster.Instance, requestedSkillID
 	var zero simulation.MonsterAttackPlan
 	// Structures do not act as monsters do; a guard tower's fire is the
 	// fortress war's (fortress structures never chase or retaliate).
-	if instance.Ref.Structure || !instance.Ref.RewardActionPinned || rt.deps.SkillData() == nil {
+	// Owner decision (port choice): no pillar basic attacks or skill casts.
+	if instance.Ref.Structure || instance.Ref.TemplePillar() || !instance.Ref.RewardActionPinned || rt.deps.SkillData() == nil {
 		return zero, false
 	}
 	if requestedSkillID == 0 {
@@ -188,7 +189,9 @@ lock spans admission, HP/status commit and publication ordering.
 ================
 */
 func (rt *Runtime) monsterAttackStage(divisionID string, instance monster.Instance, targetGid, skillID uint32, nowMs int64, release *pendingMonsterCast) (result simulation.MonsterAttackResult) {
-	if targetGid == 0 || skillID == 0 || rt.Monsters == nil ||
+	// Owner decision (port choice): passive pillars cannot execute even a
+	// stale or explicitly requested combat action.
+	if instance.Ref.TemplePillar() || targetGid == 0 || skillID == 0 || rt.Monsters == nil ||
 		!monsterOwnsDefaultSkill(instance, skillID) {
 		return result
 	}
@@ -219,6 +222,23 @@ func (rt *Runtime) monsterAttackStage(divisionID string, instance monster.Instan
 			rt.Monsters.CompleteMonsterSkillCommand(divisionID, instance.Gid, skill.AICommandDurationMs(speed), nowMs)
 		}
 	}()
+	// A fitp cast is a ground cast once prepared (the skill execution entry turns the target
+	// bit off and stores the position): its release selects victims from the
+	// stored point and never looks up the original target. Dispatching here,
+	// before the character/COS lookup, keeps a release alive after the target
+	// dies, departs or changes floors, and covers a cast prepared against a
+	// companion.
+	if release != nil && release.fixed && skill.ActionArea.Shape == 3 {
+		attacker, err := combat.MonsterInstanceStats(instance)
+		if err != nil {
+			return result
+		}
+		mover, exists := rt.Monsters.Mover(divisionID, instance.Gid)
+		if !exists {
+			return result
+		}
+		return rt.monsterFixedAreaRelease(divisionID, instance, skill, attacker, mover.LivePoseAt(nowMs, nil), *release, targetGid, nowMs)
+	}
 	character := rt.findCharacterByGid(divisionID, targetGid)
 	if character == nil {
 		// A hit addressed to a COS gid (a mounted rider's ride, redirected
@@ -291,6 +311,23 @@ func (rt *Runtime) monsterAttackStage(divisionID string, instance monster.Instan
 			return rt.prepareMonsterCast(divisionID, instance, monsterCastRecipient{snapshot, enterworld.ObjectIDForCharacter(snapshot)}, skill, nowMs)
 		}
 		return rt.releaseMonsterSelfEffect(divisionID, instance, skill, nowMs, nil)
+	}
+	// The mob target checks refuse a player whose stone instance stands
+	// (char+0xC44). Only the command path asks here: the native checks are
+	// selection checks, and this port infers a cast the monster already owns
+	// releases without asking again (the release revalidation was not
+	// traced). Summons and self effects above strike nobody and are left as
+	// they were.
+	if release == nil && rt.PlayerStoneCursed(divisionID, targetGid) {
+		result.Refusal = simulation.MonsterAttackCommandRejected
+		return result
+	}
+	// A Battle Arena world's check judges a monster's attack too: out of
+	// play the command is refused (the AI keeps its target and asks again),
+	// and a cast's release does not land (battlearena_attack.go).
+	if rt.battleArenaMonsterAttackRefused(divisionID, instance, snapshot, snapshot.NativeBodyStatus, nowMs) {
+		result.Refusal = simulation.MonsterAttackCommandRejected
+		return result
 	}
 	actionLifecycleMs, actionLifecyclePinned := skill.ActionLifecycleMs()
 	if !ok || !skill.CombatPinned || !skill.Attack.Present ||

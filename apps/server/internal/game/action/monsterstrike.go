@@ -124,6 +124,11 @@ and the damage it returns to the monster (a fatal hit included).
 func (rt *Runtime) monsterStrikePlayer(in monsterStrikeInput, character, snapshot *enterworld.Character, defender combat.Stats, pose simulation.Spawn) monsterStrikeOutcome {
 	divisionID, instance, skill, nowMs := in.division, in.instance, in.skill, in.now
 	out := monsterStrikeOutcome{alive: true}
+	// The arena check runs again at the hit, an area victim's included.
+	if rt.battleArenaMonsterAttackRefused(divisionID, instance, snapshot, snapshot.NativeBodyStatus, nowMs) {
+		out.refusal = simulation.MonsterAttackCommandRejected
+		return out
+	}
 	strike := playerStrike{division: divisionID, victim: character, killer: deathKiller{monster: &instance}, skill: skill, now: nowMs}
 	actor := criticalActor{division: divisionID, monster: instance.Gid}
 	if !rt.planPlayerStrike(&strike,
@@ -211,11 +216,17 @@ func (rt *Runtime) monsterStrikeCOS(in monsterStrikeInput, owner *enterworld.Cha
 	if rt.Monsters != nil {
 		_, populationMonster = rt.Monsters.Get(divisionID, instance.Gid)
 	}
+	// The arena check runs again at a population monster's hit (a
+	// companion attacker was judged by its own lane).
+	if populationMonster && rt.battleArenaMonsterAttackRefused(divisionID, instance, owner, pet.NativeBodyStatus, nowMs) {
+		out.refusal = simulation.MonsterAttackCommandRejected
+		return out
+	}
 	if populationMonster && rt.spiritBraced(owner, pet) {
 		skill.Knockback.Present = false
 	}
 	ownerBlock := rt.newCosAbnormalOwnerForPet(divisionID, owner, pet, nowMs)
-	defender, err := cosCombatStats(ref, pet, ownerBlock.block, rt.cosDebuffWords(divisionID, owner.Name, pet.GID, nowMs))
+	defender, err := cosCombatStats(ref, pet, ownerBlock.block, rt.cosWordsHeld(divisionID, owner.Name, pet.GID, nowMs))
 	if err != nil {
 		return out
 	}
@@ -366,7 +377,7 @@ func (rt *Runtime) applyCOSHitInDoor(divisionID string, hit *cosHit, nowMs int64
 	var spiritFrames, spiritPrivate []wire.Frame
 	for _, formula := range hit.formulas {
 		hit.context.Magical = hit.context.Magical || formula.MagicalDamage != 0
-		if hit.monsterSource && rt.petShieldRecipientAllowed(owner) {
+		if hit.monsterSource && rt.petShieldRecipientAllowed(divisionID, owner) {
 			formula.Damage = rt.absorbPetShield(divisionID, pet.GID, formula.Damage, nowMs)
 			formula.Damage = rt.petTrainedDamageTaken(divisionID, owner, live, formula.Damage, nowMs)
 		}
@@ -551,6 +562,9 @@ func (rt *Runtime) publishMonsterStrikes(p monsterPublication, primary monsterSt
 		}
 		result.Private = append(result.Private, private)
 	}
+	// The swing has landed: a caster that queued a deferred vital
+	// instruction at engage takes it now (monsterdeferred.go).
+	result.Frames = append(result.Frames, simFrames(rt.applyMonsterDeferredSelfHit(in.division, in.instance, skill, in.now))...)
 	return result
 }
 
@@ -588,5 +602,5 @@ simulationFrame
 ================
 */
 func simulationFrame(f wire.Frame) simulation.Frame {
-	return simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, Scope: f.Scope}
+	return simulation.Frame{Opcode: f.Opcode, Payload: f.Payload, Current: f.Current, OnceKey: f.OnceKey, Scope: f.Scope}
 }

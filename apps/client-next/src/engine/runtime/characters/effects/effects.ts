@@ -30,9 +30,20 @@ import {
 } from "@/engine/foundation/animation/sound-selectors";
 import { trimToEffectBudget } from "@/engine/foundation/animation/effect-room";
 import {
+	classifyEffectOwner,
+	effectStageIsHit,
+	effectVisualMark,
+	otherPlayerEffectDraws,
+	type EffectMark,
+	type OtherPlayerEffects
+} from "@/engine/foundation/animation/effect-owner";
+import type { FrameClocks } from "@/engine/foundation/animation/actor-clock";
+import {
+	petGearChainDelay,
 	WOLF_EFFECT_MAX_PARTS,
 	WOLF_EFFECT_SECONDS,
 	wolfEffectSound,
+	isWolfHuntLunge,
 	wolfEffectKind,
 	wolfEffectParts
 } from "@/engine/foundation/animation/wolf-effects";
@@ -98,6 +109,7 @@ import {
 	worldDelta
 } from "@/engine/foundation/world/world-space";
 import { SYSTEM_CAPTURE_MARK } from "@/engine/contracts/orb";
+import { effectProgramModel, isEffectProgramModel } from "@/engine/foundation/assets/effect-programs";
 
 /*
 ================
@@ -137,7 +149,15 @@ type EffectGameplay = Pick<
 	| "movementRevision"
 	| "movementPath"
 	| "movementTransition"
+	| "hwanLevels"
+	// Port-only (#3921): the party roster, so the crowd step can tell a
+	// party member's cast from a stranger's.
+	| "social"
 >;
+// Port-only (Blue Berserk, not native): the 2nd Hwan body record the owner wears from Blue level 1.
+const HWAN2_MODE_RECORD = "SYSTEM_CH_HWAN2MODE";
+// How long after a character first appears a Berserk is taken as already running.
+const HWAN_ENTRY_QUIET_MS = 5000;
 // TID4 6 in the COS type word: the captured quest monster.
 const CAPTURED_MONSTER_TYPE = 6 << 11;
 // The effect actors drawn at once: cast visuals, state and attached
@@ -233,6 +253,27 @@ function importedProjectileBasis(
 		backX = f( x * inverse ),
 		backZ = f( z * inverse );
 	return importedModelBasis( [ backZ, 0, f( -backX ), 0, 1, 0, backX, 0, backZ ] );
+}
+/*
+================
+programPlacementYaw
+
+The placement yaw that draws a flying .efp program as native does. Its
+mover keeps the native fYaw its Initialize caller hands it (SetYaw 8536C0
+stores it at +0x88), and transform event 3 (CIDecoMoveObj_OnTransformEvent
+8E0E20, rotation axis byte +0xD4 = 1) builds the program's matrix with
+451A10: m11 = cos, m13 = sin (CRT_sin 9C4680, fsin at 9C46ED), m31 = -sin,
+m33 = cos (CRT_cos 9C4550, fcos at 9C45BD). That is D3DX's RotationY of
+-fYaw, so the program's local +Z lands on (-sin, 0, cos) of the yaw.
+placement() lays local +Z on (sin, 0, cos) of its argument, so the program
+takes the negated yaw (#5534: an Ice Bolt drawn with +fYaw was mirrored
+about the flight by twice the yaw, a full quarter turn toward diagonal
+targets). The flight keeps the native fYaw for its own arc offset
+(projectile-time.ts); only the drawn pose is negated.
+================
+*/
+function programPlacementYaw( nativeYaw: number ): Radians {
+	return radians( -nativeYaw );
 }
 /** One decoded stage binding; see stageBinding. */
 type StageBinding = {
@@ -423,6 +464,42 @@ export function createCharacterEffects(
 	}
 	const impactIndexes = new Map<number, ReadonlyMap<string, number>>();
 	const seen = new Set<string>(), active = new Map<number, EffectVisual>(), unsupported = new Set<string>();
+	// The actor last pushed for a visual whose other fields come from its
+	// holder's pose (system and persistent visuals): while that pose object
+	// holds, the same actor is pushed again and its time travels in the
+	// frame's clock table (actor-clock.ts). Keyed by the record that owns
+	// the visual, so a retired visual takes its entry with it.
+	const keptByPose = new WeakMap<object, { actor: CharacterActor; pose: CharacterActor["pose"]; }>();
+	// The same, for an attached visual: its pose is rebuilt from its anchor
+	// each frame, so the anchor's values are what is compared, with the
+	// release fields that share the copy.
+	const keptAttached = new WeakMap<object, {
+		actor: CharacterActor;
+		regionId: number;
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+		opacity: number | undefined;
+		loop: boolean | undefined;
+		emissionEnd: number | undefined;
+	}>();
+	// The same, for a visual's auxiliary: its release fields are the copy.
+	const keptAuxiliary = new WeakMap<object, {
+		actor: CharacterActor;
+		loop: boolean;
+		emissionEnd: number | undefined;
+		opacity: number | undefined;
+	}>();
+	// The same, for a registered attached visual and an item-effect host:
+	// the copy is the holder's pose object with the release fields.
+	const keptByOwnerPose = new WeakMap<object, {
+		actor: CharacterActor;
+		pose: CharacterActor["pose"];
+		loop: boolean | undefined;
+		emissionEnd: number | undefined;
+		opacity: number | undefined;
+	}>();
 	const correctionCarry = createCorrectionCarry();
 	const pendingTriggers = new Map<string, EffectTrigger>();
 	// Effects the budget turned away since the last takeBudget, and the
@@ -476,6 +553,14 @@ export function createCharacterEffects(
 		}
 	}
 	const visualStarts = new Map<number, number>();
+	// Port-only (#3921): the caster each cast token's live visuals belong
+	// to, remembered at spawn. A damage stage's visual owner is its struck
+	// target, and the frame's cast list forgets a cast before its visuals
+	// end, so neither names the caster for the crowd step.
+	const visualCasters = new Map<number, number>();
+	// Port-only (#3921): the actor gids spawned as hit marks, remembered
+	// at spawn for the same reason (effectStageIsHit).
+	const visualHits = new Set<number>();
 	const system = new Map<
 		number,
 		{ gid: number; skill: number; actors: AttachedVisual[] | null; started: number | null; }
@@ -495,7 +580,10 @@ export function createCharacterEffects(
 			states: Readonly<Record<number, import("@/engine/contracts/effects").HawkAnimation>>;
 		};
 	};
-	type Attachment = import("@/engine/foundation/gameplay/attached-effects").AttachedEffect & { recordName?: string; };
+	type Attachment = import("@/engine/foundation/gameplay/attached-effects").AttachedEffect & {
+		recordName?: string;
+		quiet?: boolean;
+	};
 	const statuses = new Map<number, { view: StatusView; revisions: Map<string, number>; }>();
 	const recordFor = ( effect: Attachment ) =>
 		effect.recordName ? namedCatalog?.[effect.recordName] : catalog?.[String( effect.skill )];
@@ -523,8 +611,21 @@ export function createCharacterEffects(
 		materialOwners = new Map<string, number>();
 	const hwan = new Map<
 		number,
-		{ active: boolean; from: number; value: number; progress: number; previous: number; revision: number; }
+		{
+			active: boolean;
+			from: number;
+			value: number;
+			progress: number;
+			previous: number;
+			revision: number;
+			quiet: boolean;
+		}
 	>();
+	// When each character first appeared since the last reset. A Berserk that shows within
+	// HWAN_ENTRY_QUIET_MS of that is the one already running when the character entered
+	// (a loading screen), not an activation, and plays no sound; the state can trail the
+	// first frame of the character by a few packets.
+	const firstSeen = new Map<number, number>();
 	const roars = new Map<
 		number,
 		{
@@ -557,6 +658,7 @@ export function createCharacterEffects(
 	const shields = new Map<
 		number,
 		{
+			hunt: boolean;
 			revision: number;
 			gid: number;
 			innerGid: number;
@@ -779,9 +881,7 @@ export function createCharacterEffects(
 								paths: [
 									...new Set(
 										particles.flatMap( set =>
-											set.particles.map( p =>
-												"/assets/effects/programs.json#" + encodeURIComponent( p.effectPath )
-											)
+											set.particles.map( p => effectProgramModel( p.effectPath ) )
 										)
 									)
 								]
@@ -845,7 +945,7 @@ export function createCharacterEffects(
 	const modelFor = ( path: string ) =>
 		path.endsWith( ".efp" ) ?
 			{
-				glb: "/assets/effects/programs.json#" + encodeURIComponent( path ),
+				glb: effectProgramModel( path ),
 				clips: [ "effect" ],
 				clipLoop: false
 			} :
@@ -950,7 +1050,7 @@ export function createCharacterEffects(
 				);
 				continue;
 			}
-			if ( stage.sound ) {
+			if ( stage.sound && !effect.quiet ) {
 				play( {
 					id: `attached:${effect.gid}:${effect.token}:${effect.receivedAtMs ?? 0}:${stop}:${result.length}`,
 					path: stage.sound,
@@ -1037,7 +1137,7 @@ export function createCharacterEffects(
 							result.push( {
 								actor: {
 									gid: allocate(),
-									model: "/assets/effects/programs.json#" + encodeURIComponent( particle.effectPath ),
+									model: effectProgramModel( particle.effectPath ),
 									pose: owner.pose,
 									clip: "effect",
 									time: 0,
@@ -1099,7 +1199,7 @@ export function createCharacterEffects(
 						result.push( {
 							actor: {
 								gid: allocate(),
-								model: "/assets/effects/programs.json#" + encodeURIComponent( particle.effectPath ),
+								model: effectProgramModel( particle.effectPath ),
 								pose: owner.pose,
 								clip: "effect",
 								time: 0,
@@ -1208,7 +1308,15 @@ export function createCharacterEffects(
 			// The frame's drawn poses (presentation-poses.ts). The local
 			// player's anchors sit on the body as drawn; absent in direct
 			// test drives, which keep anchoring on gameplay.pose as before.
-			drawnPoses?: ReadonlyMap<number, Pose>
+			drawnPoses?: ReadonlyMap<number, Pose>,
+			// The frame's clock table (actor-clock.ts): republished visuals
+			// publish their times into it. Absent in direct test drives,
+			// which read the copies' own fields as before.
+			clocks?: FrameClocks,
+			// Port-only, not native (#3921): the crowd step for other
+			// players' skill effects (effect-owner.ts). Absent in direct
+			// test drives, which draw all.
+			otherPlayerEffects: OtherPlayerEffects = "all"
 		) {
 			/*
 			================
@@ -1302,7 +1410,8 @@ export function createCharacterEffects(
 			load(
 				now,
 				entities.length > 0 || external.size > 0,
-				gameplay?.vitals?.some( v => !!((v.abnormal ?? 0) & STATUS_DECORATION_MASK) ) ?? false
+				(gameplay?.vitals?.some( v => !!((v.abnormal ?? 0) & STATUS_DECORATION_MASK) ) ?? false) ||
+					Object.keys( gameplay?.hwanLevels ?? {} ).length > 0
 			);
 			failure = null;
 			try {
@@ -1332,6 +1441,93 @@ export function createCharacterEffects(
 					}
 				}
 				const byGid = new Map( entities.map( entity => [ entity.gid, entity ] ) );
+				// Port-only (#3921): the remembered casters and hit marks
+				// forget visuals that have ended, whatever the step.
+				const liveTokens = new Set<number>();
+				for ( const visual of active.values() ) {
+					if ( visual.token !== undefined ) liveTokens.add( visual.token );
+				}
+				for ( const token of visualCasters.keys() ) {
+					if ( !liveTokens.has( token ) ) visualCasters.delete( token );
+				}
+				for ( const gid of visualHits ) if ( !active.has( gid ) ) visualHits.delete( gid );
+				// Port-only (#3921): the crowd step's ruling table, built
+				// once per step from the live collections and only read
+				// when the step withholds (step's return). Cast visuals
+				// take their remembered caster (visualCasters) and mark
+				// (visualHits); attached and system visuals are buff
+				// marks on their wearer.
+				let crowd: {
+					info: Map<number, { owner: number; mark: EffectMark; }>;
+					party: ReadonlySet<string>;
+				} | null = null;
+				/*
+				================
+				crowdStep
+				================
+				*/
+				function crowdStep() {
+					if ( crowd ) return crowd;
+					const info = new Map<number, { owner: number; mark: EffectMark; }>();
+					for ( const [gid, visual] of active ) {
+						const cast = visual.token === undefined ? undefined : castStates.get( visual.token );
+						const owner = cast?.caster ??
+							(visual.token === undefined ? undefined : visualCasters.get( visual.token )) ??
+							visual.owner;
+						const mark = visual.attachment.kind !== "entity" && !visual.flight && visualHits.has( gid ) ?
+							"hit" :
+							effectVisualMark( visual );
+						info.set( gid, { owner, mark } );
+						for ( const auxiliary of visual.auxiliary ?? [] ) {
+							info.set( auxiliary.actor.gid, { owner, mark } );
+						}
+					}
+					for ( const row of attached.values() ) {
+						for ( const visual of row.visuals ) {
+							info.set( visual.actor.gid, { owner: row.effect.gid, mark: "buff" } );
+						}
+					}
+					for ( const event of system.values() ) {
+						for ( const visual of event.actors ?? [] ) {
+							info.set( visual.actor.gid, { owner: event.gid, mark: "buff" } );
+						}
+					}
+					const party = new Set<string>();
+					for ( const member of gameplay?.social?.members ?? [] ) party.add( member.name );
+					crowd = { info, party };
+					return crowd;
+				}
+				/*
+				================
+				effectActorDraws
+
+				An actor the table does not know keeps drawing unless it
+				is a known entity's own actor (item-effect hosts carry
+				allocated gids and are never the crowd step's business).
+				================
+				*/
+				function effectActorDraws( actor: CharacterActor ) {
+					const { info, party } = crowdStep();
+					const entry = info.get( actor.gid );
+					if ( entry ) {
+						return otherPlayerEffectDraws(
+							otherPlayerEffects,
+							classifyEffectOwner(
+								entry.owner,
+								gameplay?.localGid ?? 0,
+								byGid.get( entry.owner ),
+								party
+							),
+							entry.mark
+						);
+					}
+					if ( !byGid.has( actor.gid ) ) return true;
+					return otherPlayerEffectDraws(
+						otherPlayerEffects,
+						classifyEffectOwner( actor.gid, gameplay?.localGid ?? 0, byGid.get( actor.gid ), party ),
+						"particle"
+					);
+				}
 				// All effect anchors sit on the body as drawn (#1442): the local
 				// player's anchor is the frame's drawn pose when the frame
 				// resolved one, else the movement owner's logical pose. The map
@@ -1363,7 +1559,7 @@ export function createCharacterEffects(
 						heading: pose.angle
 					} );
 				}
-				hitLights.step( now, new Set( byGid.keys() ) );
+				hitLights.step( now, byGid );
 				const wantedPersistent = new Set<string>(),
 					presentation = new Map( presented.map( actor => [ actor.gid, actor ] ) );
 				/*
@@ -1405,6 +1601,30 @@ export function createCharacterEffects(
 						z: holder.z + turned[2],
 						yaw
 					};
+				}
+				/*
+				================
+				moverYaw
+
+				The yaw a mover's Initialize caller hands it: the source
+				object's own yaw float (CICharactor +0x88; the TR client's 1TAR
+				caller a0ebf3 reads it at +0x80), which CIDecoSkill_Update
+				(8DC440) turns toward the target every
+				frame of the cast. That is the drawn body's yaw (cast-facing.ts),
+				not the logical heading the server set at cast start: a target
+				that moved since, or a press that turned no prediction, left the
+				logical heading behind and the bolt flew backwards. The
+				presented actor carries it as characterHeadingYaw (pi minus the
+				native yaw). A rider's yaw belongs to its vehicle in this port,
+				and a holder not drawn yet keeps the logical heading.
+				================
+				*/
+				function moverYaw( holder: EntityState, angle: number ): Radians {
+					const actor = presentation.get( holder.gid );
+					if ( !actor || holder.mountedOn !== undefined || actor.mountedOn !== undefined ) {
+						return nativeHeadingYaw( angle );
+					}
+					return radians( Math.PI - actor.pose.yaw );
 				}
 				const clock = Math.trunc( now * 1000 );
 				for ( const [token, gid] of weaponOwners ) {
@@ -1467,10 +1687,19 @@ export function createCharacterEffects(
 							} );
 						}
 					} else if ( !enabled && view.tint === null ) materials.delete( entity.gid );
+					if ( !firstSeen.has( entity.gid ) ) firstSeen.set( entity.gid, now );
 					let row = hwan.get( entity.gid );
 					if ( !row && !enabled ) continue;
 					if ( !row ) {
-						row = { active: enabled, from: 1, value: 1, progress: 0, previous: now, revision: clock };
+						row = {
+							active: enabled,
+							from: 1,
+							value: 1,
+							progress: 0,
+							previous: now,
+							revision: clock,
+							quiet: now - (firstSeen.get( entity.gid ) ?? now) < HWAN_ENTRY_QUIET_MS
+						};
 						hwan.set( entity.gid, row );
 					}
 					if ( row.active !== enabled ) {
@@ -1493,6 +1722,7 @@ export function createCharacterEffects(
 				}
 				for ( const gid of hwan.keys() ) if ( !byGid.has( gid ) ) hwan.delete( gid );
 				for ( const gid of appearances.keys() ) if ( !byGid.has( gid ) ) appearances.delete( gid );
+				for ( const gid of firstSeen.keys() ) if ( !byGid.has( gid ) ) firstSeen.delete( gid );
 				for ( const gid of statuses.keys() ) {
 					if ( !byGid.has( gid ) ) {
 						statuses.delete( gid );
@@ -1566,8 +1796,7 @@ export function createCharacterEffects(
 									for ( const particle of ambientModelParticles( model.particleModifiers ) ) {
 										actors.push( {
 											gid: allocate(),
-											model: "/assets/effects/programs.json#" +
-												encodeURIComponent( particle.effectPath ),
+											model: effectProgramModel( particle.effectPath ),
 											pose: owner.pose,
 											clip: "effect",
 											time: 0,
@@ -1892,16 +2121,24 @@ export function createCharacterEffects(
 									const gid = traded?.actor.gid ?? allocate();
 									if ( traded ) active.delete( gid );
 									// Effect world poses carry the native heading yaw; only the
-									// position comes from the binding (stageAnchor).
+									// position comes from the binding (stageAnchor). A sampled
+									// launch bone is a drawn actor's pose, whose yaw is
+									// characterHeadingYaw (pi minus the native yaw): an .efp
+									// mover took that mirror and flew sideways or backwards.
+									// A mover takes its holder's drawn yaw (moverYaw).
+									const launchYaw = flying ?
+										moverYaw( entity, pose.angle ) :
+										nativeHeadingYaw( pose.angle );
 									let source = flying && targetLocal ?
 										targetMoverPoint( pose, stage.offset ) :
-										sourceSocket ??
-											stageAnchor(
-												entity,
-												stageBinding( stage, false ),
-												trigger,
-												victimFacing ?? nativeHeadingYaw( pose.angle )
-											);
+										sourceSocket ?
+										{ ...sourceSocket, yaw: launchYaw } :
+										stageAnchor(
+											entity,
+											stageBinding( stage, false ),
+											trigger,
+											victimFacing ?? launchYaw
+										);
 									if ( !source ) {
 										refuse( `anchor-height:${entity.refObjId}` );
 										continue;
@@ -1996,15 +2233,18 @@ export function createCharacterEffects(
 										) :
 										flying && targetLocal ?
 										targetMoverPoint( pose, targetOffset ) :
-										targetSocket ??
-											(target ?
-												stageAnchor(
-													target,
-													stageBinding( stage, true ),
-													trigger,
-													nativeHeadingYaw( target.heading )
-												) ?? source :
-												source);
+										// A landing bone gives only its point too: its yaw
+										// reaches the arrival effect and a zero-length mover.
+										targetSocket && target ?
+										{ ...targetSocket, yaw: nativeHeadingYaw( target.heading ) } :
+										(target ?
+											stageAnchor(
+												target,
+												stageBinding( stage, true ),
+												trigger,
+												nativeHeadingYaw( target.heading )
+											) ?? source :
+											source);
 									// The fYaw this mover's Initialize caller gave it:
 									// kept verbatim if the path has zero length. Read
 									// before the radial lane re-aims the source pose.
@@ -2173,6 +2413,14 @@ export function createCharacterEffects(
 										castStates.get( cast.token )?.cancelledAtMs === undefined
 									) {
 										weaponOwners.set( cast.token, cast.caster );
+									}
+									// Port-only (#3921): remember the caster while
+									// the cast is current (visualCasters), and a
+									// placed stage struck on its target as a hit
+									// mark (visualHits).
+									visualCasters.set( cast.token, cast.caster );
+									if ( !flight && effectStageIsHit( stage ) ) {
+										visualHits.add( gid );
 									}
 									active.set( gid, {
 										auxiliary,
@@ -2577,7 +2825,9 @@ export function createCharacterEffects(
 				for ( const gid of counterPulses.keys() ) if ( !byGid.has( gid ) ) counterPulses.delete( gid );
 				// Port-only world-size shells follow each recipient pose, without inheriting model/root transforms.
 				for ( const entity of byGid.values() ) {
-					const shield = entity.shield;
+					const iron = entity.shield, hunt = entity.huntShield;
+					const useHunt = !!hunt?.amount && (!iron?.amount || hunt.untilMs >= iron.untilMs);
+					const shield = useHunt ? hunt : iron ?? hunt;
 					if ( !shield ) continue;
 					let visual = shields.get( entity.gid );
 					const newWard = !visual || visual.burst || now >= visual.until;
@@ -2596,6 +2846,7 @@ export function createCharacterEffects(
 					const nextUntil = now + (shield.untilMs - shield.atMs) / 1000;
 					if ( !visual ) {
 						visual = {
+							hunt: useHunt,
 							revision: shield.revision,
 							gid: allocate(),
 							innerGid: allocate(),
@@ -2606,8 +2857,9 @@ export function createCharacterEffects(
 							shook: false
 						};
 						shields.set( entity.gid, visual );
-					} else if ( visual.revision !== shield.revision ) {
+					} else if ( visual.revision !== shield.revision || visual.hunt !== useHunt ) {
 						visual.revision = shield.revision;
+						visual.hunt = useHunt;
 						if ( shield.burst ) {
 							if ( !visual.burst ) {
 								visual.at = now;
@@ -2759,8 +3011,13 @@ export function createCharacterEffects(
 						category = flags & 0x780,
 						subtype = flags >>> 11;
 					const firework = consumable && category === 0x300;
-					let record: import("@/engine/contracts/effects").EffectRecord | undefined;
-					if ( consumable ) {
+					// A named record the event carries (a Devil's Spirit transition,
+					// spirit-effects.ts) stands for the item's own.
+					let record: import("@/engine/contracts/effects").EffectRecord | undefined =
+						event.record === undefined ?
+							undefined :
+							namedCatalog[event.record];
+					if ( event.record === undefined && consumable ) {
 						const potion = category === 0x180 ?
 							4 :
 							category === 0x80 ?
@@ -2777,7 +3034,7 @@ export function createCharacterEffects(
 							];
 						}
 					}
-					record ??= namedCatalog[reference.codename];
+					if ( event.record === undefined ) record ??= namedCatalog[reference.codename];
 					if ( !record ) {
 						if ( firework ) {
 							refuse( `item:${reference.codename}: missing retail named effect record` );
@@ -2894,7 +3151,12 @@ export function createCharacterEffects(
 						}
 						child.actors = child.actors.filter( v => now - v.at < v.life );
 						for ( const visual of child.actors ) {
-							result.push( { ...visual.actor, time: Math.max( 0, now - visual.at ) } );
+							// Only its time moves: the stored actor is pushed
+							// again, its clock in the frame's table.
+							if ( clocks ) {
+								clocks.set( visual.actor, { time: Math.max( 0, now - visual.at ) } );
+								result.push( visual.actor );
+							} else result.push( { ...visual.actor, time: Math.max( 0, now - visual.at ) } );
 						}
 					}
 					row.children = row.children.filter( c => c.stages.size < stages.length || c.actors.length );
@@ -2903,16 +3165,47 @@ export function createCharacterEffects(
 						continue;
 					}
 					if ( host ) {
-						result.push( {
-							gid: row.hostGid,
-							model: host.glb,
-							clip: host.clips[0] ?? "",
-							time: Math.max( 0, now - row.clock.started ),
-							loop: host.clipLoop,
-							pose: base,
-							pickable: false,
-							scale: 1
-						} );
+						if ( !clocks ) {
+							result.push( {
+								gid: row.hostGid,
+								model: host.glb,
+								clip: host.clips[0] ?? "",
+								time: Math.max( 0, now - row.clock.started ),
+								loop: host.clipLoop,
+								pose: base,
+								pickable: false,
+								scale: 1
+							} );
+						} else {
+							// While the host pose object holds, only the
+							// host's time moves: the built actor is pushed
+							// again, its clock in the frame's table.
+							let kept = keptByOwnerPose.get( row );
+							if (
+								!kept || kept.pose !== base || kept.actor.model !== host.glb ||
+								kept.actor.clip !== (host.clips[0] ?? "") || kept.loop !== host.clipLoop
+							) {
+								kept = {
+									pose: base,
+									loop: host.clipLoop,
+									emissionEnd: undefined,
+									opacity: undefined,
+									actor: {
+										gid: row.hostGid,
+										model: host.glb,
+										clip: host.clips[0] ?? "",
+										time: 0,
+										loop: host.clipLoop,
+										pose: base,
+										pickable: false,
+										scale: 1
+									}
+								};
+								keptByOwnerPose.set( row, kept );
+							}
+							clocks.set( kept.actor, { time: Math.max( 0, now - row.clock.started ) } );
+							result.push( kept.actor );
+						}
 					}
 				}
 				// 777670 -> 8df220: transient system records share authored
@@ -2962,14 +3255,43 @@ export function createCharacterEffects(
 						continue;
 					}
 					for ( const visual of remaining ) {
-						result.push( { ...visual.actor, pose: owner.pose, time: age, loop: false } );
+						if ( !clocks ) {
+							result.push( { ...visual.actor, pose: owner.pose, time: age, loop: false } );
+							continue;
+						}
+						// While the holder's pose object holds, only the time
+						// moves: the built actor is pushed again, its clock
+						// in the frame's table.
+						let kept = keptByPose.get( visual );
+						if ( !kept || kept.pose !== owner.pose ) {
+							kept = {
+								pose: owner.pose,
+								actor: { ...visual.actor, pose: owner.pose, time: 0, loop: false }
+							};
+							keptByPose.set( visual, kept );
+						}
+						clocks.set( kept.actor, { time: age } );
+						result.push( kept.actor );
 					}
 				}
 				if ( catalog && models ) {
 					const wanted = new Set<string>();
+					// A Blue Berserk player (any, once the roster told its level) wears the 2nd Hwan
+					// record (blue) when the named catalog has it.
+					const blueBody = !!namedCatalog?.[HWAN2_MODE_RECORD];
 					const stateEffects: Attachment[] = [ ...hwan ].filter( ( [, row] ) => row.active ).map( (
 						[gid, row]
-					) => ({ gid, skill: -2147483648, token: -1, phase: 0, receivedAtMs: row.revision }) );
+					) => blueBody && !!gameplay?.hwanLevels?.[gid] ?
+						{
+							gid,
+							recordName: HWAN2_MODE_RECORD,
+							skill: 0,
+							token: -1,
+							phase: 0,
+							receivedAtMs: row.revision
+						} :
+						{ gid, skill: -2147483648, token: -1, phase: 0, receivedAtMs: row.revision }
+					);
 					for ( const [gid, row] of statuses ) {
 						for ( const [recordName, revision] of row.revisions ) {
 							stateEffects.push( {
@@ -3069,7 +3391,7 @@ export function createCharacterEffects(
 						}
 						row.visuals = row.visuals.filter( v =>
 							v.released !== undefined ?
-								v.actor.model.includes( "/effects/programs.json#" ) &&
+								isEffectProgramModel( v.actor.model ) &&
 								now - v.released < (v.fade || duration( v.actor.model, v.actor.clip )) :
 								v.keep || now - v.started < (v.life || duration( v.actor.model, v.actor.clip ))
 						);
@@ -3260,20 +3582,52 @@ export function createCharacterEffects(
 								stepRelease( visual, now );
 								if ( !resident.has( visual.actor.model ) ) continue;
 								const period = duration( visual.actor.model, visual.actor.clip ),
-									cycle = !visual.actor.model.includes( "/effects/programs.json#" ) &&
+									cycle = !isEffectProgramModel( visual.actor.model ) &&
 											visual.released !== undefined && visual.actor.loop && period ?
 										Math.floor( (visual.released - visual.started) / period ) * period :
 										0;
-								result.push( {
-									...visual.actor,
-									pose: owner.pose,
-									time: Math.max( 0, now - visual.started - cycle ),
-									loop: visual.released === undefined && visual.actor.loop,
-									emissionEnd: visual.released === undefined || !visual.actor.loop ?
+								const heldLoop = visual.released === undefined && visual.actor.loop,
+									heldEmissionEnd = visual.released === undefined || !visual.actor.loop ?
 										undefined :
-										visual.released - visual.started - cycle,
-									opacity: visual.opacity
-								} );
+										visual.released - visual.started - cycle;
+								if ( !clocks ) {
+									result.push( {
+										...visual.actor,
+										pose: owner.pose,
+										time: Math.max( 0, now - visual.started - cycle ),
+										loop: heldLoop,
+										emissionEnd: heldEmissionEnd,
+										opacity: visual.opacity
+									} );
+								} else {
+									// While the holder's pose object and the
+									// release fields hold, only the time
+									// moves: the built actor is pushed again,
+									// its clock in the frame's table.
+									let kept = keptByOwnerPose.get( visual );
+									if (
+										!kept || kept.pose !== owner.pose || kept.loop !== heldLoop ||
+										kept.emissionEnd !== heldEmissionEnd || kept.opacity !== visual.opacity
+									) {
+										kept = {
+											pose: owner.pose,
+											loop: heldLoop,
+											emissionEnd: heldEmissionEnd,
+											opacity: visual.opacity,
+											actor: {
+												...visual.actor,
+												pose: owner.pose,
+												time: 0,
+												loop: heldLoop,
+												emissionEnd: heldEmissionEnd,
+												opacity: visual.opacity
+											}
+										};
+										keptByOwnerPose.set( visual, kept );
+									}
+									clocks.set( kept.actor, { time: Math.max( 0, now - visual.started - cycle ) } );
+									result.push( kept.actor );
+								}
 							}
 						}
 						if ( row.stopped && !row.visuals.length ) {
@@ -3316,21 +3670,36 @@ export function createCharacterEffects(
 					const command = visual.command;
 					if ( command ) {
 						const cast = castStates.get( visual.token );
-						// Inferred: a retained buff token must not keep its completed windup alive,
-						// unless a SHOT mover of the cast still has to trade it (windup-trade.ts).
+						// 8DF180 (the mode-1 release) tears down no spawned stage
+						// object; a deco's attachments end only when the deco does -
+						// the cancel (8DCF40 -> 8DC030) or advancing past the final
+						// stage (8DF480). A one-shot windup therefore follows its
+						// cast bracket. Inferred: a looping windup must still stop
+						// when the shot fires (its stage is over, and a retained buff
+						// token must not keep it alive), unless a SHOT mover of the
+						// cast still has to trade it (windup-trade.ts).
 						if (
 							!current.has( visual.token ) ||
 							cast?.cancelledAtMs !== undefined || !entity ||
-							command.windup && cast?.shotAtMs !== undefined && clock >= cast.shotAtMs &&
+							command.windup && command.loop && cast?.shotAtMs !== undefined &&
+								clock >= cast.shotAtMs &&
 								!windupAwaitsTrade( catalog?.[String( cast.skill )]?.stages, command.slot )
 						) releaseCommand( command, now );
 						stepRelease( command, now );
 					}
+					// A released program visual is removed after its tail, but
+					// duration() reads 0 until the program's model is admitted:
+					// a windup released before admission (an instant cast whose
+					// bracket closed during the fetch) would be deleted before
+					// its first drawn frame. Hold it for admission, bounded by
+					// the same never-resident limit as the one-shot reaper.
 					if (
 						command?.released !== undefined &&
-						(!visual.actor.model.includes( "/effects/programs.json#" ) ||
-							now - command.released >=
-								(command.fade || duration( visual.actor.model, visual.actor.clip )))
+						(!isEffectProgramModel( visual.actor.model ) ||
+							ready( visual.actor.model ) &&
+								now - command.released >=
+									(command.fade || duration( visual.actor.model, visual.actor.clip )) ||
+							now - command.released >= UNREADY_ONE_SHOT_SECONDS)
 					) {
 						active.delete( gid );
 						continue;
@@ -3675,6 +4044,11 @@ export function createCharacterEffects(
 						continue;
 					}
 					let pose = flightPose ?? visual.actor.pose;
+					// Only a yaw-axis mover (+0xD4 = 1): an AT_TARGET program turns
+					// about X instead (8DE6C0 sets +0xD4 = 0; effectRotation).
+					if ( visual.flight && isEffectProgramModel( visual.actor.model ) && !visual.actor.effectRotation ) {
+						pose = { ...pose, yaw: programPlacementYaw( pose.yaw ) };
+					}
 					if ( visual.attachment.kind === "entity" && entity ) {
 						const anchor = entity.gid === gameplay?.localGid && localPose ?
 							localPose :
@@ -3694,42 +4068,99 @@ export function createCharacterEffects(
 					}
 					if ( visual.visualStarted !== undefined ) elapsed = Math.max( 0, now - visual.visualStarted );
 					const period = duration( visual.actor.model, visual.actor.clip ),
-						cycle = !visual.actor.model.includes( "/effects/programs.json#" ) &&
+						cycle = !isEffectProgramModel( visual.actor.model ) &&
 								command?.released !== undefined && command.loop && period ?
 							Math.floor(
 								(command.released - (visualStarts.get( gid ) ?? visual.actor.time)) / period
 							) * period :
 							0;
 					const opacity = command?.opacity ?? family?.opacity ?? visual.actor.opacity;
-					result.push( {
-						...visual.actor,
-						pose,
-						time: Math.max( 0, elapsed - cycle ),
-						loop: command?.released !== undefined ? false : visual.actor.loop,
-						opacity,
-						emissionEnd: command?.released !== undefined && command.loop ?
+					const loop = command?.released !== undefined ? false : visual.actor.loop,
+						emissionEnd = command?.released !== undefined && command.loop ?
 							Math.max( 0, command.released - (visualStarts.get( gid ) ?? visual.actor.time) - cycle ) :
 							family?.end && family.stopEmission ?
 							Math.max( 0, family.end.at - (visualStarts.get( gid ) ?? visual.actor.time) ) :
-							undefined
-					} );
+							undefined;
+					if ( !clocks ) {
+						result.push( {
+							...visual.actor,
+							pose,
+							time: Math.max( 0, elapsed - cycle ),
+							loop,
+							opacity,
+							emissionEnd
+						} );
+					} else {
+						// The pose is rebuilt from the anchor each frame; while
+						// its values and the release fields hold, only the time
+						// moves: the built actor is pushed again, its clock in
+						// the frame's table.
+						let kept = keptAttached.get( visual );
+						if (
+							!kept || kept.regionId !== pose.regionId || kept.x !== pose.x || kept.y !== pose.y ||
+							kept.z !== pose.z || kept.yaw !== pose.yaw || kept.opacity !== opacity ||
+							kept.loop !== loop || kept.emissionEnd !== emissionEnd
+						) {
+							kept = {
+								regionId: pose.regionId,
+								x: pose.x,
+								y: pose.y,
+								z: pose.z,
+								yaw: pose.yaw,
+								opacity,
+								loop,
+								emissionEnd,
+								actor: { ...visual.actor, pose, time: 0, loop, opacity, emissionEnd }
+							};
+							keptAttached.set( visual, kept );
+						}
+						clocks.set( kept.actor, { time: Math.max( 0, elapsed - cycle ) } );
+						result.push( kept.actor );
+					}
 					for ( const auxiliary of visual.auxiliary ?? [] ) {
 						if ( auxiliary.expired || !ready( auxiliary.actor.model ) ) continue;
 						auxiliary.started ??= now;
 						const end = visual.landed?.at ?? visual.family?.end?.at,
 							period = duration( auxiliary.actor.model, auxiliary.actor.clip );
-						const cycle =
-							!auxiliary.actor.model.includes( "/effects/programs.json#" ) && end !== undefined &&
+						const cycle = !isEffectProgramModel( auxiliary.actor.model ) && end !== undefined &&
 								period ?
-								Math.floor( Math.max( 0, end - auxiliary.started ) / period ) * period :
-								0;
-						result.push( {
-							...auxiliary.actor,
-							time: Math.max( 0, now - auxiliary.started - cycle ),
-							loop: end === undefined,
-							emissionEnd: end !== undefined ? Math.max( 0, end - auxiliary.started - cycle ) : undefined,
-							opacity: auxiliary.opacity
-						} );
+							Math.floor( Math.max( 0, end - auxiliary.started ) / period ) * period :
+							0;
+						const auxLoop = end === undefined,
+							auxEmissionEnd = end !== undefined ?
+								Math.max( 0, end - auxiliary.started - cycle ) :
+								undefined;
+						if ( !clocks ) {
+							result.push( {
+								...auxiliary.actor,
+								time: Math.max( 0, now - auxiliary.started - cycle ),
+								loop: auxLoop,
+								emissionEnd: auxEmissionEnd,
+								opacity: auxiliary.opacity
+							} );
+						} else {
+							let kept = keptAuxiliary.get( auxiliary );
+							if (
+								!kept || kept.loop !== auxLoop || kept.emissionEnd !== auxEmissionEnd ||
+								kept.opacity !== auxiliary.opacity
+							) {
+								kept = {
+									loop: auxLoop,
+									emissionEnd: auxEmissionEnd,
+									opacity: auxiliary.opacity,
+									actor: {
+										...auxiliary.actor,
+										time: 0,
+										loop: auxLoop,
+										emissionEnd: auxEmissionEnd,
+										opacity: auxiliary.opacity
+									}
+								};
+								keptAuxiliary.set( auxiliary, kept );
+							}
+							clocks.set( kept.actor, { time: Math.max( 0, now - auxiliary.started - cycle ) } );
+							result.push( kept.actor );
+						}
 					}
 				}
 				for ( const gid of visualStarts.keys() ) if ( !active.has( gid ) ) visualStarts.delete( gid );
@@ -3740,7 +4171,17 @@ export function createCharacterEffects(
 					for ( const actor of row.actors ) if ( !ready( actor.model ) ) admitted = false;
 					if ( !admitted ) continue;
 					for ( const actor of row.actors ) {
-						result.push( { ...actor, pose: owner.pose, time: Math.max( 0, now - row.started ) } );
+						if ( !clocks ) {
+							result.push( { ...actor, pose: owner.pose, time: Math.max( 0, now - row.started ) } );
+							continue;
+						}
+						let kept = keptByPose.get( actor );
+						if ( !kept || kept.pose !== owner.pose ) {
+							kept = { pose: owner.pose, actor: { ...actor, pose: owner.pose, time: 0 } };
+							keptByPose.set( actor, kept );
+						}
+						clocks.set( kept.actor, { time: Math.max( 0, now - row.started ) } );
+						result.push( kept.actor );
 					}
 				}
 				// Attack pet Challenging Roar I / II / III (action 16 / 17 / 18 on COS):
@@ -3874,15 +4315,15 @@ export function createCharacterEffects(
 				// look is its own: retail beast-howl, wolf-strike, blood and war-cry
 				// effect programs (WOLF_EFFECT_PARTS), never the bear's roar models.
 				// 1..3 Hunting Howl (wolf, with the pet-howl clip), 4..6 Savage Rend
-				// (wolf, sent at the bite's windup with pet-rend), 0xF0 executed
-				// (victim), 0xF1 Execute III sweep (wolf or owner), 0xF2 Blood Hunt
-				// consumed (prey), 0xF3 Blood Hunt III burst (bleeding enemy), 0xF4
-				// Bloodscent full (wolf or owner). The server owns every outcome.
+				// (wolf, sent at the bite's windup), 13..15 Blood Hunt lunges
+				// (wolf), 0xF0 executed (victim), 0xF1 Execute III sweep and
+				// 0xF4 Bloodscent full (wolf or owner).
 				for ( const entity of entities ) {
 					const action = entity.emote?.action ?? 0;
 					if (
-						!(entity.kind === "cos" && action >= 1 && action <= 6) && !(action >= 0xf0 && action <= 0xf4) &&
-						!(action >= 0xd0 && action <= 0xda) && !(entity.kind === "cos" && action >= 34 && action <= 36)
+						!(entity.kind === "cos" && (action >= 1 && action <= 6 || isWolfHuntLunge( action ))) &&
+						!(action >= 0xf0 && action <= 0xf4) &&
+						!(action >= 0xd0 && action <= 0xde) && !(entity.kind === "cos" && action >= 34 && action <= 36)
 					) {
 						continue;
 					}
@@ -3909,7 +4350,7 @@ export function createCharacterEffects(
 					const elapsed = Math.max( 0, now - skill.startedAt );
 					const penguinCasting = skill.action >= 34 && skill.action <= 36;
 					const frost = (skill.action >= 0xd0 && skill.action <= 0xd6) || penguinCasting;
-					const gear = skill.action >= 0xd7 && skill.action <= 0xda;
+					const gear = skill.action >= 0xd7 && skill.action <= 0xde;
 					const lifetime = skill.action >= 0xd3 && skill.action <= 0xd5 ?
 						PENGUIN_BLIZZARD_SECONDS :
 						penguinCasting ?
@@ -3924,6 +4365,7 @@ export function createCharacterEffects(
 						continue;
 					}
 					const parts = frost ? [] : wolfEffectParts( skill.action );
+					const chainDelay = petGearChainDelay( skill.action );
 					const kind = penguinCasting ? "follow" : skill.action >= 0xd0 && skill.action <= 0xd6 ?
 						"victim" :
 						wolfEffectKind( skill.action );
@@ -3962,6 +4404,18 @@ export function createCharacterEffects(
 						}
 						continue;
 					}
+					if ( chainDelay !== undefined && elapsed >= chainDelay && elapsed < chainDelay + .4 ) {
+						const strength = 1 - (elapsed - chainDelay) / .4;
+						roarAppearances.set( gid, {
+							pointLight: {
+								pose: { ...pose, y: pose.y + 12 },
+								ambient: [ .15 * strength, .35 * strength, .8 * strength ],
+								diffuse: [ .25 * strength, .6 * strength, 1.5 * strength ],
+								range: 70,
+								attenuation: .32
+							}
+						} );
+					}
 					// A short blood-red flare at the strike, a slower one for the howl.
 					const glow = kind === "howl" ?
 						Math.max( 0, Math.sin( Math.PI * Math.min( 1, elapsed / 1.4 ) ) ) :
@@ -3980,7 +4434,7 @@ export function createCharacterEffects(
 					}
 					for ( const [index, part] of parts.entries() ) {
 						const age = elapsed - part.at,
-							model = "/assets/effects/programs.json#" + encodeURIComponent( part.path );
+							model = effectProgramModel( part.path );
 						if ( age < 0 || !ready( model ) ) continue;
 						const life = duration( model, "effect" ) || 2;
 						if ( age >= life ) continue;
@@ -3993,6 +4447,7 @@ export function createCharacterEffects(
 							time: age,
 							loop: false,
 							scale: part.scale ?? 1,
+							effectEntity: true,
 							pickable: false,
 							pose: {
 								regionId: at.regionId,
@@ -4007,10 +4462,11 @@ export function createCharacterEffects(
 				for ( const [gid, visual] of shields ) {
 					if ( roarAppearances.has( gid ) ) continue;
 					const entity = byGid.get( gid );
-					if ( !entity?.shield ) continue;
+					if ( !entity ) continue;
 					const age = Math.max( 0, now - visual.at );
 					const burst = visual.burst && age < 0.75;
-					const activeShield = entity.shield.amount > 0 && now < visual.until;
+					const activeShield = (visual.hunt ? entity.huntShield : entity.shield)?.amount &&
+						now < visual.until;
 					if ( !burst && !activeShield ) continue;
 					const pose = presentation.get( gid )?.pose ?? {
 						regionId: entity.regionId,
@@ -4049,8 +4505,13 @@ export function createCharacterEffects(
 				}
 				hiddenWeapons.clear();
 				for ( const gid of weaponOwners.values() ) hiddenWeapons.add( gid );
-				budgetActors = result.length;
-				return result;
+				// Port-only (#3921): the crowd step withholds other
+				// players' actors here, after every lifecycle has run.
+				const visible = otherPlayerEffects === "all" ?
+					result :
+					result.filter( actor => effectActorDraws( actor ) );
+				budgetActors = visible.length;
+				return visible;
 			} catch ( error ) {
 				failure = String( error );
 				return [];
@@ -4076,7 +4537,9 @@ export function createCharacterEffects(
 			blood: readonly [string | null, string | null] | undefined,
 			bloodEnabled: boolean,
 			now: number,
-			ready?: ( path: string ) => boolean
+			ready?: ( path: string ) => boolean,
+			// The frame's clock table (actor-clock.ts), as in step.
+			clocks?: FrameClocks
 		) {
 			const result: CharacterActor[] = [];
 			const record = catalog?.[String( skill )],
@@ -4114,7 +4577,13 @@ export function createCharacterEffects(
 				} );
 				if ( ready?.( model.glb ) ) {
 					visualStarts.set( id, now );
-					result.push( { ...active.get( id )!.actor, time: 0 } );
+					// Born this frame: the stored actor itself, at time zero
+					// in the frame's table.
+					if ( clocks ) {
+						const born = active.get( id )!.actor;
+						clocks.set( born, { time: 0 } );
+						result.push( born );
+					} else result.push( { ...active.get( id )!.actor, time: 0 } );
 				}
 			}
 			spawn( resource );
@@ -4141,9 +4610,14 @@ export function createCharacterEffects(
 		appearance( gid: number ): EffectAppearance {
 			const spineRotation = spineAims.rotation( gid );
 			const roar = roarAppearances.get( gid );
+			// 85C590 makes no material call while +0x2B6 is 1: a berserk body
+			// wears only the Hwan register's SCT_MAT. The port-only flares (pet
+			// signals on their owner, absorb shields) keep their light but give
+			// way, or the red drops out for the flare's length (#3543).
+			const berserk = hwan.get( gid )?.active === true;
 			const pointLight = roar?.pointLight ?? hitLights.get( gid ),
 				weaponHidden = hiddenWeapons.has( gid ),
-				materialTint = roar?.materialTint ?? materials.get( gid )?.color,
+				materialTint = (berserk ? undefined : roar?.materialTint) ?? materials.get( gid )?.color,
 				scale = (hwan.get( gid )?.value ?? 1) * (roar?.scale ?? 1);
 			if ( spineRotation ) {
 				return Object.freeze( {
@@ -4348,6 +4822,7 @@ export function createCharacterEffects(
 			materials.clear();
 			materialOwners.clear();
 			hwan.clear();
+			firstSeen.clear();
 			roars.clear();
 			wolfSkills.clear();
 			penguinBolts.reset();
@@ -4371,6 +4846,8 @@ export function createCharacterEffects(
 			seen.clear();
 			pendingTriggers.clear();
 			visualStarts.clear();
+			visualCasters.clear();
+			visualHits.clear();
 			active.clear();
 			attached.clear();
 			attachedByHost.clear();
@@ -4397,6 +4874,7 @@ export function createCharacterEffects(
 			materials.clear();
 			materialOwners.clear();
 			hwan.clear();
+			firstSeen.clear();
 			roars.clear();
 			wolfSkills.clear();
 			roarAppearances.clear();
@@ -4413,6 +4891,8 @@ export function createCharacterEffects(
 			seen.clear();
 			pendingTriggers.clear();
 			visualStarts.clear();
+			visualCasters.clear();
+			visualHits.clear();
 			active.clear();
 			attached.clear();
 			attachedByHost.clear();

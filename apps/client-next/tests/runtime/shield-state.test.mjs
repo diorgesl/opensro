@@ -16,7 +16,7 @@ const { createWorldCore } = await import( "../../src/engine/runtime/simulation/w
 test("Bond feedback reaches the entity animation through the world dispatcher", () => {
 	const core = createWorldCore( () => {} );
 	core.bootstrap( {
-		protocolVersion: 2,
+		protocolVersion: 3,
 		nativeResult: 1,
 		refObjSnapshot: [],
 		character: { name: "fixture", skills: [] },
@@ -57,7 +57,7 @@ function shieldPacket( amount = 300, duration = 5000, flags = 0 ) {
 test("shield packets retain separate absorption and retire the segment at exact expiry", () => {
 	const entities = createEntities();
 	entities.bootstrap( {
-		protocolVersion: 2,
+		protocolVersion: 3,
 		nativeResult: 1,
 		refObjSnapshot: [],
 		localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 257, x: 1, y: 2, z: 3, angle: 0 } }
@@ -73,6 +73,13 @@ test("shield packets retain separate absorption and retire the segment at exact 
 	assert.equal( shieldGauge( entities.read( 7 ), 1, 5100 ).amount, 0 );
 	entities.receive( shieldPacket( 120, 4000 ), 1100 );
 	assert.equal( defined( defined( entities.read( 7 ) ).shield ).untilMs, 5100 );
+	entities.receive( shieldPacket( 2000, 10000, 2 ), 1100 );
+	assert.equal( defined( defined( entities.read( 7 ) ).huntShield ).amount, 2000 );
+	assert.equal( shieldGauge( entities.read( 7 ), 1, 5099 ).amount, 2120 );
+	assert.equal( shieldGauge( entities.read( 7 ), 1, 11099 ).amount, 2000 );
+	assert.equal( shieldGauge( entities.read( 7 ), 1, 11100 ).amount, 0 );
+	entities.receive( shieldPacket( 0, 0, 2 ), 5000 );
+	assert.equal( shieldGauge( entities.read( 7 ), 1, 5000 ).amount, 120 );
 	entities.receive( shieldPacket( 0, 0, 1 ), 5100 );
 	assert.equal( defined( defined( entities.read( 7 ) ).shield ).burst, true );
 	assert.equal( shieldGauge( entities.read( 7 ), .5, 5100 ).health, .5 );
@@ -86,7 +93,8 @@ test("shield decoder rejects oversized, truncated and inconsistent updates", () 
 			shieldPacket( 1501 ),
 			shieldPacket( 300, 5001 ),
 			shieldPacket( 300, 5000, 1 ),
-			shieldPacket( 0, 0, 2 )
+			shieldPacket( 300, 10001, 2 ),
+			shieldPacket( 0, 0, 3 )
 		]
 	) {
 		assert.throws( () => entities.receive( packet, 0 ), /Invalid shield/ );
@@ -118,7 +126,7 @@ test("shield segments use a light-gray HP-style highlight without changing their
 test("retaliation pulse validates its recipient and leaves emotes independent", () => {
 	const entities = createEntities();
 	entities.bootstrap( {
-		protocolVersion: 2,
+		protocolVersion: 3,
 		nativeResult: 1,
 		refObjSnapshot: [],
 		localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 257, x: 1, y: 2, z: 3, angle: 0 } }
@@ -145,7 +153,7 @@ Guardian's Bond wire boundaries
 test("Guardian pulses admit only exact recipient/bear/kind packets", () => {
 	const entities = createEntities();
 	entities.bootstrap( {
-		protocolVersion: 2,
+		protocolVersion: 3,
 		nativeResult: 1,
 		refObjSnapshot: [],
 		localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 257, x: 1, y: 2, z: 3, angle: 0 } }
@@ -178,7 +186,7 @@ Unbroken Spirit protocol
 test("Resolve validates stacks, tiers and lifetime without touching emotes", () => {
 	const entities = createEntities();
 	entities.bootstrap( {
-		protocolVersion: 2,
+		protocolVersion: 3,
 		nativeResult: 1,
 		refObjSnapshot: [],
 		localPlayerEntry: { modelRef: 1933, startProfile: { regionId: 257, x: 1, y: 2, z: 3, angle: 0 } }

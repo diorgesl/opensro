@@ -24,6 +24,30 @@ settle
 */
 export const settle = () => new Promise( resolve => setImmediate( resolve ) );
 
+// The event-loop turns settleUntil waits before it fails the test.
+const SETTLE_UNTIL_TURNS = 1000;
+
+/*
+================
+settleUntil
+
+Settle turn by turn until reached() holds, failing the test with what it
+waited for after SETTLE_UNTIL_TURNS. A packed member's first request
+follows the manifest, the pack index read and their response bodies.
+Nothing promises that chain fits one turn: it measured one turn locally,
+even beside a busy threadpool, yet one settle() missed it once on a CI
+runner (#4614, run 45939540710). Wait for the state, not a turn count.
+Mocked time never moves here; only real turns pass.
+================
+*/
+export async function settleUntil( reached, what ) {
+	for ( let turn = 0; turn < SETTLE_UNTIL_TURNS; turn++ ) {
+		if ( reached() ) return;
+		await settle();
+	}
+	assert.fail( `never reached: ${what}` );
+}
+
 /*
 ================
 fixture
@@ -32,8 +56,12 @@ fixture
 export function fixture( t, fetch, limit = 3 ) {
 	t.mock.timers.enable( { apis: [ "setTimeout" ] } );
 	t.mock.method( globalThis, "fetch", fetch );
-	const messages = [];
+	const messages = [], timings = [];
 	const loader = createLoader( message => {
+		if ( message.kind === "request-timings" ) {
+			timings.push( ...message.records );
+			return;
+		}
 		if (
 			![ "progress", "job-progress", "job-decoding", "job-fetching", "hd-availability" ].includes( message.kind )
 		) {
@@ -42,7 +70,7 @@ export function fixture( t, fetch, limit = 3 ) {
 	} );
 	t.after( () => loader.dispose() );
 	loader.receive( { kind: "load", id: 1, url: "https://example.test/asset", limit } );
-	return { loader, messages };
+	return { loader, messages, timings };
 }
 
 /*

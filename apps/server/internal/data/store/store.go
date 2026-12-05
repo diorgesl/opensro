@@ -82,9 +82,15 @@ type Options struct {
 	// list shows a new character dressed before its first world entry. It is
 	// optional: without it the first enter-world bootstrap grants them.
 	DefaultInventory InventorySeedFunc
+	// DeleteReservationWindow is how long a deletion reservation waits;
+	// 0 is the native DeleteReservationWindow (character_deletion.go).
+	DeleteReservationWindow time.Duration
 	// InventoryPages stamps the port-only 2.5-page base on a new record
 	// (SRO_INVENTORY_PAGES, #2769); false is the native 45.
 	InventoryPages bool
+	// StoragePages raises the account and guild warehouses (port-only,
+	// SRO_STORAGE_PAGES and SRO_GUILD_STORAGE_PAGES); zero is native.
+	StoragePages domain.StoragePages
 	// AsyncCommit applies commits on the asynchronous writer
 	// (commit_writer.go, SRO_STORE_ASYNC_COMMIT, #2802); false is the
 	// native-default synchronous door. Port-only, not native.
@@ -113,7 +119,11 @@ type QuestSeedFunc func(raceKey string) ([]domain.ActiveQuestRecord, error)
 
 // OptionsFromEnv builds the production Options from the environment.
 func OptionsFromEnv() Options {
-	return Options{RequireStore: os.Getenv(EnvRequireStore) == "1", AsyncCommit: asyncCommitEnabled()}
+	opts := Options{RequireStore: os.Getenv(EnvRequireStore) == "1", AsyncCommit: asyncCommitEnabled()}
+	if QuickCharacterDeleteFromEnv() {
+		opts.DeleteReservationWindow = QuickDeleteReservationWindow
+	}
+	return opts
 }
 
 // Health is the store's observable write condition: runtime
@@ -149,6 +159,7 @@ type changeSet struct {
 	nextGuildID    map[string]bool
 	mailboxes      map[mailboxKey]bool
 	guilds         map[guildKey]bool
+	guildGPHistory map[guildKey]bool
 	camps          map[campKey]bool
 	dissolvedGuild map[guildKey]bool
 	dissolvedCamp  map[campKey]bool
@@ -171,6 +182,7 @@ func newChangeSet() changeSet {
 		nextGuildID:    map[string]bool{},
 		mailboxes:      map[mailboxKey]bool{},
 		guilds:         map[guildKey]bool{},
+		guildGPHistory: map[guildKey]bool{},
 		camps:          map[campKey]bool{},
 		dissolvedGuild: map[guildKey]bool{},
 		dissolvedCamp:  map[campKey]bool{},
@@ -184,6 +196,7 @@ func (changes changeSet) empty() bool {
 		len(changes.nextGuildID) == 0 &&
 		len(changes.mailboxes) == 0 &&
 		len(changes.guilds) == 0 &&
+		len(changes.guildGPHistory) == 0 &&
 		len(changes.camps) == 0 &&
 		len(changes.dissolvedGuild) == 0 &&
 		len(changes.dissolvedCamp) == 0 &&
@@ -296,6 +309,11 @@ type Store struct {
 	// the actor-authorized guild door, and the dirty unit is the WHOLE guild.
 	guilds       map[string]map[int64]domain.GuildRecord
 	guildMembers map[string]map[int64][]domain.GuildMemberRecord
+	// guildGPHistory is the guild GP spend plane (the guild_gp_history
+	// table, layout 20, #3917): guild key -> the spends, newest first.
+	// It rides the guild plane's commits but not its record, which
+	// stays comparable (domain/guild_gp_history.go).
+	guildGPHistory map[guildKey][]domain.GuildGPHistoryEntry
 	// guildRevisions counts committed writes per guild (runtime-only):
 	// the tick's kept guild appearance keys on it, so this door - the
 	// guild plane's owner - does the invalidation. Dissolving a guild
@@ -325,6 +343,8 @@ type Store struct {
 	nameReservations map[string]map[string]NameReservation
 
 	charDivision map[*domain.Character]string
+	// Port-only actors share the authority doors but never enter persisted rosters.
+	runtimeCharacters map[string][]*domain.Character
 	// committedDigests is the last committed record digest per
 	// character (division, id): a dirty character whose encoded bytes
 	// still hash to it is not rewritten (persistence.go). Entries are
@@ -354,9 +374,20 @@ type Store struct {
 	batch tickBatch
 	// ledger attributes every committed gold change (economy_ledger.go).
 	ledger economyLedger
+	// items attributes every committed item change (item_ledger.go).
+	items itemLedger
+	// door is the open door's snapshots, for both ledgers
+	// (ledger_door.go): empty between doors.
+	door doorLedger
 	// trades holds the trade rows noted by committed trades until the
 	// commit that writes them (trade_history.go).
 	trades tradeHistoryState
+	// honor holds Activity Honor ledger rows noted by committed
+	// doors until the commit that writes them (activity_honor.go).
+	honor honorLedgerState
+	// campHonorFrozen stops graduations from accruing Academy honor and
+	// evaluation points while Activity Honor is on (FreezeCampHonor).
+	campHonorFrozen bool
 
 	// defaultSkills is Options.DefaultSkills and serves current-schema
 	// character creation.
@@ -365,8 +396,13 @@ type Store struct {
 	defaultQuests QuestSeedFunc
 	// defaultInventory is Options.DefaultInventory, used only at creation.
 	defaultInventory InventorySeedFunc
+	// deleteWindow is Options.DeleteReservationWindow (DeletionWindow).
+	deleteWindow time.Duration
 	// inventoryPages is Options.InventoryPages, used only at creation.
 	inventoryPages bool
+	// storagePages is Options.StoragePages: every warehouse read and the
+	// guild warehouse's capacity go through it.
+	storagePages domain.StoragePages
 
 	// requireStore is Options.RequireStore (the production posture);
 	// CreateCharacter's unseeded-creation refusal keys off it.
@@ -444,6 +480,8 @@ func Open(dir string, opts Options) (*Store, error) {
 		defaultQuests:    opts.DefaultQuests,
 		defaultInventory: opts.DefaultInventory,
 		inventoryPages:   opts.InventoryPages,
+		deleteWindow:     opts.DeleteReservationWindow,
+		storagePages:     opts.StoragePages,
 		requireStore:     opts.RequireStore,
 		asyncCommit:      opts.AsyncCommit,
 		openCtx:          openCtx,
@@ -638,6 +676,16 @@ func (s *Store) openAndLoadDB(path string) (*sql.DB, *loadedDB, error) {
 		db.Close()
 		return nil, nil, err
 	}
+	// The item ledger's tables (#3307): additive, like the buckets.
+	if err := ensureItemLedger(db); err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	// The free-grant days (#3307), additive the same way.
+	if err := ensureGrantDays(db); err != nil {
+		db.Close()
+		return nil, nil, err
+	}
 	// The market tables (port-only, SRO_CONSIGNMENT): additive too.
 	if err := ensureMarket(db); err != nil {
 		db.Close()
@@ -645,6 +693,11 @@ func (s *Store) openAndLoadDB(path string) (*sql.DB, *loadedDB, error) {
 	}
 	// The referral tables (#3518) are additive the same way.
 	if err := ensureReferrals(db); err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	// The AI caravan hires in flight (port-only): additive the same way.
+	if err := ensureCaravanHires(db); err != nil {
 		db.Close()
 		return nil, nil, err
 	}
@@ -722,6 +775,14 @@ func (s *Store) adoptDB(db *sql.DB, loaded *loadedDB) {
 	s.mailboxes = loaded.mailboxes
 	s.guilds = loaded.guilds
 	s.guildMembers = loaded.guildMembers
+	s.guildGPHistory = loaded.guildGPHistory
+	// The GP history's thirty-day window applies as the list loads,
+	// the way the reference read loads it (UsedTime >= GETDATE() - 30):
+	// prune each guild's spends to the window before the first read
+	// serves them. The rows converge on the next spend's commit.
+	for key, entries := range s.guildGPHistory {
+		s.guildGPHistory[key] = domain.GuildGPHistoryInWindow(entries, s.now().UnixMilli())
+	}
 	s.camps = loaded.camps
 	s.campMembers = loaded.campMembers
 	s.nameReservations = loaded.nameReservations
@@ -748,17 +809,23 @@ func (s *Store) adoptDB(db *sql.DB, loaded *loadedDB) {
 	s.committedDigests = map[committedCharacterKey][32]byte{}
 	s.committedRows = map[committedCharacterKey]*domain.Character{}
 	s.committedMetaDigests = map[string][32]byte{}
-	s.ledger.seen = map[*domain.Character]int64{}
 	for divisionID, records := range s.characters {
 		for _, c := range records {
 			s.charDivision[c] = divisionID
-			s.seedLedgerLocked(c)
 		}
 	}
 	// The writer handle adopted above never auto-checkpoints
 	// (configureDB); the background checkpointer copies its WAL
 	// instead (#2142 slice 0).
 	s.checkpoints = startWALCheckpointer(s.dbPath)
+	// Gold rows whose door the reason table has since named take that
+	// reason before the fold lane reads them (economy_reattribute.go).
+	// A failure costs only the console's labels, never the boot.
+	if changed, err := reattributeLedger(db); err != nil {
+		log.WithError(err).Warn("economy ledger: reattributing unattributed rows failed")
+	} else if changed > 0 {
+		log.WithField("rows", changed).Info("economy ledger: unattributed rows given their reason")
+	}
 	// The economy fold lane (#3187) folds the ledger's old rows into
 	// the hourly buckets and deletes them in bounded batches.
 	s.economyFold = startEconomyFold(s)

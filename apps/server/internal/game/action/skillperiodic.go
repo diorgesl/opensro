@@ -150,7 +150,7 @@ func (rt *Runtime) installPeriodicCast(p periodicCast) (OpResult, skillCastDecis
 			InstanceToken: token, OwnerOrTargetGid: p.target.gid})
 		rt.queueSkillFinalize(p.division, p.snapshot.Name, caster, p.now, wire.SkillCastReleaseFrame(token, p.target.gid))
 	}
-	rt.queueSkillCastClose(p.division, p.snapshot.Name, caster, token, p.skill, 0, p.now+int64(p.skill.ActionDurationMs))
+	rt.queueSkillCastClose(p.division, p.snapshot.Name, caster, token, p.skill, 0, p.release.castCloseAtMs(p.now, p.skill.ActionCastingTimeMs, int64(p.skill.ActionDurationMs)))
 	public = append([]wire.Frame{start}, public...)
 	private = append(private, wire.Frame{Opcode: simulation.OpVitalsUpdate,
 		Payload: simulation.VitalsRefreshPayload(caster, rt.publishedVitals(p.division, p.character))})
@@ -285,7 +285,7 @@ func periodicDivisionFrames(effect linkedpulse.Effect, c *enterworld.Character, 
 			batch.SourceGID = effect.SourceGID
 		}
 		for _, frame := range route.frames {
-			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, Scope: frame.Scope})
+			batch.Frames = append(batch.Frames, simulation.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, OnceKey: frame.OnceKey, Scope: frame.Scope})
 		}
 		out = append(out, batch)
 	}
@@ -330,7 +330,6 @@ func (rt *Runtime) applyPeriodicPulse(effect linkedpulse.Effect, c, snapshot *en
 	public := []wire.Frame{wire.SkillPulseFrame(effect.SourceGID, skill.ID, []wire.SkillAreaTarget{
 		{GID: target.Gid, Impacts: []wire.SkillCastTargetImpact{committedSkillImpact(formula, hit.impacts[0])}},
 	})}
-	public = append(public, rt.monsterImpactAbnormalFrames(effect.Division, target.Gid, hit.impacts)...)
 	return rt.creditedHitResult(effect.Division, target, hit, public, now)
 }
 

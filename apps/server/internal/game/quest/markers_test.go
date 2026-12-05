@@ -4,18 +4,20 @@ import (
 	"encoding/binary"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/world/alexandria"
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/testsupport/clientdata"
 	"opensro.online/server/internal/testsupport/gamedatatest"
 	"opensro.online/server/internal/testsupport/tier"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestMarkerStatesFollowAuthoritativeQuestLifecycle(t *testing.T) {
 	clientdata.RequireGameData(t)
 	defs, items := loadShippedDefinitions(t)
-	rt, err := NewRuntime(&enterworld.Deps{Items: items}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true })
+	rt, err := NewRuntime(&enterworld.Deps{Items: items}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestJournalTargetsFollowTheQuestNpc(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(&enterworld.Deps{Items: items}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true })
+	rt, err := NewRuntime(&enterworld.Deps{Items: items}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func TestUnfinishedQuestConversationIsInformational(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(&enterworld.Deps{}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true })
+	rt, err := NewRuntime(&enterworld.Deps{}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +198,7 @@ func TestUnfinishedQuestConversationIsInformational(t *testing.T) {
 
 func TestMarkerGoingStateHonorsEquippedStagePrerequisite(t *testing.T) {
 	clientdata.RequireGameData(t)
-	rt, err := NewRuntime(&enterworld.Deps{}, loadTestDefinitions(t), func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true })
+	rt, err := NewRuntime(&enterworld.Deps{}, loadTestDefinitions(t), func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +244,9 @@ func TestEveryQuestMarkerNpcHasAuthoredPlacement(t *testing.T) {
 	for _, npc := range simulation.LoadNpcWorldRoster(dir) {
 		anchors[npc.Codename]++
 	}
+	// The roster hides Alexandria's NPCs while SRO_ALEXANDRIA is off, so the
+	// Blue Berserk quests that name them (cap-110 data) have no placement then.
+	alexandriaOn, _ := alexandria.EnabledFromEnv()
 	for _, def := range defs.All() {
 		specs := []QuestSpec{def.QuestSpec}
 		for _, stage := range def.Stages {
@@ -249,6 +254,9 @@ func TestEveryQuestMarkerNpcHasAuthoredPlacement(t *testing.T) {
 		}
 		for _, spec := range specs {
 			for _, code := range []string{spec.StartNpcCodename, spec.EndNpcCodename, spec.DeliveryNpcCodename} {
+				if strings.HasPrefix(code, "NPC_SD_") && !alexandriaOn {
+					continue
+				}
 				if code != "" && anchors[code] != 1 {
 					t.Errorf("%s: NPC %s has %d authored placements", def.Codename, code, anchors[code])
 				}
@@ -304,7 +312,7 @@ func TestTurnInSurvivesALevelLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewRuntime(&enterworld.Deps{}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true })
+	rt, err := NewRuntime(&enterworld.Deps{}, defs, func(*enterworld.Character, int64, int64, uint32) ([]wire.Frame, bool) { return nil, true }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

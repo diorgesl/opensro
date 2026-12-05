@@ -10,7 +10,10 @@ versus empty values because bootstrap uses absence to identify unseeded data.
 */
 package domain
 
-import "reflect"
+import (
+	"reflect"
+	"slices"
+)
 
 /*
 ================
@@ -145,12 +148,13 @@ func cloneCharacterCompanion(source *Character) *Character {
 	}
 	clone := &Character{
 		ID: source.ID, AccountID: source.AccountID, Name: source.Name, DeletePending: source.DeletePending,
+		RuntimeOnly:   source.RuntimeOnly,
 		ModelCodename: source.ModelCodename, BroodGeneration: source.BroodGeneration,
 		NativeTeleportMode: source.NativeTeleportMode, NativeBodyStatus: source.NativeBodyStatus,
-		BattleUntilMs: source.BattleUntilMs, Job: source.Job, GMPrivilege: source.GMPrivilege,
+		BattleUntilMs: source.BattleUntilMs, Job: source.Job, GMPrivilege: source.GMPrivilege, GMCapabilities: source.GMCapabilities,
 		PublicHidden: source.PublicHidden, TransformRefObjID: source.TransformRefObjID,
 		TransformMode: source.TransformMode, TransformShape: source.TransformShape,
-		TransformEquipment: source.TransformEquipment,
+		TransformEquipment: clonePointer(source.TransformEquipment),
 	}
 	clone.PK = clonePointer(source.PK)
 	clone.EventMembership = clonePointer(source.EventMembership)
@@ -269,6 +273,7 @@ func cloneCharacterFilteredFrom(source *Character, rows cloneRows, previous *Cha
 	clone.Online = stagedChild(source.Online, previousChild.Online, cloneOnlineRecord)
 	clone.EventMembership = stagedChild(source.EventMembership, previousChild.EventMembership, clonePointer)
 	clone.Aggressions = stagedChild(source.Aggressions, previousChild.Aggressions, cloneMapValue)
+	clone.TransformEquipment = stagedChild(source.TransformEquipment, previousChild.TransformEquipment, clonePointer)
 
 	clone.RaceIndex = stagedChild(source.RaceIndex, previousChild.RaceIndex, clonePointer)
 	clone.Gender = stagedChild(source.Gender, previousChild.Gender, clonePointer)
@@ -304,6 +309,7 @@ func cloneCharacterFilteredFrom(source *Character, rows cloneRows, previous *Cha
 	default:
 		clone.MissionInventory = cloneEquipmentRows(source.MissionInventory)
 	}
+	clone.CubeStorages = stagedChild(source.CubeStorages, previousChild.CubeStorages, CloneCharacterCubeStorages)
 	clone.Buyback = stagedChild(source.Buyback, previousChild.Buyback, cloneBuybackRows)
 	clone.World = stagedChild(source.World, previousChild.World, cloneCharacterWorld)
 	if rows == rowsCast {
@@ -323,6 +329,11 @@ func cloneCharacterFilteredFrom(source *Character, rows cloneRows, previous *Cha
 	clone.PremiumClock = stagedChild(source.PremiumClock, previousChild.PremiumClock, clonePointer)
 	clone.LevelReachedAt = stagedChild(source.LevelReachedAt, previousChild.LevelReachedAt, cloneMapValue)
 	clone.ItemGroupCooldowns = stagedChild(source.ItemGroupCooldowns, previousChild.ItemGroupCooldowns, cloneMapValue)
+	clone.ItemRefCooldowns = stagedChild(source.ItemRefCooldowns, previousChild.ItemRefCooldowns, cloneMapValue)
+	clone.InstanceGroupCooldowns = stagedChild(source.InstanceGroupCooldowns, previousChild.InstanceGroupCooldowns, cloneMapValue)
+	clone.CollectionBook = stagedChild(source.CollectionBook, previousChild.CollectionBook, cloneMapValue)
+	clone.OwnedTitles = stagedChild(source.OwnedTitles, previousChild.OwnedTitles, cloneOwnedTitleRows)
+	clone.Achievements = stagedChild(source.Achievements, previousChild.Achievements, cloneAchievementState)
 	clone.TimedSkillJobs = stagedChild(source.TimedSkillJobs, previousChild.TimedSkillJobs, cloneSlice)
 	if rows == rowsEquipment {
 		clone.AvatarInventory = nil
@@ -333,6 +344,7 @@ func cloneCharacterFilteredFrom(source *Character, rows cloneRows, previous *Cha
 	clone.Skills = stagedChild(source.Skills, previousChild.Skills, cloneSlice)
 	clone.OffensiveSkillCooldowns = stagedChild(source.OffensiveSkillCooldowns, previousChild.OffensiveSkillCooldowns, cloneMapValue)
 	clone.SharedSkillCooldowns = stagedChild(source.SharedSkillCooldowns, previousChild.SharedSkillCooldowns, cloneMapValue)
+	clone.ReverseUserPoint = stagedChild(source.ReverseUserPoint, previousChild.ReverseUserPoint, cloneWorldPoint)
 	clone.MostWanted = stagedChild(source.MostWanted, previousChild.MostWanted, clonePointer)
 	clone.VisualFlags = stagedChild(source.VisualFlags, previousChild.VisualFlags, clonePointer)
 	clone.Mission = stagedChild(source.Mission, previousChild.Mission, cloneMissionRuntime)
@@ -340,11 +352,14 @@ func cloneCharacterFilteredFrom(source *Character, rows cloneRows, previous *Cha
 	clone.CompletedQuestIds = stagedChild(source.CompletedQuestIds, previousChild.CompletedQuestIds, cloneSlice)
 	clone.EndedQuestIds = stagedChild(source.EndedQuestIds, previousChild.EndedQuestIds, cloneSlice)
 	clone.QuestCompletionCounts = stagedChild(source.QuestCompletionCounts, previousChild.QuestCompletionCounts, cloneMapValue)
+	clone.DailyCompletionDays = stagedChild(source.DailyCompletionDays, previousChild.DailyCompletionDays, cloneMapValue)
 	clone.ActiveQuests = stagedChild(source.ActiveQuests, previousChild.ActiveQuests, cloneActiveQuests)
 	clone.QuestSupplies = stagedChild(source.QuestSupplies, previousChild.QuestSupplies, cloneMapValue)
 	clone.TrackedQuests = stagedChild(source.TrackedQuests, previousChild.TrackedQuests, cloneTrackedQuests)
 	clone.EnterEventGroupIds = stagedChild(source.EnterEventGroupIds, previousChild.EnterEventGroupIds, cloneSlice)
 	clone.BlockedWhisperers = stagedChild(source.BlockedWhisperers, previousChild.BlockedWhisperers, cloneSlice)
+	clone.JobWarPaid = stagedChild(source.JobWarPaid, previousChild.JobWarPaid, cloneJobWarPaid)
+	clone.JobKept = stagedChild(source.JobKept, previousChild.JobKept, cloneKeptJobs)
 	clone.Friends = stagedChild(source.Friends, previousChild.Friends, cloneSlice)
 	pinCloneActiveSeat(&clone, source)
 
@@ -380,6 +395,41 @@ func cloneSlice[T any](source []T) []T {
 	clone := make([]T, len(source))
 	copy(clone, source)
 	return clone
+}
+
+/*
+================
+cloneOwnedTitleRows
+
+Detach the owned title list behind its pointer, keeping absence
+absent: a character that never earned a title clones to the same nil.
+================
+*/
+func cloneOwnedTitleRows(source *OwnedTitleRows) *OwnedTitleRows {
+	if source == nil {
+		return nil
+	}
+	rows := OwnedTitleRows(cloneSlice(*source))
+	return &rows
+}
+
+/*
+================
+cloneAchievementState
+
+Detach the achievement progress behind its pointer, keeping absence
+absent: a character that never advanced a condition clones to the
+same nil.
+================
+*/
+func cloneAchievementState(source *AchievementState) *AchievementState {
+	if source == nil {
+		return nil
+	}
+	clone := *source
+	clone.Progress = cloneSlice(source.Progress)
+	clone.Completed = cloneSlice(source.Completed)
+	return &clone
 }
 
 /*
@@ -481,8 +531,57 @@ func cloneInventoryRows(source []InventoryRow) []InventoryRow {
 		clone[index].Summon = CloneCOS(source[index].Summon)
 		clone[index].MagicOptions =
 			cloneSlice(source[index].MagicOptions)
+		clone[index].LinkedStorage = cloneLinkedStorage(source[index].LinkedStorage)
 	}
 	return clone
+}
+
+/*
+================
+cloneLinkedStorage
+
+A Magic Cube's elixir bag (#3906): capacity and rows, detached so a
+door copy cannot mutate the live cube.
+================
+*/
+func cloneLinkedStorage(source *COSContainer) *COSContainer {
+	if source == nil {
+		return nil
+	}
+	bag := *source
+	bag.Rows = cloneInventoryRows(source.Rows)
+	return &bag
+}
+
+/*
+================
+inventoryRowEqual
+
+One inventory row against another, in compiled code: exactly what
+reflect.DeepEqual answers for the two rows, without the walk. Every
+scalar field reads with ==, which is DeepEqual's own comparison for
+them, and MagicOptions keeps DeepEqual's nil-versus-empty rule. A row
+carrying a summoned creature or a linked storage on either side takes
+DeepEqual itself: those children are whole records of their own and
+are rare (a pet scroll, an open storage).
+
+TestStagedInventoryRowEqualityAgreesWithDeepEqual holds this against
+DeepEqual field by field, so a field added to InventoryRow and
+forgotten here fails a test, never a save. The staged clone's row
+share ran on DeepEqual alone; on a quiet record that walk was most
+of the clone's cost under the store's write lock (#5140).
+================
+*/
+func inventoryRowEqual(a, b *InventoryRow) bool {
+	if a.Summon != nil || b.Summon != nil || a.LinkedStorage != nil || b.LinkedStorage != nil {
+		return reflect.DeepEqual(*a, *b)
+	}
+	return a.RecordID == b.RecordID && a.Slot == b.Slot && a.RefObjID == b.RefObjID &&
+		a.TypeFlags == b.TypeFlags && a.Plus == b.Plus && a.Durability == b.Durability &&
+		a.StackCount == b.StackCount && a.Data == b.Data && a.ForgeBound == b.ForgeBound &&
+		a.EarnedBought == b.EarnedBought && a.RentExpiresUnix == b.RentExpiresUnix &&
+		a.TradeOwner == b.TradeOwner && a.Codename == b.Codename && a.VarianceBits == b.VarianceBits &&
+		(a.MagicOptions == nil) == (b.MagicOptions == nil) && slices.Equal(a.MagicOptions, b.MagicOptions)
 }
 
 /*
@@ -516,7 +615,7 @@ func stagedInventoryRows(source, previous []InventoryRow) []InventoryRow {
 	clone := make([]InventoryRow, len(source))
 	shared := len(source) == len(previous)
 	for index := range source {
-		if index < len(previous) && reflect.DeepEqual(source[index], previous[index]) {
+		if index < len(previous) && inventoryRowEqual(&source[index], &previous[index]) {
 			clone[index] = previous[index]
 			continue
 		}
@@ -524,6 +623,7 @@ func stagedInventoryRows(source, previous []InventoryRow) []InventoryRow {
 		clone[index] = source[index]
 		clone[index].Summon = CloneCOS(source[index].Summon)
 		clone[index].MagicOptions = cloneSlice(source[index].MagicOptions)
+		clone[index].LinkedStorage = cloneLinkedStorage(source[index].LinkedStorage)
 	}
 	if shared {
 		// Nothing moved: the previous slice itself, as stagedChild
@@ -748,6 +848,11 @@ func cloneWorldPoint(source *WorldPoint) *WorldPoint {
 	return &clone
 }
 
+/*
+================
+cloneWorldSpawn
+================
+*/
 func cloneWorldSpawn(source *WorldSpawn) *WorldSpawn {
 	if source == nil {
 		return nil

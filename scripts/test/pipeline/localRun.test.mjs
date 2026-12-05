@@ -25,10 +25,14 @@ import test from "node:test";
 import {
 	authorityDirFor,
 	authorityIsCurrent,
+	bundleIdentityAt,
+	readWorldGameDataRecord,
+	recordedGameDataRoot,
+	sameGameData,
 	unpublishedStartupAssets,
 	upgradeLocalAuthority
 } from "../../local/preboot.mjs";
-import { stopAnnouncement } from "../../local/run.mjs";
+import { agentOriginsEnvironment, clientPort, stopAnnouncement } from "../../local/run.mjs";
 import {
 	countWorldCharacters,
 	describeWorld,
@@ -60,7 +64,7 @@ const REFUSED_NEWER = {
 fixtureAuthority
 
 A stand-in authority directory: the store's database file plus one
-sibling, so a copy-aside is observable file by file.
+sibling. The run copies nothing itself: the upgrader keeps the copy.
 ================
 */
 function fixtureAuthority( t ) {
@@ -99,9 +103,22 @@ done-when ("a backup named in the output") sees it.
 ================
 */
 function announcedBackup( lines ) {
-	const line = lines.find( candidate => candidate.includes( "copied it to " ) );
+	const marker = "the pre-upgrade copy stays at ";
+	const line = lines.find( candidate => candidate.includes( marker ) );
 	assert.ok( line, `no line names the backup: ${lines.join( " | " )}` );
-	return line.split( "copied it to " )[1].split( " and upgrading" )[0];
+	return line.split( marker )[1];
+}
+
+/*
+================
+upgraderCopy
+
+The commit verdict the offline upgrader prints after keeping its copy
+(cmd/tools/sro-authority-upgrade): the copy's path line first.
+================
+*/
+function upgraderCopy( dir ) {
+	return path.join( dir, "state.before-upgrade-1.db" );
 }
 
 /*
@@ -216,25 +233,28 @@ test("the world line names an empty world and a shared one", async t => {
 TestAuthorityUpgradeCopiesAsideThenCommits
 ================
 */
-test("a behind authority is backed up, named in the output, then upgraded", t => {
+test("a behind authority is upgraded and the upgrader's own copy is named, with no folder copy", t => {
 	const { dir, backupsDir } = fixtureAuthority( t );
+	const copy = upgraderCopy( dir );
 	const { calls, run } = recordingRun( [
 		VALIDATED_BEHIND,
-		{ status: 0, stdout: "Authority upgraded to the current format and validated.", stderr: "" }
+		{
+			status: 0,
+			stdout: `Upgrade backup path: ${copy}
+Authority upgraded to the current format and validated.`,
+			stderr: ""
+		}
 	] );
 	const lines = [];
-	const outcome = upgradeLocalAuthority( { dir, tool: "tool", backupsDir, run, log: line => lines.push( line ) } );
+	const outcome = upgradeLocalAuthority( { dir, tool: "tool", run, log: line => lines.push( line ) } );
 
 	assert.equal( outcome, "upgraded" );
 	assert.deepEqual( calls.map( args => args.slice( 1 ) ), [
 		[ dir ],
 		[ dir, "-commit" ]
 	] );
-	const backup = announcedBackup( lines );
-	assert.ok( existsSync( backup ), `expected the named backup to exist, lines: ${lines.join( " | " )}` );
-	assert.equal( readFileSync( path.join( backup, "state.db" ), "utf8" ), "fixture store" );
-	assert.equal( readFileSync( path.join( backup, "notes.txt" ), "utf8" ), "fixture" );
-	assert.ok( lines.some( line => line.includes( `the pre-upgrade copy stays at ${backup}` ) ), lines.join( " | " ) );
+	assert.equal( announcedBackup( lines ), copy );
+	assert.ok( !existsSync( backupsDir ), "the run made a copy of its own" );
 });
 
 /*
@@ -245,7 +265,7 @@ TestAuthorityUpgradeLeavesCurrentAlone
 test("a current authority is validated and left alone", t => {
 	const { dir, backupsDir } = fixtureAuthority( t );
 	const { calls, run } = recordingRun( [ VALIDATED_CURRENT ] );
-	const outcome = upgradeLocalAuthority( { dir, tool: "tool", backupsDir, run, log: () => {} } );
+	const outcome = upgradeLocalAuthority( { dir, tool: "tool", run, log: () => {} } );
 
 	assert.equal( outcome, "current" );
 	assert.equal( calls.length, 1 );
@@ -261,7 +281,7 @@ test("a schema the upgrader refuses (newer than the binary) is never touched", t
 	const { dir, backupsDir } = fixtureAuthority( t );
 	const { calls, run } = recordingRun( [ REFUSED_NEWER ] );
 	assert.throws(
-		() => upgradeLocalAuthority( { dir, tool: "tool", backupsDir, run, log: () => {} } ),
+		() => upgradeLocalAuthority( { dir, tool: "tool", run, log: () => {} } ),
 		/unsupported schema 42/
 	);
 	assert.equal( calls.length, 1 );
@@ -274,23 +294,29 @@ TestAuthorityUpgradeCommitFailureKeepsBackup
 ================
 */
 test("a failed commit stops the run and names the surviving backup", t => {
-	const { dir, backupsDir } = fixtureAuthority( t );
+	const { dir } = fixtureAuthority( t );
+	const copy = upgraderCopy( dir );
 	const { run } = recordingRun( [
+		VALIDATED_BEHIND,
+		{ status: 1, stdout: `Upgrade backup path: ${copy}`, stderr: "authority upgrade: commit failed" },
 		VALIDATED_BEHIND,
 		{ status: 1, stdout: "", stderr: "authority upgrade: store is locked" }
 	] );
-	let failure = null;
-	try {
-		upgradeLocalAuthority( { dir, tool: "tool", backupsDir, run, log: () => {} } );
-	} catch ( error ) {
-		failure = error;
-	}
-	assert.ok( failure, "expected the failed commit to stop the run" );
-	assert.ok( failure.message.includes( "store is locked" ), failure.message );
-	const [name] = readdirSync( backupsDir );
-	const backup = path.join( backupsDir, name );
-	assert.ok( failure.message.includes( `the pre-upgrade copy stays at ${backup}` ), failure.message );
-	assert.equal( readFileSync( path.join( backup, "state.db" ), "utf8" ), "fixture store" );
+	const failure = attempt => {
+		try {
+			upgradeLocalAuthority( { dir, tool: "tool", run, log: () => {} } );
+		} catch ( error ) {
+			return error;
+		}
+		assert.fail( `expected the ${attempt} failed commit to stop the run` );
+	};
+	const late = failure( "late" );
+	assert.ok( late.message.includes( "commit failed" ), late.message );
+	assert.ok( late.message.includes( `the pre-upgrade copy stays at ${copy}` ), late.message );
+	// Refused before any write: no copy exists, and nothing was changed.
+	const early = failure( "early" );
+	assert.ok( early.message.includes( "store is locked" ), early.message );
+	assert.ok( early.message.includes( "nothing was changed" ), early.message );
 });
 
 /*
@@ -303,7 +329,6 @@ test("no authority yet: nothing to validate, nothing built", t => {
 	const outcome = upgradeLocalAuthority( {
 		dir: path.join( os.tmpdir(), "sro-local-run-no-such-authority" ),
 		tool: "tool",
-		backupsDir: path.join( os.tmpdir(), "sro-local-run-no-such-backups" ),
 		run,
 		log: () => {}
 	} );
@@ -388,6 +413,25 @@ test("a manifest holding the startup set (one as its .json.gz pack entry) passes
 
 /*
 ================
+TestDoctorAcceptsPublishedOnlyTree
+
+A release staging holds only the packs and their manifest (no loose
+build output): nothing there can be unpublished (#5087).
+================
+*/
+test("a tree holding only the published packs passes", async t => {
+	const publicRoot = mkdtempSync( path.join( os.tmpdir(), "published-only-" ) );
+	t.after( () => rmSync( publicRoot, { recursive: true, force: true } ) );
+	mkdirSync( path.join( publicRoot, "assets", "packs" ), { recursive: true } );
+	writeFileSync(
+		path.join( publicRoot, "assets", "packs", "manifest.json" ),
+		JSON.stringify( { assets: [ { path: "/assets/data/event-interface.json" } ] } )
+	);
+	assert.equal( await unpublishedStartupAssets( publicRoot ), null );
+});
+
+/*
+================
 TestDoctorNamesMissingManifest
 ================
 */
@@ -408,4 +452,203 @@ test("a stdin close announces itself; a console stop does not", () => {
 		"stdin closed: stopping (start with a terminal, or keep stdin open)"
 	);
 	assert.equal( stopAnnouncement( "console" ), "stopping..." );
+});
+
+/*
+================
+localSettings
+
+The runner's settings shape for a local.env holding these lines.
+================
+*/
+function localSettings( local = {}, env = {} ) {
+	return { local: new Map( Object.entries( local ) ), env: new Map( Object.entries( env ) ) };
+}
+
+/*
+================
+withoutOriginsEnvironment
+
+Runs body with SRO_AGENT_ALLOWED_ORIGINS unset in this process, so the
+shell the test runs from cannot decide it.
+================
+*/
+function withoutOriginsEnvironment( t, body ) {
+	const saved = process.env.SRO_AGENT_ALLOWED_ORIGINS;
+	delete process.env.SRO_AGENT_ALLOWED_ORIGINS;
+	t.after( () => {
+		if ( saved !== undefined ) {
+			process.env.SRO_AGENT_ALLOWED_ORIGINS = saved;
+		}
+	} );
+	body();
+}
+
+/*
+================
+TestClientPort
+================
+*/
+test("the client port is 5180 unless local.env names another, and only a real port", () => {
+	assert.equal( clientPort( localSettings() ), 5180 );
+	assert.equal( clientPort( localSettings( { LOCAL_CLIENT_PORT: "5190" } ) ), 5190 );
+	for ( const bad of [ "80", "70000", "51x0", "" ] ) {
+		assert.throws( () => clientPort( localSettings( { LOCAL_CLIENT_PORT: bad } ) ), /LOCAL_CLIENT_PORT/ );
+	}
+});
+
+/*
+================
+TestAgentOrigins
+================
+*/
+test("the Agent admits the client's port only when it moved, and a named list wins", t => {
+	withoutOriginsEnvironment( t, () => {
+		assert.deepEqual( agentOriginsEnvironment( localSettings(), 5180 ), {} );
+		assert.deepEqual( agentOriginsEnvironment( localSettings(), 5190 ), {
+			SRO_AGENT_ALLOWED_ORIGINS: "http://127.0.0.1:5190,http://localhost:5190"
+		} );
+		const named = localSettings( {}, { SRO_AGENT_ALLOWED_ORIGINS: "https://example.test" } );
+		assert.deepEqual( agentOriginsEnvironment( named, 5190 ), {
+			SRO_AGENT_ALLOWED_ORIGINS: "https://example.test"
+		} );
+	} );
+});
+
+// The bundle identities the world-record fixtures move between: the
+// default tree's, and a variant's over other data.
+const retailBundle = { dataVersion: "1.150-retail", imports: [], contentDigest: `sha256:${"a".repeat( 64 )}` };
+const variantBundle = {
+	dataVersion: "1.150-variant",
+	imports: [ "variant-fortresses" ],
+	contentDigest: `sha256:${"b".repeat( 64 )}`
+};
+
+// An authority over a fixture state.db holding the server's meta
+// table; record (the gameDataBundle JSON) rides it, or none.
+async function fixtureWorld( t, record ) {
+	const root = mkdtempSync( path.join( os.tmpdir(), "sro-world-bundle-" ) );
+	t.after( () => rmSync( root, { recursive: true, force: true } ) );
+	const authorityDir = path.join( root, "authority" );
+	mkdirSync( authorityDir, { recursive: true } );
+	if ( record !== undefined ) {
+		const { DatabaseSync } = await import( "node:sqlite" );
+		const store = new DatabaseSync( path.join( authorityDir, "state.db" ) );
+		store.exec( "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID" );
+		if ( record !== null ) {
+			store.prepare( "INSERT INTO meta (key, value) VALUES ('gameDataBundle', ?)" ).run(
+				JSON.stringify( record )
+			);
+		}
+		store.close();
+	}
+	return { root, authorityDir };
+}
+
+// A fixture bundle tree: a manifest naming identity, nothing else.
+function fixtureBundle( t, root, name, identity ) {
+	const dir = path.join( root, name );
+	mkdirSync( dir, { recursive: true } );
+	writeFileSync( path.join( dir, "manifest.json" ), JSON.stringify( identity ) );
+	return dir;
+}
+
+// The runner's settings over a fixture authority (localSettings in
+// this file builds the run shapes; these name the authority directly,
+// as a settings file naming SRO_AUTHORITY_STATE_DIR does).
+function bundleSettings( authorityDir, extra = [] ) {
+	return { local: new Map(), env: new Map( [ [ "SRO_AUTHORITY_STATE_DIR", authorityDir ], ...extra ] ) };
+}
+
+/*
+================
+TestWorldGameDataRecord
+
+The world's record is read out of its own store: absent store,
+absent key and unreadable bytes all answer null (never a guess),
+and a recorded bundle round-trips.
+================
+*/
+test("the world game-data record is read, and never guessed", async t => {
+	const bare = await fixtureWorld( t, undefined );
+	assert.equal( await readWorldGameDataRecord( bare.authorityDir ), null );
+	const keyless = await fixtureWorld( t, null );
+	assert.equal( await readWorldGameDataRecord( keyless.authorityDir ), null );
+
+	const unreadable = path.join( keyless.root, "unreadable" );
+	mkdirSync( unreadable );
+	writeFileSync( path.join( unreadable, "state.db" ), "not a database" );
+	assert.equal( await readWorldGameDataRecord( unreadable ), null );
+
+	const { authorityDir } = await fixtureWorld( t, { ...variantBundle, bundleRoot: "/data/variant" } );
+	const record = await readWorldGameDataRecord( authorityDir );
+	assert.equal( record.dataVersion, variantBundle.dataVersion );
+	assert.deepEqual( record.imports, variantBundle.imports );
+	assert.equal( record.bundleRoot, "/data/variant" );
+});
+
+/*
+================
+TestRecordedGameDataRoot
+
+The resolution the GameWorld's root comes from: nothing recorded,
+nothing chosen (null); the recorded tree wins over an equally
+matching default; a moved tree falls back to the default; a bundle
+that is gone refuses by name; an operator's named root always wins.
+================
+*/
+test("the recorded bundle chooses the data root, the default only stands by", async t => {
+	const fresh = await fixtureWorld( t, undefined );
+	assert.equal( await recordedGameDataRoot( bundleSettings( fresh.authorityDir ), "shard" ), null );
+
+	const { root, authorityDir } = await fixtureWorld( t, null );
+	const recorded = fixtureBundle( t, root, "recorded", variantBundle );
+	const fallback = fixtureBundle( t, root, "fallback", variantBundle );
+	const record = { ...variantBundle, bundleRoot: recorded };
+	const { DatabaseSync } = await import( "node:sqlite" );
+	const store = new DatabaseSync( path.join( authorityDir, "state.db" ) );
+	store.prepare( "INSERT INTO meta (key, value) VALUES ('gameDataBundle', ?)" ).run( JSON.stringify( record ) );
+	store.close();
+
+	const settings = bundleSettings( authorityDir );
+	assert.equal( await recordedGameDataRoot( settings, "shard", { env: {}, defaultRoot: fallback } ), recorded );
+
+	// The recorded tree is gone; the default carries the same data.
+	record.bundleRoot = path.join( root, "gone" );
+	const moved = new DatabaseSync( path.join( authorityDir, "state.db" ) );
+	moved.prepare( "UPDATE meta SET value = ? WHERE key = 'gameDataBundle'" ).run( JSON.stringify( record ) );
+	moved.close();
+	assert.equal( await recordedGameDataRoot( settings, "shard", { env: {}, defaultRoot: fallback } ), fallback );
+
+	// Nowhere carries the recorded data: a refusal names the bundle.
+	writeFileSync( path.join( fallback, "manifest.json" ), JSON.stringify( retailBundle ) );
+	await assert.rejects(
+		recordedGameDataRoot( settings, "shard", { env: {}, defaultRoot: fallback } ),
+		error =>
+			error.message.includes( variantBundle.dataVersion ) &&
+			error.message.includes( "variant-fortresses" ) &&
+			error.message.includes( "sha256:bbbbbbbbbbbb..." ) &&
+			error.message.includes( authorityDir )
+	);
+
+	// An operator's named root resolves nothing here: it wins, and
+	// the GameWorld's own bind is the backstop.
+	const named = bundleSettings( authorityDir, [ [ "SRO_SERVER_GAME_DATA_ROOT", fallback ] ] );
+	assert.equal( await recordedGameDataRoot( named, "shard", { defaultRoot: recorded } ), null );
+});
+
+/*
+================
+TestSameGameData
+
+Identity comparison: the import list is a set, and any real change
+(a moved digest) is other data.
+================
+*/
+test("bundle identities compare as the server compares them", () => {
+	const left = { dataVersion: "v", imports: [ "a", "b" ], contentDigest: "sha256:x" };
+	assert.equal( sameGameData( left, { dataVersion: "v", imports: [ "b", "a" ], contentDigest: "sha256:x" } ), true );
+	assert.equal( sameGameData( left, { dataVersion: "v", imports: [ "a" ], contentDigest: "sha256:x" } ), false );
+	assert.equal( sameGameData( left, { dataVersion: "v", imports: [ "a", "b" ], contentDigest: "sha256:y" } ), false );
+	assert.equal( bundleIdentityAt( os.tmpdir() ), null );
 });

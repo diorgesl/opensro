@@ -64,7 +64,7 @@ func TestRegisterPvpTabsSellsAtOneGoldAndPlus12(t *testing.T) {
 		t.Fatalf("plus gear %d stone %d", gear[0].Contents[0].Plus, stone[0].Contents[0].Plus)
 	}
 	inv := inventory.New(nil, testBagEnd)
-	slots, err := GrantPackage(inv, gear[0].Contents, 1, uint16(testBagEnd))
+	slots, err := GrantPackage(inv, gear[0].Contents, 1, uint16(testBagEnd), GrantMarks{})
 	if err != nil || len(slots) != 1 {
 		t.Fatalf("GrantPackage %v %v", slots, err)
 	}

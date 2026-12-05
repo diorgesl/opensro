@@ -4,7 +4,7 @@
 skytemple.go - optional Sky Temple field population (port-only).
 
 Port-only, not native. SRO_SKYTEMPLE is off by default. The importer
-(scripts/skytemple_import.py) writes skytemple-monsters.txt in the field
+(scripts/content/skytemple_import.py) writes skytemple-monsters.txt in the field
 population's row schema (cap110.go); this is the consumer side, joining
 each nest's codename against the installed monster references. The
 fields are outdoor regions of the default world, so their nests join
@@ -51,6 +51,41 @@ func SkytempleEnabled() bool {
 		return true
 	}
 	return false
+}
+
+// The Sky Temple chain's teleport and building codenames
+// (scripts/content/skytemple_gates.py): the four field gates and their return
+// buildings. Jangan's own gate offers them; the chain authors no gate of
+// its own in a town.
+const (
+	skytempleGatePrefix     = "GATE_OTHER_SKYTEMPLE_"
+	skytempleBuildingPrefix = "STORE_OTHER_SKYTEMPLE_"
+)
+
+/*
+================
+SkytempleHidesGate
+
+Port-only, not native: whether the portal catalogue skips a teleportdata
+row (by codename) while SRO_SKYTEMPLE is off. A variant built with the
+fields keeps them closed, and every link to them, until the switch opens
+them, as the Pharaoh Temple's gates are.
+================
+*/
+func SkytempleHidesGate(code string) bool {
+	return !SkytempleEnabled() && strings.HasPrefix(code, skytempleGatePrefix)
+}
+
+/*
+================
+SkytempleHidesBuilding
+
+Port-only, not native: the field gates' return buildings, skipped while
+SRO_SKYTEMPLE is off (SkytempleHidesGate).
+================
+*/
+func SkytempleHidesBuilding(code string) bool {
+	return !SkytempleEnabled() && strings.HasPrefix(code, skytempleBuildingPrefix)
 }
 
 /*

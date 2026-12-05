@@ -10,14 +10,13 @@ modules the client ships, not a per-test bundle.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defined } from "../helpers/defined.mjs";
+import { createCatalogEffects } from "../helpers/effect-programs.mjs";
+import { readPublishedAssetJsonSync } from "../../../../scripts/lib/publishedAsset.mjs";
 const { createPresentationRandom } = await import( "../../src/engine/runtime/random/random.ts" );
-const { createEffectPrograms } = await import( "../../src/engine/runtime/assets/worker/effects/program/program.ts" );
 const { createEffectDecoder } = await import( "../../src/engine/runtime/assets/worker/effects/effects.ts" );
 const { createCharacterEffects } = await import( "../../src/engine/runtime/characters/effects/effects.ts" );
 const { createCameraScripts } = await import( "../../src/engine/runtime/world/camera/camera.ts" );
@@ -73,11 +72,11 @@ function catalog() {
 				indices: [ 0, 1, 2 ]
 			}
 		},
-		textures: { "texture.png": "/assets/images/texture.png" }
+		textures: { "texture.texture": "/assets/images/texture.texture" }
 	};
 }
 test("authored effect mesh, scale, blend and atlas frames compile without generated substitute geometry", () => {
-	const decoded = createEffectPrograms().decode( encode( catalog() ), "hit.efp" ),
+	const decoded = createCatalogEffects().decode( encode( catalog() ), "hit.efp" ),
 		model = decoded.model,
 		p = model.primitives[0];
 	assert.equal( model.clips[0].duration, 0.5 );
@@ -85,7 +84,7 @@ test("authored effect mesh, scale, blend and atlas frames compile without genera
 	assert.deepEqual( defined( p.geometry.material ).blendPair, { source: 5, destination: 2 } );
 	assert.equal( defined( p.materialFrames ).colors.at( -1 ), 0 );
 	assert.deepEqual( [ ...defined( p.materialFrames ).windows.slice( -4 ) ], [ 0.5, 1, 0.5, 0 ] );
-	assert.deepEqual( decoded.imagePaths, [ "/assets/images/texture.png" ] );
+	assert.deepEqual( decoded.imagePaths, [ "/assets/images/texture.texture" ] );
 	assert.deepEqual( [ ...p.geometry.indices ], [ 0, 1, 2 ] );
 });
 
@@ -94,16 +93,16 @@ test("native plates use the retail quad and carry explicit camera-facing behavio
 	node.renderCommand.name = "RenderPlate";
 	node.viewCommand.name = "ViewBillboard";
 	node.resource.meshes[0].path = "";
-	const { model } = createEffectPrograms().decode( encode( value ), "hit.efp" ), p = model.primitives[0];
+	const { model } = createCatalogEffects().decode( encode( value ), "hit.efp" ), p = model.primitives[0];
 	assert.equal( p.billboard, "camera" );
 	assert.deepEqual( [ ...p.geometry.positions ], [ -.5, .5, 0, .5, .5, 0, .5, -.5, 0, -.5, -.5, 0 ] );
 	assert.deepEqual( [ ...p.geometry.indices ], [ 0, 1, 2, 0, 2, 3 ] );
 	assert.deepEqual( [ ...p.geometry.uvs ], [ 0, 0, 1, 0, 1, 1, 0, 1 ] );
 	node.viewCommand.name = "ViewUnsupported";
-	assert.throws( () => createEffectPrograms().decode( encode( value ), "hit.efp" ), /lifecycle\/view/ );
+	assert.throws( () => createCatalogEffects().decode( encode( value ), "hit.efp" ), /lifecycle\/view/ );
 	node.viewCommand.name = "ViewBillboard";
 	Object.assign( node.emitterProgram[0].parameter.value, { minParticles: 12, max: 10 } );
-	const repeated = createEffectPrograms().decode( encode( value ), "hit.efp" ).model;
+	const repeated = createCatalogEffects().decode( encode( value ), "hit.efp" ).model;
 	assert.deepEqual(
 		defined( repeated.primitives[0].emission ).births,
 		Array.from( { length: 10 }, ( _, i ) => i / 20 )
@@ -117,7 +116,7 @@ test("RenderLinkDPipe and RenderLinkObj admit with plate geometry and ribbon tre
 		const value = catalog(), node = value.effects["hit.efp"].root;
 		node.renderCommand.name = cmd;
 		node.resource.meshes[0].path = "";
-		const { model } = createEffectPrograms().decode( encode( value ), "hit.efp" ), p = model.primitives[0];
+		const { model } = createCatalogEffects().decode( encode( value ), "hit.efp" ), p = model.primitives[0];
 		assert.ok( p.ribbon );
 		assert.equal( p.ribbon.fps, 20 );
 		assert.deepEqual( [ ...p.geometry.positions ], [ -.5, .5, 0, .5, .5, 0, .5, -.5, 0, -.5, -.5, 0 ] );
@@ -128,7 +127,7 @@ test("RenderLinkDPipe and RenderLinkObj admit with plate geometry and ribbon tre
 test("authored scale animation does not overwrite the enclosing effect scale", () => {
 	const value = catalog();
 	value.effects["hit.efp"].scale = 2;
-	const { model } = createEffectPrograms().decode( encode( value ), "hit.efp" );
+	const { model } = createCatalogEffects().decode( encode( value ), "hit.efp" );
 	assert.deepEqual( model.nodes[0].scale, [ 2, 2, 2 ] );
 	assert.equal( model.clips[0].channels[0].node, 1 );
 	assert.equal( model.nodes[1].parent, 0 );
@@ -165,7 +164,7 @@ test("SetBANPos and SetBANRot map frame tables to translation and rotation anima
 			] ]
 		}
 	} );
-	const { model } = createEffectPrograms().decode( encode( value ), "hit.efp" );
+	const { model } = createCatalogEffects().decode( encode( value ), "hit.efp" );
 	const posChannel = model.clips[0].channels.find( c => c.path === "translation" );
 	const rotChannel = model.clips[0].channels.find( c => c.path === "rotation" );
 	assert.ok( posChannel );
@@ -185,7 +184,7 @@ test("Phase 6 native blend pairs, leaf anchor, lifetime budget, and inert rotati
 		const value = catalog();
 		value.effects["hit.efp"].root.resource.srcBlend = src;
 		value.effects["hit.efp"].root.resource.dstBlend = dst;
-		const decoded = createEffectPrograms().decode( encode( value ), "hit.efp" );
+		const decoded = createCatalogEffects().decode( encode( value ), "hit.efp" );
 		assert.deepEqual( defined( decoded.model.primitives[0].geometry.material ).blendPair, {
 			source: src,
 			destination: dst
@@ -197,7 +196,7 @@ test("Phase 6 native blend pairs, leaf anchor, lifetime budget, and inert rotati
 		invalid.effects["hit.efp"].root.resource.srcBlend = src;
 		invalid.effects["hit.efp"].root.resource.dstBlend = dst;
 		assert.throws(
-			() => createEffectPrograms().decode( encode( invalid ), "hit.efp" ),
+			() => createCatalogEffects().decode( encode( invalid ), "hit.efp" ),
 			/Undefined native effect blend/
 		);
 	}
@@ -209,18 +208,26 @@ test("Phase 6 native blend pairs, leaf anchor, lifetime budget, and inert rotati
 	leafNode.renderCommand = { name: "RenderNone" };
 	leafNode.children = [];
 	leafNode.globalData = { totalFrames: 0 };
-	const leafDecoded = createEffectPrograms().decode( encode( leafVal ), "hit.efp" );
+	const leafDecoded = createCatalogEffects().decode( encode( leafVal ), "hit.efp" );
 	assert.equal( leafDecoded.model.primitives.length, 0 );
 
 	const longVal = catalog();
 	longVal.effects["hit.efp"].root.globalData.totalFrames = 803;
-	const longDecoded = createEffectPrograms().decode( encode( longVal ), "hit.efp" );
+	const longDecoded = createCatalogEffects().decode( encode( longVal ), "hit.efp" );
 	assert.equal( longDecoded.model.clips[0].duration, 803 / 20 );
+	// A zero-frame element never goes extinct (AEFE50) and runs none of its
+	// commands (B0C290): it is admitted and draws nothing of its own.
+	const zeroVal = catalog();
+	zeroVal.effects["hit.efp"].root.globalData.totalFrames = 0;
+	const zeroDecoded = createCatalogEffects().decode( encode( zeroVal ), "hit.efp" );
+	assert.equal( zeroDecoded.model.primitives.length, 0 );
+	// Past the 60 s budget an element is refused (its birth schedule is
+	// over the 1200-frame budget before its lifetime is checked).
 	const excessiveVal = catalog();
-	excessiveVal.effects["hit.efp"].root.globalData.totalFrames = 0;
+	excessiveVal.effects["hit.efp"].root.globalData.totalFrames = 60 * 20 + 1;
 	assert.throws(
-		() => createEffectPrograms().decode( encode( excessiveVal ), "hit.efp" ),
-		/Effect lifetime exceeds budget/
+		() => createCatalogEffects().decode( encode( excessiveVal ), "hit.efp" ),
+		/Effect lifetime exceeds budget|Particle schedule budget/
 	);
 
 	const inertVal = catalog();
@@ -236,11 +243,58 @@ test("Phase 6 native blend pairs, leaf anchor, lifetime budget, and inert rotati
 		end: 0,
 		parameter: { right: [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] }
 	} );
-	const inertDecoded = createEffectPrograms().decode( encode( inertVal ), "hit.efp" );
+	const inertDecoded = createCatalogEffects().decode( encode( inertVal ), "hit.efp" );
 	assert.ok( inertDecoded.model );
 	assert.equal( inertDecoded.model.nodes.length, 2 );
 	assert.ok( !inertDecoded.model.nodes.some( n => n.name.includes( ":rotation" ) ) );
 	assert.deepEqual( inertDecoded.model.nodes[1].translation, [ 0, 0, 10 ] );
+});
+
+/*
+================
+a constant rotation reassigned over a frame window is the same static transform
+
+The later client's dun/demon_altar_*.efp schedule a SetRotation (flags 2)
+over frames 0-100. Its parameter is one constant matrix and the native
+command overwrites last-wins (AF4410), so every frame writes the same
+value: the node decodes as the single assignment does. The spacing only
+picks the frames that write it, so any whole spacing of one frame or more
+from frame 0 is the same transform (the v1.188 Haroeris head impact
+schedules spacing 2 at frame 0). A spacing below one frame is refused.
+================
+*/
+test("a constant rotation reassigned over a frame window is the same static transform", () => {
+	const rotated = end => {
+		const value = catalog();
+		value.effects["hit.efp"].root.renderProgram.push( {
+			name: "SetRotation",
+			flags: 2,
+			start: 0,
+			spacing: 1,
+			end,
+			parameter: { kind: "RotVector", left: [ 0, 90, 0 ], right: [] }
+		} );
+		return value;
+	};
+	const once = createCatalogEffects().decode( encode( rotated( 0 ) ), "hit.efp" ).model;
+	const window = createCatalogEffects().decode( encode( rotated( 100 ) ), "hit.efp" ).model;
+	assert.ok( once.nodes.some( n => n.name.includes( ":rotation" ) ) );
+	assert.deepEqual( window.nodes, once.nodes );
+	const spacedAs = ( end, spacing ) => {
+		const value = rotated( end );
+		value.effects["hit.efp"].root.renderProgram.at( -1 ).spacing = spacing;
+		return value;
+	};
+	for ( const [end, spacing] of [ [ 0, 2 ], [ 100, 2 ], [ 100, 7 ] ] ) {
+		const spaced = createCatalogEffects().decode( encode( spacedAs( end, spacing ) ), "hit.efp" ).model;
+		assert.deepEqual( spaced.nodes, once.nodes, `end ${end} spacing ${spacing}` );
+	}
+	for ( const spacing of [ 0.5, -1 ] ) {
+		assert.throws(
+			() => createCatalogEffects().decode( encode( spacedAs( 100, spacing ) ), "hit.efp" ),
+			/Unsupported particle rotation assignment/
+		);
+	}
 });
 
 test("MOV_UP uses native zero arc coefficients and works within a dungeon region", () => {
@@ -323,12 +377,12 @@ test("unsupported particle operations and malformed mesh indices fail admission"
 	const unsupported = catalog();
 	unsupported.effects["hit.efp"].root.renderProgram.push( { name: "UnsupportedOp" } );
 	assert.throws(
-		() => createEffectPrograms().decode( encode( unsupported ), "hit.efp" ),
+		() => createCatalogEffects().decode( encode( unsupported ), "hit.efp" ),
 		/Unsupported effect operation/
 	);
 	const malformed = catalog();
 	malformed.meshes["mesh.bms"].indices[2] = 9;
-	assert.throws( () => createEffectPrograms().decode( encode( malformed ), "hit.efp" ), /Invalid effect geometry/ );
+	assert.throws( () => createCatalogEffects().decode( encode( malformed ), "hit.efp" ), /Invalid effect geometry/ );
 });
 test("cold explicit callbacks queue once and admitted effects expire", () => {
 	let id = 0;
@@ -706,7 +760,7 @@ test("effect preflight rejects cumulative expansion before allocating any output
 	);
 	const imageOverflow = catalog();
 	imageOverflow.effects["hit.efp"].root.resource.meshes = Array.from( { length: 65 }, ( _, i ) => {
-		imageOverflow.textures[i + ".png"] = "/assets/images/" + i + ".png";
+		imageOverflow.textures[i + ".texture"] = "/assets/images/" + i + ".texture";
 		return { path: "mesh.bms", textures: [ i + ".ddj" ] };
 	} );
 	const fixtures = [ [ encode( primitiveOverflow ), /primitive budget/ ], [
@@ -737,7 +791,7 @@ test("effect preflight rejects cumulative expansion before allocating any output
 		);
 	}
 	for ( const [bytes, error] of fixtures ) {
-		assert.throws( () => createEffectPrograms().decode( bytes, "hit.efp" ), error );
+		assert.throws( () => createCatalogEffects().decode( bytes, "hit.efp" ), error );
 	}
 	assert.equal( allocations, 0 );
 });
@@ -1133,11 +1187,11 @@ test("later update/trailing operations reject the whole effect instead of silent
 	for ( const field of [ "updateProgram", "trailingProgram" ] ) {
 		const value = catalog();
 		value.effects["hit.efp"].root[field] = [ { name: "SetVelocity" } ];
-		assert.throws( () => createEffectPrograms().decode( encode( value ), "hit.efp" ), /lifecycle/ );
+		assert.throws( () => createCatalogEffects().decode( encode( value ), "hit.efp" ), /lifecycle/ );
 	}
 	const empty = catalog();
 	empty.effects["hit.efp"].root.emitterProgram[0].parameter.value.spawnRate = 0;
-	assert.equal( createEffectPrograms().decode( encode( empty ), "hit.efp" ).model.primitives.length, 0 );
+	assert.equal( createCatalogEffects().decode( encode( empty ), "hit.efp" ).model.primitives.length, 0 );
 });
 
 test("a projectile inherits its callback group result even when the damage flag is on a sibling stage", () => {
@@ -1475,7 +1529,7 @@ test("proved InitSpawn activation event occurs once after admission, including r
 });
 
 test("Tomb Stone projectiles capture live local target at launch, never its spawn row", () => {
-	const record = JSON.parse( readFileSync( CLIENT_PUBLIC_ROOT + "/assets/skill/effectRecords.json", "utf8" ) )["173"];
+	const record = readPublishedAssetJsonSync( "/assets/skill/effectRecords.json" )["173"];
 	const catalog = createEffectDecoder().decode( encode( { "173": record } ) );
 	let id = 0;
 	const jobs = new Map();
@@ -1724,7 +1778,7 @@ test("challenging roar follows the storyboard without changing the bear or repla
 	assert.equal( effects.appearance( bear.gid ).scale, 1, "roaring does not enlarge the bear" );
 	const rings = step( 1 ).filter( actor => actor.model.endsWith( "bear-roar-ring" ) );
 	assert.equal( rings.length, 3 );
-	assert.equal( Math.max( ...rings.map( actor => actor.scale ) ), 300, "full 30m reach at 1s" );
+	assert.equal( Math.max( ...rings.map( actor => actor.scale ) ), 390, "full 39m reach at 1s" );
 	assert.equal( step( 1.4 ).length, 0 );
 	assert.equal( step( 5 ).length, 0, "a persistent emote never replays" );
 	assert.equal( effects.appearance( bear.gid ).pointLight, undefined );

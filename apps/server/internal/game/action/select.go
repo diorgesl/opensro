@@ -183,6 +183,23 @@ func (s *SelectionStore) FunctionOpen(divisionID, characterName string, gid uint
 
 /*
 ================
+AnyFunctionOpen
+
+AnyFunctionOpen answers whether the character holds an NPC's function
+window at all, whichever object it belongs to. The movement lane weighs
+it: the original's move handler will not walk a player whose NPC window
+is open.
+================
+*/
+func (s *SelectionStore) AnyFunctionOpen(divisionID, characterName string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.byCharacter[selectionKey(divisionID, characterName)]
+	return ok && row.functionOpen
+}
+
+/*
+================
 selectionHolder
 
 One character holding a selection: its division, name and selected gid.
@@ -237,6 +254,10 @@ type SelectOutcome struct {
 	Selected uint32
 	Frames   []wire.Frame
 	Refusal  string
+	// Move is a 0x7738 body the select posts as the actor's own movement
+	// request once it is answered, granted or refused (a Battle Arena
+	// flag's approach, battlearena_flag.go); nil for none.
+	Move []byte
 }
 
 /*
@@ -272,11 +293,28 @@ func (rt *Runtime) registerObjectSelect(hub *transport.Hub) {
 			// client; a malformed or delete-pending request stays silent.
 			log.Debugf("action: 0x745A refused for %s: %s", character.Name, outcome.Refusal)
 			sendFrames(s, outcome.Frames)
+			rt.postSelectMove(s, outcome.Move)
 			return
 		}
 		sendFrames(s, outcome.Frames)
 		log.Debugf("action: 0x745A %s selected gid %d", character.Name, outcome.Selected)
+		rt.postSelectMove(s, outcome.Move)
 	})
+}
+
+/*
+================
+postSelectMove
+
+A select's posted move runs after its answer and off every lane the
+select held, as a request of the session's own: the reference server
+queues it behind the select it came from.
+================
+*/
+func (rt *Runtime) postSelectMove(s *transport.Session, move []byte) {
+	if len(move) > 0 && rt.PostMove != nil {
+		rt.PostMove(s, move)
+	}
 }
 
 /*
@@ -322,9 +360,31 @@ func (rt *Runtime) HandleObjectSelect(divisionID string, character *enterworld.C
 		return refusedSelect(err.Error())
 	}
 
+	// A Battle Arena fighter busy with a flag take or placement selects
+	// nothing (battleArenaFlagBusy): the reference server's busy
+	// dispatcher answers the select its error at once, so no second
+	// touch begins while one runs.
+	if rt.battleArenaFlagBusy(divisionID, character) {
+		return SelectOutcome{
+			Refusal: "battle arena flag action in progress",
+			Frames: []wire.Frame{{Opcode: wire.OpObjectSelectResult,
+				Payload: wire.EncodeObjectSelectRefusal(selectFlagActionBusy)}},
+		}
+	}
+
+	// Port-only (#3648): a Styria Clash treasure box's select is its
+	// opening (styria_score.go); the match owner answers it.
+	if outcome, handled := rt.styriaSelect(divisionID, character, gid); handled {
+		return outcome
+	}
 	// Capture the Flag arena objects (flagwar_arena.go) live outside
 	// every roster; the match owner answers their selects itself.
 	if outcome, handled := rt.flagWarSelect(divisionID, character, gid); handled {
+		return outcome
+	}
+	// Port-only (#3910): a Battle Arena Flag match's poles and dropped
+	// flags are match-owned objects too (battlearena_flag.go).
+	if outcome, handled := rt.battleArenaFlagSelect(divisionID, character, gid); handled {
 		return outcome
 	}
 	// A quest instance's exit gate (questgate.go) stands outside the
@@ -384,11 +444,16 @@ func (rt *Runtime) HandleObjectSelect(divisionID string, character *enterworld.C
 		}
 	}
 	rt.Selected.Set(divisionID, character.Name, gid)
+	if step, ok := rt.wolfCompanion(divisionID, character, 0, rt.Now().UnixMilli()); ok {
+		step.state.wolf.blood[wolfBloodOwner].retarget(gid)
+	}
 	rt.NpcDialogs.Clear(divisionID, character.Name)
 	outcome := SelectOutcome{Selected: gid}
 	var flags uint32
 	if target.npc != nil {
-		flags = target.npc.TalkFlags | rt.reverseReturnCapability(*target.npc, character)
+		// The fortress services this viewer may not use are cleared
+		// before the word is offered (fortress_services.go).
+		flags = rt.fortressOfferedFlags(divisionID, character, *target.npc)
 	}
 	if target.npc != nil {
 		// npcExtra is the native event byte (the reference server's event writer): only the Capture
@@ -397,20 +462,33 @@ func (rt *Runtime) HandleObjectSelect(divisionID string, character *enterworld.C
 		// Every live authored NPC receives a typed result, including a
 		// legitimate zero-capability row; silence used to leave the
 		// client's previous NPC binding alive.
+		event := rt.flagWarSelectByte(divisionID, character, *target.npc)
+		payload := wire.EncodeNpcObjectSelectResult(gid, flags, event)
+		// A gate pulley's word promises the u16 gate state its operate row
+		// seeds from, written before the event byte (#5504).
+		if flags&simulation.NpcTalkFlagGatePulley != 0 {
+			payload = wire.EncodeGatePulleySelectResult(gid, flags, rt.gatePulleyState(divisionID, *target.npc), event)
+		}
+		// The Battle Arena manager appends its state word (port-only,
+		// #3910, battlearena.go); off, every NPC keeps the shipped bytes.
+		if state, ok := rt.battleArenaManagerState(divisionID, character, target.npc.Codename); ok {
+			payload = wire.AppendArenaManagerState(payload, state)
+		}
+		// A merchant bound to a fortress ends with its tax ratio: the
+		// client reads it whenever the NPC's reference names a fortress
+		// (client 764EF0) and prints SN_FORTRESS_SHOP_TAX from it.
+		if target.npc.FortressID != 0 {
+			payload = append(payload, wire.NewWriter(2).U16(rt.grantTaxRate(divisionID, *target.npc, character)).Payload()...)
+		}
 		outcome.Frames = []wire.Frame{{
 			Opcode:  wire.OpObjectSelectResult,
-			Payload: wire.EncodeNpcObjectSelectResult(gid, flags, rt.flagWarSelectByte(divisionID, character, *target.npc)),
+			Payload: payload,
 		}}
 	}
 	if target.npc != nil && target.npc.Teleport != nil {
 		w := wire.NewWriter(11).U8(1).U32(gid).U32(flags)
 		if target.npc.Teleport.FortressID != 0 {
-			tax := rt.commerceTax(divisionID, *target.npc, character)
-			rate := tax.Percent
-			if rate > 0 && tax.Exempt {
-				rate = 0
-			}
-			w.U16(uint16(rate))
+			w.U16(rt.grantTaxRate(divisionID, *target.npc, character))
 		}
 		outcome.Frames = []wire.Frame{{Opcode: wire.OpObjectSelectResult, Payload: w.Payload()}}
 	}
@@ -419,11 +497,6 @@ func (rt *Runtime) HandleObjectSelect(divisionID string, character *enterworld.C
 			Opcode:  wire.OpObjectSelectResult,
 			Payload: wire.EncodeMonsterObjectSelectResult(gid, target.monster.CurrentHP),
 		}}
-		// Port-only, not native (#3349): a Muhan change NPC is a nest
-		// entity that offers Talk (muhan_change.go).
-		if change := rt.muhanChangeSelect(divisionID, character, gid); change != nil {
-			outcome.Frames = change
-		}
 	}
 	if target.cos {
 		outcome.Frames = []wire.Frame{{
@@ -434,7 +507,32 @@ func (rt *Runtime) HandleObjectSelect(divisionID string, character *enterworld.C
 	if rt.AttackPetExpansion {
 		outcome.Frames = append(outcome.Frames, rt.petRecipientBuffFrames(divisionID, gid, rt.Now().UnixMilli())...)
 	}
+	if target.npc != nil && rt.CaravanHireLabel != nil {
+		// Port-only, not native: after the select result, so the client
+		// binds it to the NPC it just selected.
+		if label := rt.CaravanHireLabel(divisionID, character, target.npc.Codename); label != "" {
+			outcome.Frames = append(outcome.Frames, CaravanHireNpcFrame(gid, label))
+		}
+	}
 	return outcome
+}
+
+/*
+================
+grantTaxRate
+
+The tax word a fortress-bound object's select grant ends with: the
+fortress's ratio, or 0 when a positive ratio spares the viewer (the
+holder guild and its allies). The reference server's grant asks the
+object's tax getter, which answers exactly that.
+================
+*/
+func (rt *Runtime) grantTaxRate(divisionID string, npc simulation.NpcDef, character *enterworld.Character) uint16 {
+	tax := rt.commerceTax(divisionID, npc, character)
+	if tax.Percent > 0 && tax.Exempt {
+		return 0
+	}
+	return uint16(tax.Percent)
 }
 
 /*
@@ -479,12 +577,17 @@ func (rt *Runtime) resolveLiveObject(
 	// Selection uses the same live message-block predicate as NPC publication.
 	if rt.NpcSpawn.Enabled {
 		viewer := rt.liveSpawn(simulation.WorldKey(divisionID, character.Name), character, rt.Now().UnixMilli())
-		for index := range rt.NpcRoster {
-			npc := &rt.NpcRoster[index]
+		roster := rt.fieldRoster(character)
+		for index := range roster {
+			npc := &roster[index]
 			if npc.ObjectID == gid &&
 				simulation.NpcVisibleAt(*npc, viewer) {
-				return selectedObject{npc: &rt.NpcRoster[index]}, true
+				return selectedObject{npc: npc}, true
 			}
+		}
+		// A static world NPC of the character's own world (worldnpc.go).
+		if npc := rt.worldNpcAt(character, gid); npc != nil && simulation.NpcVisibleAt(*npc, viewer) {
+			return selectedObject{npc: npc}, true
 		}
 	}
 	// Shared monsters are selectable only while they are live and inside

@@ -635,7 +635,7 @@ schedule
 
 Queue the next draw on whichever comes first: the display's animation
 frame or a short timer. Loading is paced by draws (the asset owner refills
-its four request slots once per UI step), and Chrome runs a tab it is not
+its request slots once per UI step), and Chrome runs a tab it is not
 painting - one behind another tab, or driven by a browser probe - at about
 one animation frame a second. An entry's ~400 startup reads then took about
 100 s to settle; the timer keeps a gallery frame loading at full speed
@@ -697,8 +697,11 @@ async function draw( time: number ) {
 						writes: 3,
 						skipped: 0,
 						errors: 0,
+						failures: { open: 0, has: 0, read: 0, write: 0, remove: 0 },
+						lastFailure: null,
 						evictions: 0,
 						writesStopped: false,
+						resets: 0,
 						budget: 512 << 20,
 						rangeBytes: 0,
 						demandedBytes: 0

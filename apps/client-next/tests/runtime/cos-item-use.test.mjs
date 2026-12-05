@@ -16,7 +16,8 @@ const {
 	autoPotionTarget,
 	autoPotionTargetNotice,
 	createCosSelection,
-	isRideStateRefusedItem
+	isRideStateRefusedItem,
+	spiritExtensionWornNotice
 } = await import(
 	"../../src/engine/foundation/gameplay/cos-item-use.ts"
 );
@@ -469,6 +470,42 @@ test("structure repair carries the current target window GID, including no targe
 	);
 });
 
+test("the fortress shock bomb sends the selected target's GID; other TID3 6 items send none", () => {
+	const bomb = flags( 6, 2 ), firework = flags( 6, 1 );
+	assert.deepEqual(
+		cosItemUseTail( bomb, [], { records: [], targetGid: 0x12345678 } ),
+		Uint8Array.of( 0x78, 0x56, 0x34, 0x12 )
+	);
+	const sent = [], gameplay = createGameplay( frame => sent.push( frame ) );
+	gameplay.bootstrap( {
+		refItemSnapshot: [ { refObjId: 19233, typeFlags: bomb }, { refObjId: 4000, typeFlags: firework } ],
+		equipItems: [
+			{ refObjId: 19233, slot: 21, body: [ 33, 75, 0, 0, 3, 0 ] },
+			{ refObjId: 4000, slot: 22, body: [ 160, 15, 0, 0, 1, 0 ] }
+		]
+	} );
+	gameplay.seed( {
+		gid: 1,
+		refObjId: 1,
+		kind: "local-player",
+		regionId: 257,
+		x: 0,
+		y: 0,
+		z: 0,
+		heading: 0,
+		name: "Owner"
+	} );
+	// No target selected: the native copy still appends the empty target window's zero.
+	gameplay.command( { kind: "item-use", slot: 21 }, 1, undefined );
+	gameplay.receive( { opcode: 0xb5bd, payload: Uint8Array.of( 1, 21, 2, 0, bomb & 255, bomb >>> 8 ) }, 1 );
+	gameplay.command( { kind: "item-use", slot: 22 }, 2, undefined );
+	assert.deepEqual( sent, [
+		{ opcode: 0x75bd, payload: Uint8Array.of( 21, bomb & 255, bomb >>> 8, 0, 0, 0, 0 ) },
+		{ opcode: 0x75bd, payload: Uint8Array.of( 22, firework & 255, firework >>> 8 ) }
+	] );
+	gameplay.dispose();
+});
+
 test("native guild representative selection survives additional soldiers and removal", () => {
 	const selection = createCosSelection(), records = new Map();
 	const first = { ...pet, gid: 100, band: 5 }, second = { ...first, gid: 101 };
@@ -705,4 +742,21 @@ test("the Devil's Spirit extension gear arms the target cursor and carries the b
 	assert.equal( companionItemTargetCommand( source, { ...spirit, slot: 4 } ), null );
 	assert.deepEqual( [ ...cosItemUseTail( gear, [], { records: [], targetSlot: 20 } ) ], [ 20 ] );
 	assert.throws( () => cosItemUseTail( gear, [] ), /Drop the gear/ );
+});
+
+test("the extension gear aimed at the worn Spirit is refused with the later client's line (#3909)", () => {
+	const gear = flags( 13, 16 );
+	// The worn Spirit's own type word (3/1/14, TID4 the hat's), as the
+	// avatar storage rows carry it.
+	const wornSpirit = 3 << 2 | 1 << 5 | 14 << 7 | 1 << 11;
+	assert.deepEqual( spiritExtensionWornNotice( gear, wornSpirit ), {
+		key: "UIIT_MSG_NASRUN_WEAR_EXTENSION_ITEM_NOT_USE",
+		value: 0,
+		nativeType: 5
+	} );
+	// Nothing else refuses: another avatar in the Spirit's window, and
+	// another tool on the Spirit itself.
+	assert.equal( spiritExtensionWornNotice( gear, 3 << 2 | 1 << 5 | 13 << 7 | 1 << 11 ), null );
+	assert.equal( spiritExtensionWornNotice( flags( 13, 8 ), wornSpirit ), null );
+	assert.equal( spiritExtensionWornNotice( flags( 13, 12 ), wornSpirit ), null );
 });

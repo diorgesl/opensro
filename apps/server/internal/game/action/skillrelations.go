@@ -16,6 +16,7 @@ import (
 	"opensro.online/server/internal/game/combat"
 	"opensro.online/server/internal/game/enterworld"
 	worldgeom "opensro.online/server/internal/game/world"
+	"opensro.online/server/internal/game/world/instance"
 	"opensro.online/server/internal/game/world/monster"
 	"opensro.online/server/internal/game/world/simulation"
 )
@@ -141,7 +142,16 @@ state only after both players meet the normal-world level floor.
 ================
 */
 func (rt *Runtime) hostilePlayerRelation(division string, caster, target *enterworld.Character) bool {
-	if caster == nil || target == nil || caster.ID == target.ID || rt.sharePartyObject(division, caster, target) {
+	if caster == nil || target == nil || caster.ID == target.ID {
+		return false
+	}
+	// A begun Battle Arena match's world has its own relation, the side
+	// test alone, ahead of parties, capes, jobs and PK state
+	// (battlearena_attack.go).
+	if hostile, arena := rt.battleArenaRelation(division, caster, target); arena {
+		return hostile
+	}
+	if rt.sharePartyObject(division, caster, target) {
 		return false
 	}
 	// The flag war's event-world hostility precedes the normal-world
@@ -176,6 +186,11 @@ cannot attack allies inside the same non-PK context.
 ================
 */
 func (rt *Runtime) playerSkillRelationAllowed(division string, caster, target *enterworld.Character, hostile bool) bool {
+	// In a begun Battle Arena match an enemy takes hostile skills only
+	// and anyone else friendly ones only (battlearena_attack.go).
+	if enemy, arena := rt.battleArenaRelation(division, caster, target); arena {
+		return enemy == hostile
+	}
 	if rt.hostilePlayerRelation(division, caster, target) {
 		return hostile
 	}
@@ -210,16 +225,32 @@ const (
 
 /*
 ================
-jobMonsterTargetRefusal
+monsterTargetRefusal
 
-The attack-target validation's monster branch: a job bandit
-refuses its own side. A thief bandit may be struck only by a trader or
-a hunter, a hunter bandit only by a thief, and a player outside job
-mode (no suit answers state 4) by neither. The refusal is the generic
-0x3006 the validation answers with.
+The attack-target validation's monster branch. Body modes come first,
+as for a player target (playerAttackRefusal): a monster in body modes
+2 through 4 (the Pandora box stands untouchable, mode 2) refuses with
+0x3020. Then a job bandit refuses its own side: a thief bandit may be
+struck only by a trader or a hunter, a hunter bandit only by a thief,
+and a player outside job mode (no suit answers state 4) by neither,
+with the generic 0x3006 the validation answers. A Battle Arena world
+runs the arena's check instead (battlearena_attack.go).
 ================
 */
-func (rt *Runtime) jobMonsterTargetRefusal(attacker *enterworld.Character, target monster.Instance) uint16 {
+func (rt *Runtime) monsterTargetRefusal(division string, attacker *enterworld.Character, target monster.Instance, now int64) uint16 {
+	// A Battle Arena world answers with its own check alone
+	// (battlearena_attack.go).
+	if code, arena := rt.battleArenaMonsterRefusal(division, attacker, attacker.NativeBodyStatus, target, now); arena {
+		return code
+	}
+	if monsterBodyProtected(target) {
+		return 0x3020
+	}
+	// A siege object answers with its own check, war or peace
+	// (siege_object_attack.go), before the job bandit test.
+	if code := rt.siegeObjectRefusal(division, attacker, target, now); code != 0 {
+		return code
+	}
 	job, _ := rt.playerRelationEquipment(attacker)
 	if job == 0 {
 		job = enterworld.NoJobClass
@@ -228,6 +259,22 @@ func (rt *Runtime) jobMonsterTargetRefusal(attacker *enterworld.Character, targe
 		return 0x3006
 	}
 	return 0
+}
+
+/*
+================
+monsterBodyProtected
+
+Whether a direct attack on a monster answers the native 0x3020 refusal: a
+protected body mode (2 through 4, as for a player target) or inert scenery
+(a Magic POP summon flower). This is the attack refusal alone: the victim
+scans and the damage doors exclude inert scenery, never a body mode, so a
+Pandora box stays a candidate and still takes its scripted damage.
+================
+*/
+func monsterBodyProtected(target monster.Instance) bool {
+	return target.InertScenery ||
+		target.BodyStatus >= mercenaryBodyProtectedFirst && target.BodyStatus <= mercenaryBodyProtectedLast
 }
 
 /*
@@ -253,11 +300,26 @@ natively. Without them, every area aimed at a monster struck the white
 players standing in it, made the caster a PK and, because each strike renews
 the client's twenty-second no-Alt window on that player, kept that player
 open to attack indefinitely.
+
+Body modes are judged before the relation chain, as in the reference
+server's attackable check: an untouchable attacker (body mode 2) may not
+attack, and a target in body modes 2 through 4 (the untouchable grace, a
+GM's invincible or invisible mode) refuses with 0x3020. The COS lanes
+judge the same band in cosTargetRefusal and petAttackBodyAllowed.
 ================
 */
 func (rt *Runtime) playerAttackRefusal(division string, caster, target *enterworld.Character, now int64, flags uint8) uint16 {
 	if caster.ID == target.ID {
 		return 0x3006
+	}
+	// A Battle Arena world answers with its own check alone: play, body
+	// modes and sides, none of the chain below (battlearena_attack.go).
+	if code, arena := rt.battleArenaAttackRefusal(division, caster, caster.NativeBodyStatus, target, target.NativeBodyStatus, now); arena {
+		return code
+	}
+	if caster.NativeBodyStatus == untouchableBodyStatus ||
+		target.NativeBodyStatus >= mercenaryBodyProtectedFirst && target.NativeBodyStatus <= mercenaryBodyProtectedLast {
+		return 0x3020
 	}
 	for _, actor := range []*enterworld.Character{caster, target} {
 		at := rt.liveSpawn(simulation.WorldKey(division, actor.Name), actor, now)
@@ -271,6 +333,14 @@ func (rt *Runtime) playerAttackRefusal(division string, caster, target *enterwor
 	}
 	if rt.sharePartyObject(division, caster, target) {
 		return 0x3022
+	}
+	// The fortress war's ally refusal (siege_object_attack.go) precedes
+	// every admitting relation; an area spares an ally silently instead,
+	// through the neutral answers below.
+	if flags&playerAttackIndirect == 0 {
+		if code := rt.fortressAllyRefusal(division, caster, target); code != 0 {
+			return code
+		}
 	}
 	var aggressionWeight uint32
 	for _, weight := range target.Aggressions {
@@ -303,14 +373,16 @@ func (rt *Runtime) playerAttackRefusal(division string, caster, target *enterwor
 	if flags&playerAttackSparesAggressor != 0 && caster.PVPState() == 0 && target.PVPState() == 1 {
 		return playerAttackFlagRefused
 	}
+	// The native enemy test of the attacker's world comes next and admits
+	// at once, before the aggression map, the level floors and the PK limits.
+	if rt.attackWorldEnemy(division, caster, target) {
+		return 0
+	}
 	if caster.Aggressions[enterworld.ObjectIDForCharacter(target)] != 0 {
 		return 0
 	}
-	// Natively an enemy target (aggressor or murderer, both at
-	// level 20) is legal; anything else is neutral, which an area refuses.
-	enemy := caster.Level != nil && *caster.Level >= playerCombatMinimumLevel &&
-		target.Level != nil && *target.Level >= playerCombatMinimumLevel && target.PVPState() != 0
-	if flags&playerAttackIndirect != 0 && !enemy {
+	// Anything that is not an enemy is neutral, which an area refuses.
+	if flags&playerAttackIndirect != 0 {
 		return playerAttackFlagRefused
 	}
 	if caster.Level == nil || *caster.Level < playerCombatMinimumLevel {
@@ -318,12 +390,6 @@ func (rt *Runtime) playerAttackRefusal(division string, caster, target *enterwor
 	}
 	if target.Level == nil || *target.Level < playerCombatMinimumLevel {
 		return 0x3017
-	}
-	// The native enemy test in the world context, then the normal combat enemy
-	// test: with both players at level 20, an aggressor or murderer
-	// target is a legal enemy, so the attacker's PK limits are not read.
-	if target.PVPState() != 0 {
-		return 0
 	}
 	if caster.PK != nil {
 		if caster.PK.Penalty >= playerCombatMaxPenalty {
@@ -334,6 +400,26 @@ func (rt *Runtime) playerAttackRefusal(division string, caster, target *enterwor
 		}
 	}
 	return 0
+}
+
+/*
+================
+attackWorldEnemy
+
+The native attack validation asks the attacker's world controller whether
+the target is an enemy. A fortress (siege) world answers with the fortress
+rule (worldPlayerEnemy): an aggressor or murderer, else any player outside
+the attacker's guild and union while the fortress war runs, with no level
+floor. Every other world answers with the normal combat enemy test: both
+players at level 20 and the target an aggressor or murderer.
+================
+*/
+func (rt *Runtime) attackWorldEnemy(division string, caster, target *enterworld.Character) bool {
+	if world, found := instance.Lookup(instance.ID(domain.CharacterWorldInstance(caster)).Definition()); found && world.Siege() {
+		return rt.worldPlayerEnemy(division, caster, target)
+	}
+	return caster.Level != nil && *caster.Level >= playerCombatMinimumLevel &&
+		target.Level != nil && *target.Level >= playerCombatMinimumLevel && target.PVPState() != 0
 }
 
 /*

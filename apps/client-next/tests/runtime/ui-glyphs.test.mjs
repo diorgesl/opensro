@@ -9,13 +9,14 @@ modules the client ships, not a per-test bundle.
 
 ===========================================================================
 */
-import { CLIENT_PUBLIC_ROOT } from "../../../../scripts/lib/generatedRoot.mjs";
 import "../helpers/native-source-loader.mjs";
 import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { defined } from "../helpers/defined.mjs";
+import { nativeFontLayoutSkip } from "../helpers/font-atlas.mjs";
+import { readPublishedAssetJson } from "../../../../scripts/lib/publishedAsset.mjs";
 
 const { titleText, titleTextBox, titleColoredText, resolveTextOverlaps } = await import(
 	sourceFileUrl( "src/engine/foundation/rendering/ui-glyphs.ts" ).href
@@ -32,9 +33,7 @@ The glyph quads a laid-out line stands for: its text run expanded.
 */
 const glyphQuads = ( ...args ) => expandTextRuns( titleText( ...args ) );
 
-const atlas = JSON.parse(
-	await readFile( CLIENT_PUBLIC_ROOT + "/assets/fonts/native-ui-font-atlas.json", "utf8" )
-);
+const atlas = await readPublishedAssetJson( "/assets/fonts/native-ui-font-atlas.json" );
 const rect = [ 10, 20, 100, 41 ], clip = [ 0, 0, 200, 200 ], color = [ 1, 1, 1, 1 ];
 
 test("UI measurement uses the same font slot as painting and isolates cached widths", async () => {
@@ -182,29 +181,33 @@ test("edit overflow preserves all input glyphs, alignment and clipping for caret
 	assert.deepEqual( quads[0].clip, box );
 });
 
-test("overflow prefixes agree with 350 bounded executions of native 782AC0", async () => {
-	const oracle = JSON.parse( await readFile( "tests/fixtures/native/native-text-prefix.json", "utf8" ) );
-	assert.equal( oracle.cases.length, 350 );
-	assert.equal( oracle.function, "0x00782AC0" );
-	let compared = 0;
-	for ( const row of oracle.cases ) {
-		const font = row.fontStyle === 2 ? atlas.fonts[row.fontIndex].styles["2"] : atlas.fonts[row.fontIndex];
-		const advance = s => Array.from( s ).reduce( ( n, c ) => n + font.glyphs[c.codePointAt( 0 )].advanceX, 0 ),
-			width = row.budget + advance( "..." );
-		// Native admits a too-wide first glyph. The port deliberately bounds that
-		// edge case too, tested separately; compare the common nonempty domain here.
-		if ( advance( row.value ) <= width || advance( row.value[0] ) > row.budget ) continue;
-		const effective = { ...atlas, fonts: { ...atlas.fonts, [row.fontIndex + ":2"]: font } };
-		const quads = glyphQuads( effective, row.value, [ 0, 0, width, 20 ], clip, color, {
-			fontIndex: row.fontIndex,
-			fontStyle: row.fontStyle,
-			overflow: "ellipsis"
-		} );
-		assert.equal( readText( quads, font ), row.prefix + "...", JSON.stringify( row ) );
-		compared++;
+test(
+	"overflow prefixes agree with 350 bounded executions of native 782AC0",
+	{ skip: nativeFontLayoutSkip() },
+	async () => {
+		const oracle = JSON.parse( await readFile( "tests/fixtures/native/native-text-prefix.json", "utf8" ) );
+		assert.equal( oracle.cases.length, 350 );
+		assert.equal( oracle.function, "0x00782AC0" );
+		let compared = 0;
+		for ( const row of oracle.cases ) {
+			const font = row.fontStyle === 2 ? atlas.fonts[row.fontIndex].styles["2"] : atlas.fonts[row.fontIndex];
+			const advance = s => Array.from( s ).reduce( ( n, c ) => n + font.glyphs[c.codePointAt( 0 )].advanceX, 0 ),
+				width = row.budget + advance( "..." );
+			// Native admits a too-wide first glyph. The port deliberately bounds that
+			// edge case too, tested separately; compare the common nonempty domain here.
+			if ( advance( row.value ) <= width || advance( row.value[0] ) > row.budget ) continue;
+			const effective = { ...atlas, fonts: { ...atlas.fonts, [row.fontIndex + ":2"]: font } };
+			const quads = glyphQuads( effective, row.value, [ 0, 0, width, 20 ], clip, color, {
+				fontIndex: row.fontIndex,
+				fontStyle: row.fontStyle,
+				overflow: "ellipsis"
+			} );
+			assert.equal( readText( quads, font ), row.prefix + "...", JSON.stringify( row ) );
+			compared++;
+		}
+		assert.ok( compared > 100 );
 	}
-	assert.ok( compared > 100 );
-});
+);
 
 test("shared projection fits actual neighboring-column collisions, preserving native overflow into free space", () => {
 	const box = [ 34, 106, 64, 19 ],
@@ -213,7 +216,11 @@ test("shared projection fits actual neighboring-column collisions, preserving na
 	assert.equal( read( resolveTextOverlaps( native ) ), "Retained number" );
 	const neighbor = titleText( atlas, "48", [ 105, 106, 41, 19 ], clip, color, { overflow: "clip", vAlign: 0 } );
 	const output = resolveTextOverlaps( [ ...native, ...neighbor ] );
-	assert.equal( read( output ), "Retained ...48" );
+	// Port-only fit, the default since #4048: the colliding label is kept
+	// whole on two lines ("Retained" over "number", read back as one
+	// string) instead of the original's shortened "Retained ...";
+	// label-fit-overlaps.test.mjs pins the wrap itself.
+	assert.equal( read( output ), "Retainednumber48" );
 	assert.ok( output.every( q => !("textLayout" in q) ), "GPU scene carries no layout sidecars" );
 	assert.equal( read( native ), "Retained number", "retained source projection stays immutable" );
 	const far = titleText( atlas, "48", [ 150, 106, 41, 19 ], clip, color, { overflow: "clip", vAlign: 0 } );
@@ -246,10 +253,14 @@ test("shared projection fits actual neighboring-column collisions, preserving na
 referenceResolveTextOverlaps
 
 resolveTextOverlaps as it was before quads without a layout stopped being
-copied (#3563): the oracle the shipped pass must match value for value.
+copied (#3563), with the original's only repair (the shortened run): the
+oracle the shipped pass must match value for value wherever it repairs
+nothing. Since #4048 the pass first tries the port-only fit on a run this
+oracle shortens, so those runs are compared by the fit tests instead.
+repaired, when given, collects the layouts the oracle repairs.
 ================
 */
-function referenceResolveTextOverlaps( quads ) {
+function referenceResolveTextOverlaps( quads, repaired = new Set() ) {
 	const inkEnters = ( r, c, o ) =>
 		Math.max( r[0], c[0], o[0] ) < Math.min( r[0] + r[2], c[0] + c[2], o[0] + o[2] ) &&
 		Math.max( r[1], c[1], o[1] ) < Math.min( r[1] + r[3], c[1] + c[3], o[1] + o[3] );
@@ -272,6 +283,7 @@ function referenceResolveTextOverlaps( quads ) {
 			if ( !(box[0] + box[2] <= other[0] || other[0] + other[2] <= box[0]) ) continue;
 			if ( runInkEnters( q, other ) ) {
 				fitted.add( layout );
+				repaired.add( layout );
 				break;
 			}
 		}
@@ -329,21 +341,31 @@ function labelSet( seed, dense ) {
 	return quads;
 }
 
-test("the overlap pass equals its reference over seeded label sets and passes unlaid quads on as themselves", () => {
+test("the overlap pass equals its reference wherever it repairs nothing and passes unlaid quads on as themselves", () => {
 	let overlapping = 0;
 	for ( let seed = 1; seed <= 200; seed++ ) {
-		const dense = seed % 2 === 0, input = labelSet( seed, dense );
-		const expected = referenceResolveTextOverlaps( input ), actual = resolveTextOverlaps( input );
-		assert.deepStrictEqual( actual, expected, "seed " + seed );
+		const dense = seed % 2 === 0, input = labelSet( seed, dense ), repaired = new Set();
+		const expected = referenceResolveTextOverlaps( input, repaired ), actual = resolveTextOverlaps( input );
+		if ( !dense ) assert.equal( repaired.size, 0, "sparse seed " + seed + " fits nothing" );
+		if ( repaired.size ) overlapping++;
+		// What the oracle leaves alone - unlaid quads and runs no neighbour
+		// enters - the pass must leave alone too, in order and by value.
+		const kept = input.filter( q => !q.textLayout || !repaired.has( q.textLayout ) );
+		const keptRuns = new Set( kept.map( q => q.run ).filter( Boolean ) );
 		const given = new Set( input );
-		actual.forEach( ( q, i ) => {
-			assert.equal( given.has( q ), given.has( expected[i] ), "seed " + seed + " quad " + i );
-			if ( given.has( q ) ) assert.equal( q, expected[i] );
-		} );
+		const keptOf = quads => quads.filter( q => given.has( q ) || keptRuns.has( q.run ) );
 		const fittedRuns = new Set( input.map( q => q.textLayout?.fitted?.run ).filter( Boolean ) );
-		const fitted = expected.some( q => fittedRuns.has( q.run ) );
-		if ( !dense ) assert.equal( fitted, false, "sparse seed " + seed + " fits nothing" );
-		if ( fitted ) overlapping++;
+		assert.deepStrictEqual(
+			keptOf( actual ),
+			keptOf( expected.filter( q => !fittedRuns.has( q.run ) ) ),
+			"seed " + seed
+		);
+		keptOf( actual ).forEach( ( q, i ) => {
+			const reference = keptOf( expected.filter( r => !fittedRuns.has( r.run ) ) )[i];
+			assert.equal( given.has( q ), given.has( reference ), "seed " + seed + " quad " + i );
+			if ( given.has( q ) ) assert.equal( q, reference );
+		} );
+		if ( !repaired.size ) assert.deepStrictEqual( actual, expected, "seed " + seed );
 	}
-	assert.ok( overlapping > 20, "dense sets fit runs: " + overlapping );
+	assert.ok( overlapping > 20, "dense sets collide: " + overlapping );
 });

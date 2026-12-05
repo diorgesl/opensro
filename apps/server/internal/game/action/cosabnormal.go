@@ -476,7 +476,7 @@ func (o *cosAbnormalOwner) Hit(source uint32, credited bool, damage uint32, reas
 	if credited && enterworld.CharacterAlive(o.c) {
 		o.public = append(o.public, o.rt.enterBattleState(o.division, o.c, o.now)...)
 	}
-	if o.sources[source].killer.monster != nil && o.rt.petShieldRecipientAllowed(o.c) {
+	if o.sources[source].killer.monster != nil && o.rt.petShieldRecipientAllowed(o.division, o.c) {
 		damage = o.rt.absorbPetShield(o.division, pet.GID, damage, o.now)
 	}
 	pet.CurrentHP -= vitals.HitDebit(pet.CurrentHP, damage)
@@ -626,8 +626,8 @@ func (rt *Runtime) advanceCosAbnormals(now int64) []simulation.DivisionFrames {
 		seen[cosAbnormalKeyFor(entry.division, entry.name, entry.gid)] = true
 		out = append(out, rt.advanceOneCosAbnormal(entry, now)...)
 	}
-	// A pet can hold hostile words (cosdebuff.go) without any block.
-	for _, entry := range rt.cosDebuffCandidates() {
+	// A pet can hold effect words (coswords.go) without any block.
+	for _, entry := range rt.cosWordCandidates() {
 		if seen[cosAbnormalKeyFor(entry.division, entry.name, entry.gid)] {
 			continue
 		}
@@ -652,9 +652,9 @@ func (rt *Runtime) advanceOneCosAbnormal(entry cosAbnormalEntry, now int64) []si
 	}
 	if c == nil || c.CompanionByGID(entry.gid) == nil {
 		// The pet is gone (dismissed or never summoned under this GID):
-		// its hostile words leave with it, silently - no view holds it.
+		// its effect words leave with it, silently - no view holds it.
 		rt.storeCosAbnormal(entry.division, entry.name, entry.gid, nil)
-		rt.clearCosDebuffWords(entry.division, entry.name, entry.gid, now)
+		rt.clearCosWords(entry.division, entry.name, entry.gid, now)
 		return nil
 	}
 	owner := rt.newCosAbnormalOwnerForPet(entry.division, c, c.CompanionByGID(entry.gid), now)
@@ -667,9 +667,9 @@ func (rt *Runtime) advanceOneCosAbnormal(entry cosAbnormalEntry, now int64) []si
 		if owner.pet.CurrentHP == 0 {
 			owner.changed = owner.block.ClearAll(owner)
 			owner.fatal = true
-			// A dead pet holds no hostile word; the tokens retire on the
-			// wire with the death publication below (cosdebuff.go).
-			retired = rt.clearCosDebuffWords(entry.division, entry.name, entry.gid, now)
+			// A dead pet holds no effect word; the tokens retire on the
+			// wire with the death publication below (coswords.go).
+			retired = rt.clearCosWords(entry.division, entry.name, entry.gid, now)
 		} else if result := owner.block.Update(owner, now); result.Changed {
 			owner.changed = true
 		}
@@ -677,7 +677,7 @@ func (rt *Runtime) advanceOneCosAbnormal(entry cosAbnormalEntry, now int64) []si
 		return owner.changed || owner.hpChanged || owner.mpChanged || owner.speedChanged || len(owner.public) != 0
 	})
 	if owner.pet.CurrentHP != 0 {
-		if expired := rt.expireCosDebuffWords(entry.division, entry.name, entry.gid, now); len(expired) != 0 {
+		if expired := rt.expireCosWords(entry.division, entry.name, entry.gid, now); len(expired) != 0 {
 			retired = append(retired, expired...)
 			committed = true
 		}
@@ -687,7 +687,7 @@ func (rt *Runtime) advanceOneCosAbnormal(entry cosAbnormalEntry, now int64) []si
 	}
 	frames := rt.cosAbnormalPublication(entry.gid, owner)
 	if len(retired) != 0 {
-		// The pet's hostile words ended (expiry or death): retire their
+		// The pet's effect words ended (expiry or death): retire their
 		// instances on the wire as the monster's ended instances retire.
 		ended, err := (wire.EndedEffectInstances{InstanceTokens: retired}).Encode()
 		if err != nil {
@@ -751,6 +751,12 @@ func (rt *Runtime) monsterHitSummonedCOS(divisionID string, instance monster.Ins
 	// The native hostility body-status check refuses a grab pet first: its
 	// target's slot 0x43C is the pick-pet test.
 	if !validRef || ref.TidWord>>11 == domain.PickupPetBand {
+		return result
+	}
+	// A Battle Arena world's check, the COS's own body mode the target's
+	// (battlearena_attack.go).
+	if rt.battleArenaMonsterAttackRefused(divisionID, instance, snapshot, snapshot.CompanionByGID(pet.GID).NativeBodyStatus, nowMs) {
+		result.Refusal = simulation.MonsterAttackCommandRejected
 		return result
 	}
 	mover, exists := rt.Monsters.Mover(divisionID, instance.Gid)

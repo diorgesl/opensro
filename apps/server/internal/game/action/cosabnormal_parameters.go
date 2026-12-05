@@ -14,6 +14,7 @@ package action
 
 import (
 	log "github.com/sirupsen/logrus"
+	"math"
 	"opensro.online/server/internal/game/abnormal"
 	"opensro.online/server/internal/game/combat"
 	"opensro.online/server/internal/game/companion"
@@ -74,7 +75,9 @@ func (rt *Runtime) cosReference(pet *enterworld.CharacterCOS) (*enterworld.Chara
 	if rt.AttackPetExpansion && pet.BroodStage == 0 && companion.PetKind(pet.Codename) != "" {
 		copy := *ref
 		bonus := min(2250.0, max(0.0, companion.ModifiersFor(pet).GearStats.MaxHPPercent))
-		copy.MaxHP = uint32(float64(ref.MaxHP) * (1 + bonus/100))
+		// Rounded, not truncated: D10 gear authors 1000/3 % per piece, so
+		// a full set sums to 999.999...% and truncation lost one HP.
+		copy.MaxHP = uint32(math.Round(float64(ref.MaxHP) * (1 + bonus/100)))
 		copy.Parameters.MaxHP = copy.MaxHP
 		ref = &copy
 	}
@@ -173,9 +176,10 @@ cosCombatStats
 
 Use the common non-player combat projection, including all defense/evasion
 and incoming-damage status modifiers. Catalog validation precedes admission.
-The pet's active hostile words (cosdebuff.go) subtract last, over whichever
-projection the companion band built, as the monster's stat owner subtracts
-them from its own projection.
+The pet's active words (coswords.go) land last, over whichever
+projection the companion band built: the hostile words subtract, as the
+monster's stat owner subtracts them from its own projection, and the
+friendly words raise and absorb (applyCosBuffWords).
 ================
 */
 func cosCombatStats(ref *enterworld.CharacterRef, pet *enterworld.CharacterCOS, block *abnormal.Block, words []monster.SelfEffect) (combat.Stats, error) {
@@ -193,6 +197,7 @@ func cosCombatStats(ref *enterworld.CharacterRef, pet *enterworld.CharacterCOS, 
 	if err != nil || ref.TidWord>>11 != 3 {
 		if err == nil {
 			applyCosDebuffWords(&stats, words)
+			applyCosBuffWords(&stats, words)
 		}
 		return stats, err
 	}
@@ -213,5 +218,6 @@ func cosCombatStats(ref *enterworld.CharacterRef, pet *enterworld.CharacterCOS, 
 		*entry.value = float64(value)
 	}
 	applyCosDebuffWords(&stats, words)
+	applyCosBuffWords(&stats, words)
 	return stats, nil
 }

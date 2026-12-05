@@ -15,11 +15,15 @@ import (
 	"errors"
 	"fmt"
 	"opensro.online/server/internal/game/sookarena"
+	"opensro.online/server/internal/game/world/styria"
+	"strings"
 	"sync"
 
 	log "github.com/sirupsen/logrus"
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/tombbox"
 	"opensro.online/server/internal/transport"
 )
 
@@ -34,6 +38,7 @@ row speaks its line and records it as heard through Finish.
 ================
 */
 type NpcQuestOption struct {
+	SookStage            int
 	Codename             string
 	TitleSymbol          string
 	PromptSymbol         string
@@ -66,6 +71,10 @@ type NpcDialogBranch struct {
 
 // npcDialogRefuseRow is the refusal row a branching offer ends with.
 const npcDialogRefuseRow = "SN_TALK_COMMON_DENY"
+
+// npcDialogMaxQuestRow replaces an offer's Accept row once the character
+// holds the native quest cap (the client numbers later rows around it).
+const npcDialogMaxQuestRow = "SN_TALK_COMMON_MAXQUEST"
 
 /*
 ================
@@ -195,6 +204,54 @@ func (s *NpcDialogStore) Clear(divisionID, characterName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.byCharacter, selectionKey(divisionID, characterName))
+}
+
+/*
+================
+Runtime.CharacterInNpcConversation
+
+Whether the character has an NPC conversation open: a live dialog
+choice, or an NPC selected for talk (the selection the talk pane
+opens from, which outlives a base-speech answer that stored no
+choice session). A quest exit gate selected for its travel rows is
+a conversation of the same kind. The quest lane's give-up door asks
+it through the composition root; both stores lock themselves and
+the rosters are read-only after boot, so a caller behind a
+character door may ask without the division lock.
+================
+*/
+func (rt *Runtime) CharacterInNpcConversation(divisionID string, character *enterworld.Character) bool {
+	if rt == nil || character == nil {
+		return false
+	}
+	if rt.NpcDialogs != nil {
+		if _, ok := rt.NpcDialogs.Get(divisionID, character.Name); ok {
+			return true
+		}
+	}
+	if rt.Selected == nil {
+		return false
+	}
+	selected, ok := rt.Selected.Get(divisionID, character.Name)
+	if !ok {
+		return false
+	}
+	if rt.NpcSpawn.Enabled {
+		for _, npc := range rt.fieldRoster(character) {
+			if npc.ObjectID == selected {
+				return true
+			}
+		}
+		if rt.worldNpcAt(character, selected) != nil {
+			return true
+		}
+	}
+	for _, gate := range rt.QuestGateNpcs(divisionID, domain.CharacterWorldInstance(character)) {
+		if gate.ObjectID == selected {
+			return true
+		}
+	}
+	return false
 }
 
 // The reason classes a refused 0x3773 choice is counted under (#2293).
@@ -398,7 +455,26 @@ func (rt *Runtime) HandleNpcDialogResponse(divisionID string, character *enterwo
 		if conversation.Pending.Immediate {
 			if conversation.Pending.Codename == sookarena.Service {
 				rt.NpcDialogs.Clear(divisionID, character.Name)
-				return rt.enterSookArena(divisionID, character), ""
+				return rt.enterSookStage(divisionID, character, max(1, conversation.Pending.SookStage)), ""
+			}
+			// Port-only (#3648): the Styria Clash application rows.
+			if conversation.Pending.Codename == styria.ServiceApply {
+				rt.NpcDialogs.Clear(divisionID, character.Name)
+				return rt.styriaApply(divisionID, character), ""
+			}
+			if conversation.Pending.Codename == styria.ServiceCancel {
+				rt.NpcDialogs.Clear(divisionID, character.Name)
+				return rt.styriaCancel(divisionID, character), ""
+			}
+			// Port-only switch (#4810): a Ch'in Tomb box's open row.
+			if strings.HasPrefix(conversation.Pending.Codename, tombbox.ServicePrefix) {
+				rt.NpcDialogs.Clear(divisionID, character.Name)
+				frames, err := rt.openTombBox(divisionID, character, conversation.NpcCode)
+				if err != nil {
+					log.Debugf("npcdialog: tomb box %s refused: %v", conversation.NpcCode, err)
+					return []wire.Frame{{Opcode: wire.OpNpcDialog, Payload: wire.EncodeNpcDialogAnswer(conversation.DefaultSymbol)}}, ""
+				}
+				return frames, ""
 			}
 			if rt.NpcQuests.Finish == nil {
 				return rt.refuseNpcDialogChoice(divisionID, character, conversation, npcDialogRefusalOwnerMissing, "NPC service owner is unavailable")
@@ -574,6 +650,14 @@ func (rt *Runtime) openNpcDialogConfirm(divisionID string, character *enterworld
 		conversation.Stage = npcDialogAcceptRow
 		rt.NpcDialogs.Put(divisionID, character.Name, conversation)
 		rows := []string{conversation.Pending.AcceptRowSymbol}
+		return []wire.Frame{{Opcode: wire.OpNpcDialog, Payload: wire.EncodeNpcDialogOptions(conversation.Pending.PromptSymbol, rows)}}, ""
+	}
+	// At the native cap the offer's Accept row becomes the max-quest row:
+	// the conversation ends on it and no acceptance is offered. A hand-in
+	// (Complete) is not an Accept row and still confirms.
+	if !conversation.Pending.Complete && len(character.ActiveQuests) >= enterworld.MaxActiveQuests {
+		rt.NpcDialogs.Clear(divisionID, character.Name)
+		rows := []string{npcDialogMaxQuestRow}
 		return []wire.Frame{{Opcode: wire.OpNpcDialog, Payload: wire.EncodeNpcDialogOptions(conversation.Pending.PromptSymbol, rows)}}, ""
 	}
 	rt.NpcDialogs.Put(divisionID, character.Name, conversation)

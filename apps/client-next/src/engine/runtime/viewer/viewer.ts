@@ -3,7 +3,7 @@
 
 viewer.ts - the 3D viewer: one model drawn alone, with no session
 
-Port-only, not native (docs/guides/VIEWER.md). runtime.ts startViewerRuntime
+Port-only, not native (docs/guides/VIEWER.md). viewer-runtime.ts startViewerRuntime
 creates the owners (assets, renderer, character presentation) and calls
 frame() once per animation frame; this module decides what each frame
 shows and reports the outcome. The model is one entity fed through the
@@ -20,6 +20,11 @@ A batch still (batch=1, the catalogue's portraits) keeps the owners after
 its picture and offers window.__viewerNext(refObjId): the next monster
 replaces the drawn one in the same page, so assets, pipelines and shared
 textures load once for the whole catalogue instead of once per monster.
+A batch page also offers window.__viewerDescribe(refObjId): the monster
+is stepped until its presentation is drawn, then described
+(viewer-queries.ts StillDescription) without a picture, so the portrait
+builder can draw one still per description instead of one per monster
+(#5204 item 3 PR B).
 
 ===========================================================================
 */
@@ -32,6 +37,7 @@ import {
 	parseViewerRequest,
 	viewerError,
 	viewerReason,
+	type StillDescription,
 	type ViewerLook,
 	type ViewerReason,
 	type ViewerRequest,
@@ -120,6 +126,7 @@ declare global {
 	interface Window {
 		__viewerStill?: Promise<string>;
 		__viewerNext?: ( refObjId: number ) => Promise<string>;
+		__viewerDescribe?: ( refObjId: number ) => Promise<StillDescription>;
 	}
 }
 
@@ -139,6 +146,7 @@ export interface ViewerCharacters {
 	dressed( gid: number ): boolean;
 	glows( gid: number ): boolean;
 	glowing( gid: number ): boolean;
+	describe( entity: EntityState ): StillDescription | undefined;
 	linkedRide( entity: EntityState ): number | null | undefined;
 	error(): string | null | undefined;
 	failure?(): { path: string | null; message: string; } | null;
@@ -325,6 +333,12 @@ export function createViewer( host: ViewerHost ) {
 	let settle: (
 		outcome: { png: string; } | { reason: ViewerReason; stage: ViewerStage; detail?: string; }
 	) => void = () => {};
+	// A batch description in flight (__viewerDescribe): settleDescribe is
+	// its one way out, a description or a reason, as settle is a still's.
+	let settleDescribe: (
+		outcome: StillDescription | { reason: ViewerReason; stage: ViewerStage; detail?: string; }
+	) => void = () => {};
+	let describeArmed = false;
 	/*
 	================
 	armStill
@@ -363,6 +377,9 @@ export function createViewer( host: ViewerHost ) {
 	// dresses it once the catalogue can type the items.
 	let entity = viewerEntity( request ), entities = [ entity ], dressed = request?.kind !== "look";
 	let last = -1, elapsed = 0, revision = 0, settled = 0, reading = false, finished = false;
+	// Why the doll readback refused, when it did: a "render" failure names
+	// its cause instead of discarding it (#4015).
+	let readbackError: string | null = null;
 	// When the framed doll began waiting for its glows, and when they all drew.
 	let glowWaitAt = -1, glowingAt = -1;
 	// A still's presentation clock in seconds (STILL_FRAME_SECONDS): it stands still until
@@ -388,9 +405,18 @@ export function createViewer( host: ViewerHost ) {
 		// rejection cannot tell one monster's model from another's by
 		// "asset-load" alone.
 		const failure = reason === "asset-load" ? host.characters.failure?.() ?? null : null;
-		const detail = failure ? (failure.path ? `${failure.path}: ${failure.message}` : failure.message) : undefined;
-		post( { type: "viewer-error", reason, stage: at } );
+		let detail: string | undefined;
+		if ( failure ) detail = failure.path ? `${failure.path}: ${failure.message}` : failure.message;
+		// A renderer that failed says why (renderer.error: a device loss, a
+		// validation error, a frame exception); a bare "render" left the
+		// intermittent guild-flag portraits undiagnosable (#5658).
+		else if ( reason === "render" ) detail = readbackError ?? host.renderer.error() ?? undefined;
+		post( { type: "viewer-error", reason, stage: at, ...(detail ? { detail } : {}) } );
 		settle( { reason, stage: at, detail } );
+		if ( describeArmed ) {
+			describeArmed = false;
+			settleDescribe( { reason, stage: at, detail } );
+		}
 	};
 	/*
 	================
@@ -428,7 +454,10 @@ export function createViewer( host: ViewerHost ) {
 	================
 	*/
 	const next = ( refObjId: number ): Promise<string> => {
-		if ( !finished || !Number.isInteger( refObjId ) || refObjId < 1 || refObjId > 0xffffffff ) {
+		if (
+			!finished || describeArmed ||
+			!Number.isInteger( refObjId ) || refObjId < 1 || refObjId > 0xffffffff
+		) {
 			return Promise.reject( viewerError( "bad-request" ) );
 		}
 		const still = armStill();
@@ -454,6 +483,56 @@ export function createViewer( host: ViewerHost ) {
 		return still;
 	};
 	if ( request?.batch ) window.__viewerNext = next;
+	/*
+	================
+	describeNext
+
+	A batch description's next monster: placed like next(), but its
+	promise is settled by frame() from the stepped presentation - no
+	still is read back (#5204 item 3 PR B, the portrait builder's
+	grouping pass).
+	================
+	*/
+	const describeNext = ( refObjId: number ): Promise<StillDescription> => {
+		if (
+			describeArmed ||
+			!Number.isInteger( refObjId ) || refObjId < 1 || refObjId > 0xffffffff
+		) {
+			return Promise.reject( viewerError( "bad-request" ) );
+		}
+		const described = new Promise<StillDescription>( ( resolve, reject ) => {
+			settleDescribe = outcome =>
+				"reason" in outcome ?
+					reject( Error(
+						outcome.detail ? `${outcome.reason}: ${outcome.detail}` : outcome.reason,
+						{ cause: { stage: outcome.stage } }
+					) ) :
+					resolve( outcome );
+		} );
+		describeArmed = true;
+		// An unawaited rejection is still reported through fail().
+		described.catch( () => {} );
+		const gid = entity.gid + 1;
+		host.characters.receiveLifecycle( [ { kind: "despawn", gid: entity.gid } ] );
+		entity = viewerEntity( { kind: "monster", refObjId, still: true, size: viewport.width, batch: true }, gid );
+		entities = [ entity ];
+		last = -1;
+		elapsed = 0;
+		settled = 0;
+		glowWaitAt = -1;
+		glowingAt = -1;
+		pose += BATCH_GAP_SECONDS;
+		reading = false;
+		finished = false;
+		camera = null;
+		box = null;
+		framing = true;
+		fitting = { widened: 0, refits: 0 };
+		host.characters.receiveLifecycle( [ { kind: "spawn", entity } ] );
+		host.wake();
+		return described;
+	};
+	if ( request?.batch ) window.__viewerDescribe = describeNext;
 	/*
 	================
 	stopped
@@ -580,6 +659,13 @@ export function createViewer( host: ViewerHost ) {
 				fail( "render" );
 				return stopped();
 			}
+			// The renderer draws nothing until its device is running: the
+			// warm-up compiles the pipelines first, which a software adapter
+			// (SwiftShader, the only WebGPU in a GPU-less VM) needs seconds
+			// for. Counting those frames as settled would read the doll back
+			// before its target exists (#4015). The timeout above still
+			// bounds a renderer that never starts.
+			if ( host.renderer.phase() !== "running" ) return "draw";
 			const known = host.characters.knows( entity );
 			if ( known === false ) {
 				fail( request?.kind === "look" ? "bad-request" : "unknown-monster" );
@@ -617,6 +703,21 @@ export function createViewer( host: ViewerHost ) {
 						mount: true
 					} )
 				);
+			}
+			// A pending batch description settles from this stepped state;
+			// its page draws nothing for it (no readback, no PNG), and a
+			// linked ride that is not drawn yet keeps it waiting.
+			if ( describeArmed ) {
+				const described = host.characters.describe( entity );
+				if ( described && host.characters.linkedRide( entity ) !== null ) {
+					describeArmed = false;
+					// The monster's turn is over, as a settled still's is:
+					// a following __viewerNext may replace it.
+					finished = true;
+					settleDescribe( described );
+					return stopped();
+				}
+				return "draw";
 			}
 			host.renderer.frame( viewport, seconds );
 			if ( !camera ) return "draw";
@@ -673,7 +774,10 @@ export function createViewer( host: ViewerHost ) {
 				// A change while the readback ran draws again, and a doll with
 				// effect particles keeps animating them.
 				if ( changed || host.characters.glows( entity.gid ) ) host.wake();
-			} ).catch( () => fail( "render" ) );
+			} ).catch( error => {
+				readbackError = error instanceof Error ? error.message : String( error );
+				fail( "render" );
+			} );
 			return request?.still ? "draw" : "idle";
 		}
 	};

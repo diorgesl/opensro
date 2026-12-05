@@ -20,16 +20,14 @@ later art.
 
 ===========================================================================
 */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { gameRoot } from "../world/paths.mjs";
+import { stampedArgument } from "./treeIdentity.mjs";
+import { setting } from "../../lib/buildSettings.mjs";
 
 export const VSRO_ROOT_ENV = "SRO_VSRO_ROOT";
-
-// variant_stamp.py: tree_state_root(variant) / STAMP_NAME, format tag.
-const VARIANT_STAMP_PATH = [ ".state", "variant-stamp.json" ];
-const VARIANT_STAMP_FORMAT = "sro-variant-stamp";
+// The stamp argument naming the later client (variant_build.py --vsro-root).
+const VSRO_ARGUMENT = "vsro";
 
 /*
 ================
@@ -38,22 +36,12 @@ stampedVsroRoot
 The VSRO root the variant at variantRoot was built from, or "" when the
 tree carries no variant stamp or the stamp names none. A stamp that is
 there but unreadable throws: guessing would bring the quiet skip back.
+A read keyed by the answer, not by the stamp (treeIdentity.mjs
+stampedArgument).
 ================
 */
 export function stampedVsroRoot( variantRoot = gameRoot ) {
-	let text;
-	try {
-		text = readFileSync( path.join( variantRoot, ...VARIANT_STAMP_PATH ), "utf8" );
-	} catch ( error ) {
-		if ( error.code === "ENOENT" ) return "";
-		throw error;
-	}
-	const stamp = JSON.parse( text );
-	if ( stamp?.format !== VARIANT_STAMP_FORMAT ) {
-		throw Error( `${path.join( variantRoot, ...VARIANT_STAMP_PATH )} is not a variant stamp` );
-	}
-	const vsro = stamp.inputs?.arguments?.vsro;
-	return typeof vsro === "string" ? vsro.trim() : "";
+	return stampedArgument( variantRoot, VSRO_ARGUMENT );
 }
 
 /*
@@ -65,7 +53,7 @@ SRO_VSRO_ROOT first, then the variant stamp, else none.
 ================
 */
 export function resolveVsroRoot( env = process.env, stamped = stampedVsroRoot() ) {
-	const named = (env[VSRO_ROOT_ENV] ?? "").trim();
+	const named = setting( VSRO_ROOT_ENV, env );
 	if ( named ) return { root: named, source: VSRO_ROOT_ENV };
 	if ( stamped ) return { root: stamped, source: "the variant stamp" };
 	return { root: "", source: "" };

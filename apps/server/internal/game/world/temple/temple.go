@@ -16,7 +16,8 @@ world/instance carry.
 
 This leaf owns only the identity table. The monster catalogue asks it
 which world a temple row joins, and the world catalogue asks it what
-to register, so the two can never disagree. It imports nothing.
+to register, so the two can never disagree. Only shipwreck90.go reads
+the environment, for its one port-only band rule.
 
 ===========================================================================
 */
@@ -135,16 +136,54 @@ func IsRegion(region uint16) bool {
 
 /*
 ================
+IsWorldCode
+
+Whether code names one of the port-only temple band worlds. The simulation
+uses it to keep dormant-nest arming inside these worlds.
+================
+*/
+func IsWorldCode(code string) bool {
+	for _, world := range worlds {
+		if world.CodeName == code {
+			return true
+		}
+	}
+	return false
+}
+
+/*
+================
+SilencesUniqueNotices
+
+Whether code names a world that takes the shard's unique notices over.
+The v1.188 world-group config sets CONTROL_NOTIFY_SPAWN_UNIQUE_MONSTER_MSG
+ON for every one of the 22 temple band groups (GROUP_GOD_*), and the
+reference server reads that switch when one of the world's uniques spawns
+or dies. With it on, the world's nests raise their uniques without the
+appearance notice and a death sends no kill notice, so the shard never
+learns of either. The band's own triggers tell the players inside instead.
+No other world the port registers has it on a live row: the Jupiter
+groups' rows are marked out of service (Service 0), left as they are
+(#5632).
+================
+*/
+func SilencesUniqueNotices(code string) bool {
+	return IsWorldCode(code)
+}
+
+/*
+================
 Band
 
 The level band (inclusive) a temple world admits, from its source
-world id. A source world that is not a temple band reports false.
+world id, with EnterMinimum's port-only minimum. A source world that
+is not a temple band reports false.
 ================
 */
 func Band(worldID int) (minLevel, maxLevel int, ok bool) {
 	for _, world := range worlds {
 		if world.ID == worldID {
-			return world.MinLevel, world.MaxLevel, true
+			return EnterMinimum(world.ID, world.MinLevel), world.MaxLevel, true
 		}
 	}
 	return 0, 0, false

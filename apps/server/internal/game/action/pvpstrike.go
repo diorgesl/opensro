@@ -233,6 +233,9 @@ func (rt *Runtime) commitPlayerHitInDoor(division string, caster *enterworld.Cha
 		return out
 	}
 	if h.struck.fatal {
+		if victim.RuntimeOnly && victim.ActiveCOS != nil && victim.ActiveCOS.Container != nil {
+			out.public = append(out.public, rt.scatterTransportCargo(division, victim, victim.ActiveCOS, now, cargoLoss{cause: "caravan-defeat", winnerName: caster.Name})...)
+		}
 		actor, public, after := rt.payPlayerKillInDoor(division, caster, victim, h.kill, now)
 		out.actor = append(out.actor, actor...)
 		out.public = append(out.public, public...)
@@ -256,6 +259,15 @@ victim's private frames to the victim alone.
 func (rt *Runtime) publishPlayerHit(division string, h playerHit, now int64) (public []wire.Frame, victim RecipientFrames) {
 	if len(h.struck.impacts) == 0 {
 		return nil, RecipientFrames{}
+	}
+	if h.target.player.RuntimeOnly && rt.ServerActorHit != nil && h.strike.killer.player != nil {
+		damage := uint32(0)
+		for _, hit := range struckDamageResults(h.struck) {
+			damage += hit.Applied
+		}
+		if damage > 0 {
+			rt.ServerActorHit(division, h.target.player.Name, h.strike.killer.player.Name, int(damage), h.struck.fatal, now)
+		}
 	}
 	if h.struck.fatal {
 		rt.bindResidentRegion(simulation.WorldKey(division, h.target.player.Name), now)
@@ -413,6 +425,7 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 	var battle []wire.Frame
 	var tuning, stolen wire.Frame
 	var refusal uint16
+	deferred := rt.beginPlayerDeferred(division, character, skill, now)
 	if !st.doors.updateMany([]*enterworld.Character{character, target.player}, "player-strike-player", func() bool {
 		var cost skillCharge
 		if st.advanced {
@@ -435,12 +448,17 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 		// Port-only, not native (#2958): a thief's landed hit on a 5-star
 		// caravan's owner marks the thief for the hunter bounty.
 		rt.noteCaravanAttack(character, target.player, now)
+		// Port-only, not native (#3530): the same hit marks the thief for
+		// the job honor escort escrow, and a hunter's landed damage on a
+		// marked thief accrues against its caravan's arrival.
+		rt.noteHonorCaravanAttack(character, target.player, now)
+		rt.noteHonorEscortDamage(character, target.player, honorAppliedDamage(hit.struck), now)
 		if st.release == nil {
 			rt.startSkillCast(division, character, skill, now)
 		}
 		battle = rt.enterBattleState(division, character, now)
 		if st.consumeAmmo {
-			ammo = applyAmmunitionDebit(character, debit)
+			ammo = applyAmmunitionDebit(character, debit, rt.ammoReloadsSmallest(character))
 		}
 		if st.advanced {
 			rt.commitOffensivePhaseCost(division, character, skill, cost, now, st.release != nil)
@@ -457,6 +475,9 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 		if skill.PositionEffect.Charge {
 			rt.commitSkillTravel(simulation.WorldKey(division, character.Name), character, travel)
 		}
+		// The swing has landed: a caster that queued a deferred vital
+		// instruction at engage takes it now (playerdeferred.go).
+		deferred.applyInDoor(character)
 		return true
 	}) {
 		if refusal != 0 {
@@ -464,6 +485,7 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 		}
 		return OpResult{}, skillCastRefused
 	}
+	deferred.commitLatch()
 	if skill.PositionEffect.Charge {
 		rt.bindResidentRegion(simulation.WorldKey(division, character.Name), now)
 	}
@@ -488,7 +510,7 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 		rt.queueSkillFinalize(division, snapshot.Name, caster, now+int64(skill.ActionCastingTimeMs), wire.SkillCastReleaseFrame(token, target.gid))
 	} else {
 		frame = wire.SkillCastReleaseResultFrame(result)
-		closeAt = now + int64(skill.ActionDurationMs)
+		closeAt = st.release.castCloseAtMs(now, skill.ActionCastingTimeMs, int64(skill.ActionDurationMs))
 	}
 	if skill.ActionHandler == enterworld.SkillActionProjectile {
 		closeAt = max(closeAt, now+projectileFlightMs(casterAt, target.at, skill.ProjectileSpeed)+1)
@@ -504,6 +526,11 @@ func (rt *Runtime) strikePlayerTarget(st offensiveStage, target combatTarget, ca
 		actor = append(actor, ammunitionFrames(ammo)...)
 		private = append(private, ammunitionFrames(ammo)...)
 	}
+	deferredPublic, deferredPrivate := deferred.frames()
+	actor = append(actor, deferredPublic...)
+	public = append(public, deferredPublic...)
+	actor = append(actor, deferredPrivate...)
+	private = append(private, deferredPrivate...)
 	// Reference server: the attacker's unblocked attempts wear its weapon.
 	var tally wearTally
 	for _, formula := range hit.strike.formulas {

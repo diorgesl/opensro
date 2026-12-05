@@ -15,16 +15,17 @@ one whose source has any alpha below 255 carries that alpha (level 0, one
 byte a texel, decoded bit-exactly from the BC blocks) after its levels,
 so a variant picks exactly as the original; an opaque source carries none
 (native-texture.ts NTX_PICK_ALPHA). The mask has its own cache beside the
-encoder's, keyed by the source's SHA-256 and by the code hash of this
-module and the decoder it imports, so a fix to either recomputes every
-mask while an unchanged texture is never decoded again. Cache records are
+encoder's, keyed by the source's SHA-256 and by the code hash of the
+byte code (textureVariantEncode.mjs, with the decoder it imports), so a
+fix there recomputes every mask while an unchanged texture is never
+decoded again. Cache records are
 written whole (a temp name, then a rename). WebGPU requires a
 block-compressed level 0 to be whole blocks, so a texture under 4x4 keeps
 its original.
 
 Each texture is also an action (graph/action.mjs, plan slice B2): keyed
-on its source bytes, this module's code closure, the encoder version and
-the preset, with its variant as the one output. A texture whose key has a
+on its source bytes, the byte code's closure (textureVariantEncode.mjs,
+never this pass's plumbing), the encoder version and the preset, with its variant as the one output. A texture whose key has a
 record is laid down from the action store (or left alone when its variant
 already holds those bytes) without reading its source, its caches or
 writing its variant: release r193 read 1000 MB and rewrote 2007 MB for
@@ -36,7 +37,7 @@ A miss's cache hit is file reads and writes only, done asynchronously so
 the workers overlap them. Before, each hit decoded its level 0 on the one
 thread, and the 15200 hits of a seeded release build took 71 s.
 
-	node scripts/build/textures/buildTextureVariants.mjs
+	node scripts/lib/runMain.mjs scripts/build/textures/buildTextureVariants.mjs
 		[--jobs N] [--only /assets/prefix] [--limit N]
 		[--out DIR] [--roundtrip DIR]
 
@@ -49,61 +50,26 @@ the variant reads, for side-by-side frames on a machine without ASTC.
 
 ===========================================================================
 */
-import { execFile } from "node:child_process";
 import { buildJobs } from "../shared/buildParallelism.mjs";
 import { codeHash } from "../shared/codeStamp.mjs";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync
-} from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 import { defineAction, outputPath } from "../graph/action.mjs";
 import { keyOf, materialize, openStore, readRecord, storeOutputs } from "../graph/store.mjs";
+import { placeObject } from "../shared/fileLink.mjs";
 import { CLIENT_PUBLIC_ROOT, generatedPath, sharedCachePath } from "../../lib/generatedRoot.mjs";
 import { claimPublicFile, isPublicationOpen } from "../shared/publicationLedger.mjs";
 import { ENCODERS, encoderPath } from "./encoders.mjs";
-import {
-	astcBlocks,
-	NTX_ASTC_4X4,
-	ntxContainer,
-	pickAlphaSection as alphaSection,
-	tgaImage
-} from "./textureContainers.mjs";
-import {
-	decodeNativeTexture,
-	decodeNativeTextureLevel
-} from "../../../apps/client-next/src/engine/foundation/assets/native-texture.ts";
+import { ASTC_BLOCK, ENCODE_MODULE, encodeTexture, pickAlphaSection, PRESET } from "./textureVariantEncode.mjs";
+import { decodeNativeTexture } from "../../../apps/client-next/src/engine/foundation/assets/native-texture.ts";
 import { textureVariantPath } from "../../../apps/client-next/src/engine/foundation/assets/texture-variants.ts";
 import { compareText } from "../shared/textOrder.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
+import { removeIdleEntries } from "../shared/cacheRetention.mjs";
 
-const run = promisify( execFile );
-
-const ASTC_BLOCK = 4;
-const D3DFMT_A8R8G8B8 = 21;
-const KTX_HEADER_BYTES = 64;
-const GL_UNSIGNED_BYTE = 0x1401;
-const GL_RGB = 0x1907;
-const GL_RGBA = 0x1908;
-const GL_RED = 0x1903;
-const GL_RG = 0x8227;
-// Bytes a texel for each format astcenc writes an LDR decode in: it picks
-// the fewest channels that hold the image. A grey image is RED (grey) or
-// RG (grey, then alpha).
-const KTX_CHANNELS = { [GL_RED]: 1, [GL_RG]: 2, [GL_RGB]: 3, [GL_RGBA]: 4 };
-const PRESET = "-medium";
 const VARIANT = "astc";
 const DECODER_DIGEST_CHARS = 16;
-const MODULE_FILE = fileURLToPath( import.meta.url );
 
 /*
 ================
@@ -111,6 +77,7 @@ options
 ================
 */
 function options( argv ) {
+	/** @type {{ jobs: number, only: string, limit: number, out: string | null, roundtrip: string | null }} */
 	const out = {
 		jobs: buildJobs(),
 		only: "/assets/",
@@ -160,64 +127,6 @@ function nativeTextures( root, only ) {
 
 /*
 ================
-ktxPixels
-
-The BGRA pixels of the uncompressed KTX astcenc decodes to: RGBA8, RGB8,
-or for a grey image RED8 (grey) or RG8 (grey, alpha); a missing alpha
-reads 255.
-Rows run top first.
-================
-*/
-function ktxPixels( bytes, width, height ) {
-	const glType = bytes.readUInt32LE( 16 ), glFormat = bytes.readUInt32LE( 24 );
-	const channels = KTX_CHANNELS[glFormat] ?? 0;
-	if ( bytes.subarray( 1, 7 ).toString( "latin1" ) !== "KTX 11" || glType !== GL_UNSIGNED_BYTE || !channels ) {
-		throw new Error(
-			`Unexpected decoded KTX layout (type ${glType.toString( 16 )}, format ${glFormat.toString( 16 )})`
-		);
-	}
-	if ( bytes.readUInt32LE( 36 ) !== width || bytes.readUInt32LE( 40 ) !== height ) {
-		throw new Error( "Decoded KTX size differs" );
-	}
-	// The stored image size gives the row stride: astcenc's rows may or may
-	// not carry KTX's four-byte padding, so neither is assumed.
-	const start = KTX_HEADER_BYTES + bytes.readUInt32LE( 60 ) + 4, imageBytes = bytes.readUInt32LE( start - 4 );
-	const rowBytes = imageBytes / height;
-	if ( !Number.isInteger( rowBytes ) || rowBytes < width * channels || start + imageBytes > bytes.length ) {
-		throw new Error( `Decoded KTX image size ${imageBytes} does not hold ${width}x${height}x${channels}` );
-	}
-	const out = Buffer.alloc( width * height * 4 );
-	for ( let y = 0; y < height; y++ ) {
-		for ( let x = 0; x < width; x++ ) {
-			const from = start + y * rowBytes + x * channels, to = (y * width + x) * 4;
-			if ( channels <= 2 ) {
-				out[to] = out[to + 1] = out[to + 2] = bytes[from];
-				out[to + 3] = channels === 2 ? bytes[from + 1] : 255;
-				continue;
-			}
-			out[to] = bytes[from + 2];
-			out[to + 1] = bytes[from + 1];
-			out[to + 2] = bytes[from];
-			out[to + 3] = channels === 4 ? bytes[from + 3] : 255;
-		}
-	}
-	return out;
-}
-
-/*
-================
-pickAlphaSection
-
-The source's level-0 alpha as a trailing NTX section, or an empty buffer
-when every texel is opaque.
-================
-*/
-export function pickAlphaSection( texture ) {
-	return alphaSection( decodeNativeTextureLevel( texture, 0 ), texture.width, texture.height );
-}
-
-/*
-================
 maskCacheRoot
 
 The mask cache for one mask writer: a folder named by its code hash
@@ -233,13 +142,14 @@ export function maskCacheRoot( cacheRoot, decoder ) {
 maskCodeHash
 
 The code hash of everything that shapes a mask (codeStamp.mjs, the owner
-every builder stamp uses): this module, which writes the tag, the
-opacity rule and the byte order (pickAlphaSection), and the client's NTX
-decoder it imports. A change to either serves no stale mask.
+every builder stamp uses): textureVariantEncode.mjs, which holds the
+opacity rule (pickAlphaSection), the container that writes the tag and
+byte order, and the client's NTX decoder. A change to any serves no stale
+mask; a change to this pass's plumbing keeps every mask.
 ================
 */
 export function maskCodeHash() {
-	return codeHash( import.meta.url );
+	return codeHash( ENCODE_MODULE );
 }
 
 /*
@@ -251,10 +161,34 @@ target, so a build killed mid-write leaves no torn record. A torn empty
 mask would read as an opaque source.
 ================
 */
-function writeCacheFile( target, bytes ) {
+export function writeCacheFile( target, bytes ) {
 	const temporary = `${target}.${process.pid}.tmp`;
 	writeFileSync( temporary, bytes );
 	renameSync( temporary, target );
+}
+
+/*
+================
+publishVariant
+
+Lays one variant into the output tree (shared with the BC7 pass,
+buildBc7TextureVariants.mjs). A variant with no picking mask is
+exactly its encoder cache file, so it becomes a hard link to that file
+(a copy where the volume refuses one) instead of a second 1 GB of the
+same bytes (#5065). Every placement goes through a temp name renamed over
+the target: a linked file is never written in place, which would change
+the cache entry and the store object sharing its bytes.
+================
+*/
+export async function publishVariant( target, bytes, sameBytesFile ) {
+	const temporary = `${target}.${process.pid}.${Math.random().toString( 16 ).slice( 2 )}.tmp`;
+	try {
+		if ( sameBytesFile ) await placeObject( sameBytesFile, temporary, true );
+		else await writeFile( temporary, bytes );
+		await rename( temporary, target );
+	} finally {
+		await rm( temporary, { force: true } );
+	}
 }
 
 /*
@@ -281,30 +215,31 @@ export async function cachedPickAlpha( maskRoot, digest, pick ) {
 
 /*
 ================
-encodeTexture
+pruneEncoderCache
 
-One native texture to its ASTC 4x4 NTX and, when asked, its decoded BGRA NTX.
+The encoder cache's retention (cacheRetention.mjs). An entry whose source
+this pass covered stays however old: the action store answers most passes
+without reading it, and it is what spares a re-encode of every texture
+when the encode module's code changes. Any other entry, mask, abandoned
+.scratch- folder, superseded mask folder or another encoder version's
+folder goes once idle. Until 2026-12-02 nothing left this cache (1.18 GB
+on the hub, half of it unused for two weeks, #5087).
 ================
 */
-async function encodeTexture( astcenc, source, scratch, roundtrip ) {
-	const texture = decodeNativeTexture( new Uint8Array( source ) );
-	const astc = [], decoded = [];
-	for ( let level = 0; level < texture.levels.length; level++ ) {
-		const width = Math.max( 1, texture.width >> level ), height = Math.max( 1, texture.height >> level );
-		const input = path.join( scratch, `${level}.tga` ), output = path.join( scratch, `${level}.astc` );
-		writeFileSync( input, tgaImage( decodeNativeTextureLevel( texture, level ), width, height ) );
-		await run( astcenc, [ "-cl", input, output, "4x4", PRESET, "-silent" ] );
-		astc.push( astcBlocks( readFileSync( output ), ASTC_BLOCK ) );
-		if ( roundtrip ) {
-			const back = path.join( scratch, `${level}.back.ktx` );
-			await run( astcenc, [ "-dl", output, back, "-silent" ] );
-			decoded.push( ktxPixels( readFileSync( back ), width, height ) );
-		}
-	}
-	return {
-		variant: ntxContainer( texture.width, texture.height, NTX_ASTC_4X4, astc ),
-		roundtrip: roundtrip ? ntxContainer( texture.width, texture.height, D3DFMT_A8R8G8B8, decoded ) : null
-	};
+async function pruneEncoderCache( { cacheRoot, cacheName, maskRoot, usedDigests } ) {
+	const used = name => usedDigests.has( name.slice( 0, name.indexOf( "." ) ) );
+	await removeIdleEntries( cacheRoot, { accept: name => name.endsWith( ".ntx" ), keep: used } );
+	await removeIdleEntries( maskRoot, { accept: name => name.endsWith( ".pka" ), keep: used } );
+	await removeIdleEntries( cacheRoot, {
+		accept: name => name.startsWith( ".scratch-" ) || name.startsWith( "pick-alpha-" ),
+		keep: name => name === path.basename( maskRoot ),
+		touchKept: true
+	} );
+	await removeIdleEntries( path.dirname( cacheRoot ), {
+		accept: name => name.startsWith( "astc-" ),
+		keep: name => name === cacheName,
+		touchKept: true
+	} );
 }
 
 /*
@@ -318,13 +253,20 @@ alone: a miss goes through the pass's worker, which stores what it wrote.
 ================
 */
 function textureVariantAction( publicPath, roots ) {
+	// The walk admits only paths textureVariantPath maps; anything else
+	// reaching here broke that rule, and has no output to name.
+	const variantPath = textureVariantPath( publicPath, VARIANT );
+	if ( !variantPath ) throw new Error( `texture variant ${publicPath} has no variant path` );
 	return defineAction( {
 		name: `texture-variant:${publicPath}`,
+		// The pass replaces a variant whole (it removes the target first):
+		// the store and the tree share one copy (graph/store.mjs).
+		link: true,
 		inputRoot: roots.source,
 		inputs: [ publicPath.slice( 1 ) ],
 		outputRoot: roots.output,
-		outputs: [ textureVariantPath( publicPath, VARIANT ).replace( /^\//, "" ) ],
-		code: [ MODULE_FILE ],
+		outputs: [ variantPath.replace( /^\//, "" ) ],
+		code: [ ENCODE_MODULE ],
 		params: { encoder: ENCODERS.astcenc.version, preset: PRESET },
 		run: async () => {
 			throw new Error( `texture variant ${publicPath} is made by its pass, never alone` );
@@ -390,6 +332,9 @@ export async function buildTextureVariants( flags = {} ) {
 	// One job per source digest in flight: textures of the same bytes await
 	// it instead of reading a cache file another worker is writing.
 	const inFlight = new Map();
+	// Every source digest this pass covers, stored or produced: the encoder
+	// cache keeps their entries (pruneEncoderCache).
+	const usedDigests = new Set();
 	const startedAt = performance.now();
 	/*
 	================
@@ -406,12 +351,12 @@ export async function buildTextureVariants( flags = {} ) {
 		if ( existsSync( cachedVariant ) && (!flags.roundtrip || existsSync( cachedBack )) ) {
 			const variant = await readFile( cachedVariant );
 			const back = flags.roundtrip ? await readFile( cachedBack ) : null;
-			return { variant, back, mask, hit: true };
+			return { variant, back, mask, hit: true, cacheFile: cachedVariant };
 		}
 		const result = await encodeTexture( astcenc, source, scratch, !!flags.roundtrip );
 		writeCacheFile( cachedVariant, result.variant );
 		if ( result.roundtrip ) writeCacheFile( cachedBack, result.roundtrip );
-		return { variant: result.variant, back: result.roundtrip, mask, hit: false };
+		return { variant: result.variant, back: result.roundtrip, mask, hit: false, cacheFile: cachedVariant };
 	}
 	/*
 	================
@@ -424,9 +369,9 @@ export async function buildTextureVariants( flags = {} ) {
 			while ( next < textures.length ) {
 				const [file, publicPath] = textures[next++];
 				const action = store ? textureVariantAction( publicPath, roots ) : null;
-				const key = store ? await keyOf( store, action, {} ) : null;
+				const key = store ? await keyOf( store, action ) : null;
 				const record = store ? await readRecord( store, key ) : undefined;
-				if ( record ) {
+				if ( record && store && action ) {
 					// Await first, then add: `placed += await ...` reads placed before the
 					// await, and a worker resuming in between loses its count.
 					const laid = await materialize( store, action, record );
@@ -434,6 +379,10 @@ export async function buildTextureVariants( flags = {} ) {
 					const target = outputPath( action, action.outputs[0] );
 					if ( !flags.out && isPublicationOpen() ) claimPublicFile( target );
 					stored++;
+					// The store's file hash cache holds the source's digest (the
+					// action key hashed it), so this reads nothing.
+					const sourceDigest = await store.hashFile( file );
+					if ( sourceDigest ) usedDigests.add( sourceDigest );
 					// The summary's BC side counts every texture, as the ASTC
 					// side does: a stored variant's source is sized, never read.
 					// Await first, then add (as placed above).
@@ -443,6 +392,7 @@ export async function buildTextureVariants( flags = {} ) {
 					continue;
 				}
 				const source = await readFile( file ), digest = sha256Hex( source );
+				usedDigests.add( digest );
 				const texture = decodeNativeTexture( new Uint8Array( source ) );
 				if ( texture.width % ASTC_BLOCK || texture.height % ASTC_BLOCK ) {
 					unaligned++;
@@ -453,14 +403,18 @@ export async function buildTextureVariants( flags = {} ) {
 					job = produce( digest, source, texture, scratch ).finally( () => inFlight.delete( digest ) );
 					inFlight.set( digest, job );
 				}
-				const { variant: levels, back, mask, hit } = await job;
+				const { variant: levels, back, mask, hit, cacheFile } = await job;
 				if ( hit ) cached++;
 				else encoded++;
 				if ( mask.length ) masked++;
 				const variant = Buffer.concat( [ levels, mask ] );
-				const target = path.join( outputRoot, ...textureVariantPath( publicPath, VARIANT ).split( "/" ) );
+				const variantPath = textureVariantPath( publicPath, VARIANT );
+				if ( !variantPath ) throw new Error( `texture variant ${publicPath} has no variant path` );
+				const target = path.join( outputRoot, ...variantPath.split( "/" ) );
 				mkdirSync( path.dirname( target ), { recursive: true } );
-				await writeFile( target, variant );
+				// A new file renamed over the target, never a write through the
+				// link a stored hit laid (publishVariant).
+				await publishVariant( target, variant, mask.length ? null : cacheFile );
 				if ( !flags.out && isPublicationOpen() ) claimPublicFile( target );
 				if ( store ) await storeOutputs( store, action, key );
 				if ( back ) {
@@ -483,6 +437,10 @@ export async function buildTextureVariants( flags = {} ) {
 	} finally {
 		if ( store && !flags.store ) await store.shutdown();
 	}
+	// Only a pass over every published texture knows which entries are dead.
+	if ( flags.only === "/assets/" && flags.limit === Infinity ) {
+		await pruneEncoderCache( { cacheRoot, cacheName, maskRoot, usedDigests } );
+	}
 	const mb = bytes => (bytes / 1048576).toFixed( 1 );
 	console.log(
 		`texture variants (astc 4x4 ${PRESET}): ${textures.length} textures, ${stored} from the action store ` +
@@ -494,6 +452,13 @@ export async function buildTextureVariants( flags = {} ) {
 	return { textures: textures.length, stored, placed, encoded, cached, unaligned, masked, sourceBytes, variantBytes };
 }
 
-if ( process.argv[1] && path.resolve( process.argv[1] ) === fileURLToPath( import.meta.url ) ) {
-	await buildTextureVariants( options( process.argv.slice( 2 ) ) );
+/*
+================
+main
+
+One standalone pass with its options (--jobs, --only, --limit, --out, --roundtrip).
+================
+*/
+export async function main( argv ) {
+	await buildTextureVariants( options( argv ) );
 }

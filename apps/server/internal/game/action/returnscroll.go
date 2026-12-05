@@ -159,11 +159,62 @@ func (rt *Runtime) returnCastAdmission(division string, c *enterworld.Character,
 		*result = itemUseFailure(0x75)
 		return false
 	}
+	// Port-only (#3910): the reference server refuses a return from a
+	// Battle Arena world (the return scroll and the reverse return both
+	// answer 0x187A there), so the arena is left only by its own
+	// evacuation. The v1.150
+	// client has no category-1 row for 0x7A, so the later client's arena
+	// item line rides beside the code.
+	if battleArenaWorld(c) {
+		*result = itemUseFailure(errCodeArenaReturn)
+		result.Frames = append(result.Frames, exchangeBanner(partySummonArenaLine))
+		return false
+	}
 	if rt.hasOpenSkillCast(division, c.Name) {
 		return false
 	}
 	_, exists := rt.returnCasts.Load(simulation.WorldKey(division, c.Name))
 	return !exists
+}
+
+/*
+================
+returnScrollArenaRefused
+
+The reference server refuses both return scrolls in a Battle Arena world
+(the world manager's battle-arena test: the world class's slot-30
+answer) with 0x187A. Sets *result and returns true when it refuses.
+================
+*/
+func (rt *Runtime) returnScrollArenaRefused(c *enterworld.Character, result *OpResult) bool {
+	here, ok := instance.Lookup(instance.ID(domain.CharacterWorldInstance(c)).Definition())
+	if !ok || !here.BattleArena() {
+		return false
+	}
+	*result = itemUseFailure(errCodeScrollArena)
+	return true
+}
+
+/*
+================
+resurrectScrollAdmission
+
+The ordinary (RESURRECT) return's admission, from the bag or as a
+limited use: the cast checks (quest, casting, criminal state), then the
+Battle Arena refusal, then the destination's transport refusal. The reference server
+tests the arena ahead of the destination string, so a reader with a
+transport in the arena hears 0x187A, not 0x185E.
+================
+*/
+func (rt *Runtime) resurrectScrollAdmission(division string, c *enterworld.Character, result *OpResult) bool {
+	if !rt.returnCastAdmission(division, c, result) || rt.returnScrollArenaRefused(c, result) {
+		return false
+	}
+	if rt.townTravelTransportRefused(c) {
+		*result = itemUseFailure(0x5e)
+		return false
+	}
+	return true
 }
 
 /*
@@ -186,13 +237,17 @@ func (rt *Runtime) beginReturnScroll(division string, c *enterworld.Character, r
 	var destination *travelPoint
 	switch ref.ReturnDestination {
 	case "RESURRECT":
-		if mode != teleportModeBlocking || !rt.returnScrollAdmission(division, c, result) {
+		if mode != teleportModeBlocking || !rt.resurrectScrollAdmission(division, c, result) {
 			return false
 		}
 	case "THIEFDEN":
 		// Reference server: only a thief in job mode (job state 2) returns to the den,
 		// at the gate Param4 names.
 		if !rt.returnCastAdmission(division, c, result) {
+			return false
+		}
+		// The arena refusal precedes the destination string's own checks.
+		if rt.returnScrollArenaRefused(c, result) {
 			return false
 		}
 		if enterworld.DressedJob(c) != domain.JobThief {
@@ -537,10 +592,10 @@ func (rt *Runtime) runReturnArrival(job pendingReturn) {
 	started := time.Now()
 	release := rt.LockPublication(job.division, "returnArrival")
 	// The runtime clock (time.Now in production), so a test can drive it.
-	hold := newHoldBreakdown("returnArrival", rt.Now)
+	hold := simulation.NewHoldBreakdown("returnArrival", rt.Now)
 	defer func() {
 		release()
-		hold.report(rt.PublicationHold)
+		hold.Report(rt.PublicationHold)
 	}()
 	frames, peers := rt.completeReturnScrollInDivision(job, rt.Now().UnixMilli(), &hold)
 	if len(frames) > 0 && rt.PushCharacterFrames != nil {
@@ -549,7 +604,7 @@ func (rt *Runtime) runReturnArrival(job pendingReturn) {
 	if len(peers) > 0 && rt.PushDivisionPeerFrames != nil {
 		rt.PushDivisionPeerFrames(job.division, job.name, peers)
 	}
-	hold.mark("push")
+	hold.Mark("push")
 	if elapsed := time.Since(started); elapsed >= simulation.SlowHookThreshold && rt.Steps.Slow != nil {
 		rt.Steps.Slow("returnScrollArrival", elapsed)
 	}
@@ -580,10 +635,10 @@ a wait past the slow threshold still names itself
 (#1820 E).
 ================
 */
-func (rt *Runtime) completeReturnScrollInDivision(job pendingReturn, now int64, hold *holdBreakdown) ([]wire.Frame, []wire.Frame) {
+func (rt *Runtime) completeReturnScrollInDivision(job pendingReturn, now int64, hold *simulation.HoldBreakdown) ([]wire.Frame, []wire.Frame) {
 	started := time.Now()
 	unlock := rt.lockDivision(job.division)
-	hold.mark("divisionWait")
+	hold.Mark("divisionWait")
 	if elapsed := time.Since(started); elapsed >= simulation.SlowHookThreshold && rt.Steps.Slow != nil {
 		rt.Steps.Slow("returnScrollDivisionWait", elapsed)
 	}
@@ -596,7 +651,7 @@ func (rt *Runtime) completeReturnScrollInDivision(job pendingReturn, now int64, 
 completeReturnScroll
 ================
 */
-func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *holdBreakdown) ([]wire.Frame, []wire.Frame) {
+func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *simulation.HoldBreakdown) ([]wire.Frame, []wire.Frame) {
 	key := simulation.WorldKey(job.division, job.name)
 	current, ok := rt.returnCasts.Load(key)
 	if !ok || current.(pendingReturn) != job {
@@ -612,6 +667,7 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	var destination simulation.Spawn
 	var arrival travelPoint
 	cancelled := false
+	inPlaceReload := false
 	currentWorld := instance.ID(domain.CharacterWorldInstance(c))
 	rt.bindResidentRegionDeferred(key, now)
 	if !rt.deps.UpdateDeferred(c, "return-scroll-complete", func() bool {
@@ -619,6 +675,9 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 			rt.returnCasts.Delete(key)
 			return false
 		}
+		// A mode-3 completion reloads the actor where it stands (skin
+		// change, job dress); it is not a teleport and keeps berserk.
+		inPlaceReload = c.NativeTeleportMode == skinTeleportMode
 		// Death cancels the job (cancelReturnOnDeathInDoor); a corpse that
 		// reached here by another path is never teleported.
 		if !enterworld.CharacterAlive(c) {
@@ -653,7 +712,7 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	}) {
 		return nil, nil
 	}
-	hold.mark("door")
+	hold.Mark("door")
 	if cancelled {
 		clear := teleportState(c, 0)
 		return []wire.Frame{clear}, []wire.Frame{clear}
@@ -663,9 +722,9 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	// The town teleport head: hostility and abnormal states settle
 	// before the move, and stay settled if the move is rolled back.
 	headActor, headPublic := rt.applyTownTeleportHead(job.division, c)
-	hold.mark("head")
+	hold.Mark("head")
 	membership, moved := rt.moveWorldMembership(job.division, c, currentWorld, arrival.world)
-	hold.mark("membership")
+	hold.Mark("membership")
 	if !moved {
 		rt.deps.UpdateDeferred(c, "return-scroll-world-rollback", func() bool {
 			rt.Worlds.Update(key, func() simulation.WorldState { return previous }, func(w *simulation.WorldState) { *w = previous })
@@ -676,10 +735,13 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	}
 	rt.endTransformForLoadingDeferred(job.division, c)
 	rt.endPartyAurasForLoadingDeferred(job.division, c)
+	if !inPlaceReload {
+		rt.endBerserkForLoadingDeferred(job.division, c)
+	}
 	previousPets := rt.relocateReturningPet(job.division, c, destination)
-	hold.mark("unload")
+	hold.Mark("unload")
 	packets, accepted := rt.deps.ReentryPackets(job.division, job.name)
-	hold.mark("reentry")
+	hold.Mark("reentry")
 	clear := teleportState(c, 0)
 	if !accepted || len(packets) == 0 || packets[0].NativeOpcode != enterworld.OpcodeResetClient {
 		if arrival.world != currentWorld {
@@ -701,10 +763,11 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	rt.ClearCombatIntent(job.division, job.name)
 	rt.clearSkillFinalizes(job.division, job.name)
 	rt.clearCompoundJob(compoundKey{job.division, job.name})
-	hold.mark("settle")
+	hold.Mark("settle")
 	corpses, corpseDespawns := rt.retireCompanionCorpsesDeferred(job.division, c)
 	frames := append(missionReentryFrames(packets), corpses...)
 	frames = append(frames, rt.petArrivalFrames(job.division, c)...)
+	frames = append(frames, rt.fortressEntryFrames(job.division, c)...)
 	frames = append(frames, headActor...)
 	frames = append(frames, headPublic...)
 	// Only the body status is replayed here; read it under the door
@@ -712,7 +775,7 @@ func (rt *Runtime) completeReturnScroll(job pendingReturn, now int64, hold *hold
 	if _, _, bodyStatus := rt.characterLifeState(job.division, c); bodyStatus != 0 {
 		frames = append(frames, bodyStatusFrame(enterworld.ObjectIDForCharacter(c), bodyStatus))
 	}
-	hold.mark("frames")
+	hold.Mark("frames")
 	return frames, append(append(corpseDespawns, clear, wire.Frame{Opcode: wire.OpObjectSourceCorrection, Payload: wire.ObjectSourceCorrection{Gid: enterworld.ObjectIDForCharacter(c), Position: wire.Position{RegionID: destination.RegionID, X: float32(destination.X), Y: float32(destination.Y), Z: float32(destination.Z), Heading: destination.Angle}}.Encode()}), headPublic...)
 }
 

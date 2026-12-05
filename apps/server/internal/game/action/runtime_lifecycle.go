@@ -49,6 +49,8 @@ func (rt *Runtime) MonsterActionTickHook() simulation.TickHook {
 		defer rt.endTickSnapshots()
 		if rt.Monsters != nil {
 			rt.Monsters.AdvanceSummons(nowMs)
+			rt.Monsters.AdvanceMonsterStackingEffects(nowMs)
+			rt.Monsters.AdvanceMonsterVitals(nowMs)
 		}
 		out := rt.retireMonsterSelfEffects(nowMs)
 		out = append(out, rt.advanceMonsterCasts(nowMs)...)
@@ -148,15 +150,21 @@ func (rt *Runtime) TickHook() simulation.TickHook {
 		frames("advanceSiegeCorpses", rt.advanceSiegeCorpses)
 		frames("drainStructureDeaths", rt.drainStructureDeaths)
 		step("advanceFortressStructures", func() { rt.advanceFortressStructures(nowMs) })
+		frames("advanceFortressStructurePulses", rt.advanceFortressStructurePulses)
+		step("advanceFortressStructureAppearances", func() { rt.advanceFortressStructureAppearances() })
+		frames("advanceFortressStructureAuras", rt.advanceFortressStructureAuras)
 		step("advanceFortressRosters", func() { rt.advanceFortressRosters(nowMs) })
 		step("advanceFortressForges", func() { rt.Fortresses.AdvanceItemForges(nowMs) })
 		step("advanceGuildVotes", func() { rt.advanceGuildVotes(nowMs) })
 		step("advanceHalloweenWaves", rt.advanceHalloweenWaves)
 		step("advanceWinterMissions", rt.advanceWinterMissions)
-		step("advancePandoraBoxes", rt.advancePandoraBoxes)
+		frames("drainWinterGauge", rt.drainWinterGauge)
+		frames("advancePandoraBoxes", rt.advancePandoraBoxes)
 		frames("advanceEventGroups", rt.advanceEventGroups)
 		frames("advanceWeather", rt.advanceWeather)
 		frames("advanceRoc", rt.advanceRoc)
+		step("advanceTempleSanctums", func() { rt.advanceTempleSanctums(nowMs) })
+		frames("advanceTombGate", rt.advanceTombGate)
 		// Retirement is presentation-only. Reward state was already committed
 		// by the fatal hit, while the zero-HP source remains resolvable through
 		// the authored death-animation completion.
@@ -164,6 +172,7 @@ func (rt *Runtime) TickHook() simulation.TickHook {
 		if rt.Monsters != nil {
 			step("ExpireMonsterLifetimes", func() { rt.Monsters.ExpireMonsterLifetimes(nowMs) })
 		}
+		step("advanceSiegeObjects", func() { rt.advanceSiegeObjects(nowMs) })
 		step("retireMonsterCriticals", rt.retireMonsterCriticals)
 		if rt.Monsters != nil {
 			step("AdvancePopulation", func() { rt.Monsters.AdvancePopulation(nowMs) })
@@ -179,6 +188,7 @@ func (rt *Runtime) TickHook() simulation.TickHook {
 		step("openSkillCastOwnerSnapshot", func() { openActionOwners = rt.openSkillCastOwnerSnapshot() })
 		frames("advanceBerserk", rt.advanceBerserk)
 		frames("advanceSpirits", rt.advanceSpirits)
+		frames("advanceBalloons", rt.advanceBalloons)
 		frames("advancePlayerAggressions", rt.advancePlayerAggressions)
 		frames("advanceBattleStates", rt.advanceBattleStates)
 		frames("drainSkillFinalizes", rt.drainSkillFinalizes)
@@ -242,6 +252,12 @@ func (rt *Runtime) TickHook() simulation.TickHook {
 		step("retireActionSessions", func() { out = append(out, rt.retireActionSessions()...) })
 		frames("advanceFlagWar", rt.advanceFlagWar)
 		frames("advanceFlagWarMatches", rt.advanceFlagWarMatches)
+		// Port-only (#3648): the Styria Clash schedule and matches;
+		// a nil step while SRO_STYRIA_CLASH is off.
+		frames("advanceStyriaClash", rt.advanceStyriaClash)
+		// Port-only (#3910): the Battle Arena windows' notices; a nil
+		// step while SRO_BATTLE_ARENA is off.
+		frames("advanceBattleArena", rt.advanceBattleArena)
 		// After every step that can change a monster's HP or status, so
 		// the vitals a holder receives carry this tick's changes
 		// (monstervitals.go).
@@ -565,7 +581,7 @@ func (rt *Runtime) sealTickPrivate(in []simulation.DivisionFrames) []simulation.
 		publish := rt.CaptureObjectFrames(routed.DivisionID, simulation.PlayerObjectID(routed.OnlyCharacterID))
 		frames := make([]wire.Frame, len(routed.Frames))
 		for j, frame := range routed.Frames {
-			frames[j] = wire.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, Scope: frame.Scope}
+			frames[j] = wire.Frame{Opcode: frame.Opcode, Payload: frame.Payload, Current: frame.Current, OnceKey: frame.OnceKey, Scope: frame.Scope}
 		}
 		out[i] = simulation.DivisionFrames{DivisionID: routed.DivisionID, Deliver: func() {
 			if publish != nil {
@@ -623,15 +639,24 @@ func (rt *Runtime) ForgetCharacter(divisionID, characterName string) {
 ================
 ForgetCharacterSession
 
-Reject teardown from an owner displaced by a newer logical session. Socket
-resume keeps the same session and never calls this.
+Reject teardown from an owner displaced by a newer logical session, and hand
+the character back to a displaced session that is still open when its
+replacement retires first (#4780). Socket resume keeps the same session and
+never calls this.
 ================
 */
 func (rt *Runtime) ForgetCharacterSession(divisionID, characterName string, session uint64) {
 	unlock := rt.lockDivision(divisionID)
 	defer unlock()
-	if owner, exists := rt.characterAdmissions.Load(simulation.WorldKey(divisionID, characterName)); exists {
-		if owner.(populationAdmission).session != session {
+	key := simulation.WorldKey(divisionID, characterName)
+	if value, exists := rt.characterAdmissions.Load(key); exists {
+		owner := value.(populationAdmission)
+		if owner.session != session {
+			rt.settleDisplacedClose(key, owner, session)
+			return
+		}
+		if len(owner.displaced) > 0 {
+			rt.handBackAdmission(divisionID, characterName, owner)
 			return
 		}
 		rt.forgetCharacterLocked(divisionID, characterName)
@@ -663,6 +688,7 @@ func (rt *Runtime) forgetCharacterLocked(divisionID, characterName string) {
 	rt.jobActivations.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.berserkActors.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.spiritActors.Delete(simulation.WorldKey(divisionID, characterName))
+	rt.balloonActors.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.battleActors.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.aggressionActors.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.gmSpeeds.Delete(simulation.WorldKey(divisionID, characterName))
@@ -724,6 +750,7 @@ func (rt *Runtime) forgetCharacterLocked(divisionID, characterName string) {
 	rt.retirePetShields(divisionID, characterName)
 	rt.forgetRecoverySession(divisionID, characterName)
 	rt.forgetSookArena(divisionID, characterName)
+	rt.battleArenaLogoutLeave(divisionID, characterName)
 	rt.Worlds.Forget(simulation.WorldKey(divisionID, characterName))
 	rt.groundApproachStops.Delete(simulation.WorldKey(divisionID, characterName))
 	rt.Pending.Clear(grounditem.PendingKey(divisionID, characterName))

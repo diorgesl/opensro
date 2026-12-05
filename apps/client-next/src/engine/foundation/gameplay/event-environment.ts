@@ -98,6 +98,26 @@ export function debugWeather( state: EventEnvironment, mode: 1 | 2 | 3 | undefin
 	return { ...state, server, effective: derivedEffective( state.groups, server, null ) };
 }
 
+/*
+================
+releaseDebugWeather
+
+Port-only, not native: a GM's /WEATHER the server accepts (its OK reply,
+gm-command.ts gmReply weatherSet) drops the console's weather hold, so
+the server's weather it asked for is drawn. The server's SRO_GM_WEATHER
+(default off, native) gates it: off, every /WEATHER is refused and the
+native hold stands.
+Natively a console /rain or /snow holds until a console /clear and
+discards every 0x3BDE meanwhile; with the port's server command beside
+it, a forgotten /rain made /WEATHER look broken (2026-11-28). The
+server slot keeps its last word; the next 0x3BDE refreshes it.
+================
+*/
+export function releaseDebugWeather( state: EventEnvironment ): EventEnvironment {
+	if ( !state.debug ) return state;
+	return { ...state, debug: null, effective: derivedEffective( state.groups, state.server, null ) };
+}
+
 // CHRISTMAS_EVENT_GROUP is the native Christmas event's group (the
 // stolen socks): its notice and its snow. CAROL_MUSIC_MODE is the music
 // manager's carol mode (8F7A43, event_carol_0%d.ogg).
@@ -112,16 +132,18 @@ const TOWN_CAROLS_EVENT_GROUP = 2006;
 export const TOWN_CAROL_MUSIC_MODE = 4;
 // CAROL_TOWN_PROFILES are the ambient profiles (effectenvsnd.txt) of the
 // towns whose squares play the carols: Jangan, Donwhang, Hotan,
-// Samarkand, Constantinople and Alexandria (the later client's profile,
-// present when the shard carries it). The fortress and field profiles
-// beside them keep their own music.
+// Samarkand, Constantinople, and Alexandria and Baghdad (the later
+// client's profiles, present when the shard carries them) - every city
+// the Christmas decoration layer dresses. The fortress, field and
+// dungeon profiles beside them keep their own music.
 const CAROL_TOWN_PROFILES: readonly string[] = [
 	"장안",
 	"돈황",
 	"호탄",
 	"사마르칸트",
 	"콘스탄티노플",
-	"알렉산드리아"
+	"알렉산드리아",
+	"바그다드"
 ] as const;
 
 /*

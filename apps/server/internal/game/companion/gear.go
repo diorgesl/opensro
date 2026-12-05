@@ -5,7 +5,7 @@ gear.go - pet equipment: blue options, drop rolls and the modifier sum
 
 Port-only, not native (petdesign.json: Gear, Degrees,
 Affixes). One gear family is worn by every pet in three slots (collar,
-harness, charm), degrees 1-9, dropped by monsters only. Rolls follow
+harness, charm), degrees 1-10, dropped by monsters only. Rolls follow
 Diablo 2: normal (no blue), magic (1-2) or rare (3-6), capped by degree.
 Each degree owns its odds; one affix per group; an affix tier may roll when its
 minimum degree is at most the item's, picked by weight. A blue option is
@@ -185,13 +185,12 @@ type Modifiers struct {
 
 /*
 ================
-ModifiersFor
+gearModifiersFor
 
-The always-on modifiers: worn gear and the stat passives. Conditional
-passives (Execute, Shatter, Bloodlust, ...) are read at the strike.
+Worn gear is evaluated before passives since it can satisfy book prerequisites.
 ================
 */
-func ModifiersFor(p *domain.CharacterCOS) Modifiers {
+func gearModifiersFor(p *domain.CharacterCOS) Modifiers {
 	var m Modifiers
 	pet := PetKind(p.Codename)
 	for slot, g := range p.Training.Gear {
@@ -211,8 +210,20 @@ func ModifiersFor(p *domain.CharacterCOS) Modifiers {
 			}
 		}
 	}
+	return m
+}
+
+/*
+================
+ModifiersFor
+
+The always-on modifiers from worn gear and active stat passives.
+================
+*/
+func ModifiersFor(p *domain.CharacterCOS) Modifiers {
+	m := gearModifiersFor(p)
 	for row := ActiveRowCount; row < RowCount; row++ {
-		s, ok := SlottedPassive(p, row)
+		s, ok := slottedPassive(p, row, m)
 		if !ok {
 			continue
 		}

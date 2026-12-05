@@ -13,13 +13,14 @@ CPSCharacterSelect::SCharacterInfo, runs 8EAA90 and its 8EA960.
 import type { CharacterActor } from "@/engine/contracts/character";
 import type { CreationSnapshot } from "@/engine/contracts/frontend";
 import type { Renderer } from "@/engine/contracts/runtime";
-import type { CharacterRecord } from "@/engine/contracts/session";
+import type { CharacterRecord, SuitRuleFlags } from "@/engine/contracts/session";
 import {
 	assembleEquipmentAppearance,
 	wornItemsFromList,
 	type DressCatalog
 } from "@/engine/foundation/animation/equipment-appearance";
 import { defaultWearFrozen } from "@/engine/foundation/animation/default-wear-policy";
+import type { FrameClocks } from "@/engine/foundation/animation/actor-clock";
 import type { createModelEmission } from "@/engine/foundation/animation/model-emission";
 import type { ModelParticle } from "@/engine/foundation/animation/model-particles";
 import { advanceBodyShape, bodyVolumeIndex, type BodyShapeBlend } from "@/engine/foundation/animation/body-shape";
@@ -75,6 +76,10 @@ interface DockPreviewFrame {
 	readonly preview?: CreationSnapshot | null;
 	readonly lizard: boolean;
 	readonly nativeServerName?: string;
+	// The shard's port-only suit-look rules as the roster published them;
+	// absent is native. A roster character is dressed exactly as the
+	// world dresses it (#4128).
+	readonly suitRules?: SuitRuleFlags;
 }
 
 /*
@@ -86,7 +91,7 @@ The fields this phase borrows from the shared presentation output owner.
 */
 type DockPreviewOutput = Pick<
 	PresentationOutput,
-	"previewReady" | "dockReady" | "displayed" | "failure" | "failureCause" | "cameraTarget"
+	"previewReady" | "dockReady" | "displayed" | "displayedClocks" | "failure" | "failureCause" | "cameraTarget"
 >;
 
 /*
@@ -116,7 +121,7 @@ export function createDockPreview( owners: DockPreviewOwners ) {
 		================
 		*/
 		step( frame: DockPreviewFrame, output: DockPreviewOutput, published: DockPreviewCatalog ) {
-			const { seconds, dock, preview, lizard, nativeServerName } = frame;
+			const { seconds, dock, preview, lizard, nativeServerName, suitRules } = frame;
 			output.previewReady = false;
 			output.dockReady = false;
 			if ( !preview ) {
@@ -169,7 +174,12 @@ export function createDockPreview( owners: DockPreviewOwners ) {
 							ownerless: true,
 							committedWear: oldWear?.resource === resource ? oldWear.keys : [],
 							freezeWear: freeze,
-							enchantSparks
+							enchantSparks,
+							// The shard's port-only suit-look rules, as the
+							// roster published them: the dock dresses a
+							// suited character exactly as the world does.
+							jobSuitHidesArmor: suitRules?.jobSuitHidesArmor === true,
+							moonlitThiefSuit: suitRules?.moonlitThiefSuit === true
 						} );
 						const parts = assembly.parts, wear = assembly.defaultWear;
 						if ( !resource.previewGlb || !resource.previewClips ) {
@@ -362,8 +372,19 @@ export function createDockPreview( owners: DockPreviewOwners ) {
 					} );
 				}
 				output.displayed = new Map( actors.map( actor => [ actor.gid, actor ] ) );
+				// The preview's own frame table: kept particles publish their
+				// time here, and the renderer reads it with the actors.
+				const clocks: FrameClocks = new Map();
+				output.displayedClocks = clocks;
 				actors.push(
-					...modelEmission.step( glowHolders, seconds, resources.ready, CHARACTER_ACTORS - actors.length )
+					...modelEmission.step(
+						glowHolders,
+						seconds,
+						resources.ready,
+						CHARACTER_ACTORS - actors.length,
+						undefined,
+						clocks
+					)
 				);
 				actors.push(
 					...scenery.step(
@@ -374,7 +395,7 @@ export function createDockPreview( owners: DockPreviewOwners ) {
 					)
 				);
 				output.cameraTarget = null;
-				renderer.setCharacterActors( actors );
+				renderer.setCharacterActors( actors, undefined, clocks );
 				resources.retainWanted( actors.map( actor => actor.model ) );
 				return true;
 			}

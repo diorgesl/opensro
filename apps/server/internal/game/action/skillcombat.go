@@ -68,10 +68,7 @@ func (rt *Runtime) skillCastPostureBlocked(
 	if character == nil || rt.Worlds == nil {
 		return true
 	}
-	world := rt.Worlds.Snapshot(
-		simulation.WorldKey(divisionID, character.Name),
-		func() simulation.WorldState { return simulation.SeedWorldState(character) },
-	)
+	world := rt.liveWorld(simulation.WorldKey(divisionID, character.Name), character, nowMs)
 	// A knocked-down player's commands wait out its hold (motion 8).
 	return world.Sitting || nowMs < world.PostureTransitionUntilMs || rt.playerCastBlocked(divisionID, character.Name) ||
 		rt.PlayerKnockedDown(divisionID, character.Name, nowMs)
@@ -97,13 +94,14 @@ func (rt *Runtime) acceptSkillCast(
 	character *enterworld.Character,
 	snapshot *enterworld.Character,
 	cast wire.SkillAction,
+	nowMs int64,
 ) OpResult {
 	result, _ := rt.acceptSkillCastAt(
 		divisionID,
 		character,
 		snapshot,
 		cast,
-		rt.Now().UnixMilli(),
+		nowMs,
 		rt.handlerDoors(),
 	)
 	return result
@@ -211,8 +209,12 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 
 	skillSource := rt.deps.SkillData()
 	// A transformed player's strike is the monster's skill, never learned.
+	// Operator rows (enterworld.SkillUsable) are not admitted here: the one
+	// operator row ships as a field, which never reaches the executor.
 	transformStrike := rootID == 0 && cast.ActionId != 0 && cast.ActionId == rt.transformAttackSkill(snapshot)
-	if skillSource == nil || (rootID == 0 && !transformStrike && !enterworld.SkillLearned(snapshot, cast.ActionId)) {
+	// An item's cast (the fortress shock bomb) releases its unlearned skill.
+	itemSkill := rootID == 0 && rt.itemSkillCast(divisionID, snapshot.Name, cast.ActionId)
+	if skillSource == nil || (rootID == 0 && !transformStrike && !itemSkill && !enterworld.SkillLearned(snapshot, cast.ActionId)) {
 		return OpResult{}, skillCastRefused
 	}
 	skill, known := skillSource.SkillByID(cast.ActionId)
@@ -221,7 +223,7 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 	if !basic {
 		var refusal string
 		if rootID == 0 {
-			_, _, refusal = rt.resolveOffensiveSkill(snapshot, cast.ActionId)
+			_, _, refusal = rt.resolveItemOffensiveSkill(snapshot, cast.ActionId, itemSkill)
 		} else {
 			_, _, refusal = rt.resolveOffensiveStage(snapshot, rootID, cast.ActionId)
 		}
@@ -232,7 +234,7 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 	}
 	actionLifecycleMs, actionLifecyclePinned := skill.ActionLifecycleMs()
 	if !known || ((!skill.CombatPinned || !skill.Attack.Present) && !skill.TimedEffect.Periodic.Pinned && !skill.Threat.Only && !skill.StatusCast && !skill.FixedDamage.Present && !skill.LifeSteal.Present && !skill.HostileDebuff.Pinned) ||
-		!actionLifecyclePinned || actionLifecycleMs == 0 && !skill.PositionEffect.Charge ||
+		!actionLifecyclePinned || actionLifecycleMs == 0 && !skill.PositionEffect.Charge && !skill.StatusCast ||
 		!skill.TargetRequired || (!basic && !advanced) {
 		return OpResult{}, skillCastRefused
 	}
@@ -273,8 +275,13 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 	if code := temptationTargetRefusal(skill, target); code != 0 {
 		return offensiveRefusal(code), skillCastRefused
 	}
-	if code := rt.jobMonsterTargetRefusal(snapshot, target); code != 0 {
+	if code := rt.monsterTargetRefusal(divisionID, snapshot, target, nowMs); code != 0 {
 		return offensiveRefusal(code), skillCastRefused
+	}
+	// Port-only, not native (SRO_STR_INT_UNIQUES): the copy's refusal reaches
+	// the client as an ordinary attack refusal, as a job monster's does.
+	if uniqueVariantRefused(snapshot, target) {
+		return offensiveRefusal(0x3006), skillCastRefused
 	}
 	if d := skill.TimedEffect.Periodic; d.Pinned {
 		code := rt.periodicEffects.Refusal(linkedpulse.Effect{Division: divisionID,
@@ -312,6 +319,10 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 		if code := rt.structureAttackRefusal(divisionID, snapshot, target, skill.ID, nowMs); code != 0 {
 			return offensiveRefusal(code), skillCastRefused
 		}
+	}
+	// A flag takes only the weapon's basic attack (siege_object_attack.go).
+	if code := rt.siegeFlagSkillRefusal(divisionID, snapshot, target, skill.ID); code != 0 {
+		return offensiveRefusal(code), skillCastRefused
 	}
 	if code := rt.skillAdmission(divisionID, snapshot, skill, nowMs, struck, release, mask); code != 0 {
 		return offensiveRefusal(code), skillCastRefused
@@ -355,6 +366,8 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 		return rt.installPeriodicCast(periodicCast{division: divisionID, character: character,
 			snapshot: snapshot, skill: skill, cast: cast, target: primary, attacker: attacker, now: nowMs, release: release, doors: doors})
 	}
+	wolf, _ := rt.wolfCompanion(divisionID, character, 0, nowMs)
+	attacker = wolfOwnerBloodStats(wolf, target.Gid, attacker)
 	formulas := make([]combat.Result, 0, skill.Attack.ImpactCount)
 	if skill.Threat.Only {
 		return rt.releaseTaunt(tauntCast{division: divisionID, character: character, snapshot: snapshot,
@@ -439,6 +452,7 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 	var battleFrames []wire.Frame
 	var tuning, stolen wire.Frame
 	var refusal uint16
+	deferred := rt.beginPlayerDeferred(divisionID, character, skill, nowMs)
 	{
 		// Character ammo and monster HP move under the same per-division lock
 		// and the same character authority closure. Validation is read-only;
@@ -463,12 +477,13 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 			if len(committed) == 0 {
 				return false
 			}
+			rt.creditStoneHit(divisionID, character, target, committed)
 			if release == nil {
 				rt.startSkillCast(divisionID, character, skill, nowMs)
 			}
 			battleFrames = rt.enterBattleState(divisionID, character, nowMs)
 			if consumeAmmo {
-				ammo = applyAmmunitionDebit(character, debit)
+				ammo = applyAmmunitionDebit(character, debit, rt.ammoReloadsSmallest(character))
 			}
 			if advanced {
 				rt.commitOffensivePhaseCost(divisionID, character, skill, cost, nowMs, release != nil)
@@ -491,6 +506,9 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 				settlement = rt.settleStrikeFatal(divisionID, character, roster, canKill, committed[len(committed)-1], monsterPose, nowMs)
 				killProgressionFrames, killDrops = settlement.actorFrames, settlement.drops
 			}
+			// The swing has landed: a caster that queued a deferred vital
+			// instruction at engage takes it now (playerdeferred.go).
+			deferred.applyInDoor(character)
 			return true
 		}) {
 			if refusal != 0 {
@@ -499,6 +517,12 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 			return OpResult{}, skillCastRefused
 		}
 	}
+	deferred.commitLatch()
+	// The strike door has closed: a sharing kill's deferred fan-out
+	// runs now, before the kill's frames are composed (#4883).
+	rt.settleQuestKillShares(divisionID, &settlement)
+	rt.trackAchievementKills(divisionID, &settlement)
+	killProgressionFrames, killDrops = settlement.actorFrames, settlement.drops
 	finalImpact := committed[len(committed)-1]
 	if skill.PositionEffect.Charge {
 		rt.bindResidentRegion(simulation.WorldKey(divisionID, character.Name), nowMs)
@@ -529,12 +553,12 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 			CasterGid: enterworld.ObjectIDForCharacter(snapshot), InstanceToken: instanceToken}, target.Gid, impacts, travel.point)
 	}
 	success := wire.SkillCastSingleTargetResultFrame(wireResult)
-	closeAt := nowMs + int64(actionLifecycleMs) - int64(skill.ActionDurationMs) + rt.wolfHowlActionMs(divisionID, snapshot, skill.ActionDurationMs)
+	closeAt := nowMs + int64(actionLifecycleMs) - int64(skill.ActionDurationMs) + rt.wolfHowlActionMs(divisionID, snapshot, skill.ActionDurationMs, basic)
 	if release == nil {
 		rt.queueSkillFinalize(divisionID, snapshot.Name, enterworld.ObjectIDForCharacter(snapshot), nowMs+int64(skill.ActionCastingTimeMs), wire.SkillCastReleaseFrame(instanceToken, target.Gid))
 	} else {
 		success = wire.SkillCastReleaseResultFrame(wireResult)
-		closeAt = nowMs + rt.wolfHowlActionMs(divisionID, snapshot, skill.ActionDurationMs)
+		closeAt = release.castCloseAtMs(nowMs, skill.ActionCastingTimeMs, rt.wolfHowlActionMs(divisionID, snapshot, skill.ActionDurationMs, basic))
 	}
 	if skill.ActionHandler == enterworld.SkillActionProjectile {
 		flight := projectileFlightMs(playerPose, targetAt, skill.ProjectileSpeed)
@@ -630,11 +654,19 @@ func (rt *Runtime) acceptSkillStagePhaseAt(divisionID string, character, snapsho
 	// its burst like the other damage-application state changes.
 	actorFrames = append(actorFrames, battleFrames...)
 	broadcastFrames = append(broadcastFrames, battleFrames...)
+	deferredPublic, deferredPrivate := deferred.frames()
+	actorFrames = append(actorFrames, deferredPublic...)
+	broadcastFrames = append(broadcastFrames, deferredPublic...)
+	actorFrames = append(actorFrames, deferredPrivate...)
+	privateFrames = append(privateFrames, deferredPrivate...)
 	rt.transferSookDamage(sookTransferHit{division: divisionID, character: character, at: targetAt, impacts: committed, now: nowMs})
 	if rootID == 0 {
 		for _, impact := range committed {
 			if impact.Damage > 0 {
 				rt.penguinOwnerHit(divisionID, character, skill, []monster.Instance{target}, formulas, nowMs)
+				if wolf.state != nil {
+					rt.wolfBloodAttack(wolf, wolfBloodOwner, target.Gid)
+				}
 				rt.wolfExecuteAttack(divisionID, character, 0, 1, []uint32{target.Gid}, nowMs)
 				break
 			}

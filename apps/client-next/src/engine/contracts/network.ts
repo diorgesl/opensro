@@ -54,7 +54,10 @@ export interface NetworkOwner {
 	// report to the transport's session log lines (#2558). Undefined
 	// before the first WELCOME.
 	transportSessionId(): string | undefined;
-	connect( url: string, admission: string, resume?: Uint8Array ): void;
+	// edgeRoute: the Agent advertised a route (a path) that the web edge
+	// serving the client proxies over HTTP, not a transport host. Such an
+	// edge carries no QUIC, so the connect skips WebTransport for the socket.
+	connect( url: string, admission: string, resume?: Uint8Array, edgeRoute?: boolean ): void;
 	// Experimental (#1448): attempt WebTransport (QUIC) before the socket
 	// on connect, the socket the fallback when the path fails. Applies
 	// from the next connect; off is the socket alone.
@@ -63,7 +66,7 @@ export interface NetworkOwner {
 	// False retains this frame and its successors while admission awaits data.
 	drain( consume: ( frame: WireFrame ) => boolean | void ): void;
 	disconnect(): void;
-	enterWorld( division: string, character: string, token: string ): void;
+	enterWorld( division: string, character: string, token: string, sessionConstants: string ): void;
 	// Frames journaled since the last take (epoch ms, direction, opcode,
 	// bytes per frame), or null; the bug report's network.json.
 	takeJournal(): Float64Array | null;
@@ -150,6 +153,21 @@ export const DEGRADED_CODES_PER_SESSION = 16;
 export const INCIDENT_DUMP_BYTES = 512;
 // The Agent's bound on the message length.
 export const INCIDENT_MESSAGE_LENGTH = 500;
+// The incident codes of an uncaught failure: ours, or one whose stack ran
+// only code the page did not load (journal.ts UncaughtFailure.foreign).
+export const UNCAUGHT_ERROR_CODE = "uncaught_error";
+export const FOREIGN_UNCAUGHT_ERROR_CODE = "foreign_uncaught_error";
+
+/*
+================
+uncaughtIncidentCode
+
+The incident code an uncaught failure files under.
+================
+*/
+export function uncaughtIncidentCode( failure: { readonly foreign: boolean; } ): string {
+	return failure.foreign ? FOREIGN_UNCAUGHT_ERROR_CODE : UNCAUGHT_ERROR_CODE;
+}
 
 // A missing movement receipt invalidates prediction; the session must resume
 // through fresh server state without replaying the unacknowledged command.

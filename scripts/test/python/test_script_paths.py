@@ -11,7 +11,8 @@ forgets `import script_paths` fails by name instead of by file order.
 
 ===========================================================================
 """
-import script_paths  # noqa: F401  (puts scripts/ and its build folders on sys.path, #3410)
+import script_paths  # noqa: F401  (puts scripts/ on sys.path, #3410)
+import pk2_fixture
 import subprocess
 import sys
 import unittest

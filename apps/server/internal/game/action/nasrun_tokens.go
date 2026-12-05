@@ -3,7 +3,8 @@
 
 nasrun_tokens.go - Devil's Spirit tokens paid in a unique's settlement
 
-Port-only, not native (#3456 step 3a), on with SRO_NASRUN. The rules are
+Port-only, not native (#3456 step 3a), on with both SRO_NASRUN and
+SRO_NASRUN_UNIQUE_DROPS. The rules are
 game/nasrun/tokens.go; this file decides who earns and writes the award.
 Off, the default, is native: no kill pays a token and nothing is sent.
 
@@ -54,7 +55,10 @@ type nasrunTokenEarner struct {
 nasrunTokenEarners
 
 The eligible contributors of a unique's kill, one per account, in a
-stable order (damage, then GID). Inferred, as no source has the rule (the
+stable order (damage, then GID), and apart from them the present
+contributors the level band leaves out, in the same order: the band
+stays (the owner's decision, #4828), so the lucky drops tell those
+why no roll happened for them. Inferred, as no source has the rule (the
 owner's "present near the unique and dealt damage, one award per account
 per kill, within the unique's level band"):
 
@@ -68,7 +72,7 @@ per kill, within the unique's level band"):
 
 ================
 */
-func (rt *Runtime) nasrunTokenEarners(division string, roster rewardRoster, impact simulation.MonsterDamageResult, at simulation.Spawn, now int64) []nasrunTokenEarner {
+func (rt *Runtime) nasrunTokenEarners(division string, roster rewardRoster, impact simulation.MonsterDamageResult, at simulation.Spawn, now int64) (earners []nasrunTokenEarner, bandSkipped []nasrunTokenEarner) {
 	world := uint32(impact.Population.ID)
 	damage := make(map[uint32]uint32, len(impact.Contributions))
 	for _, row := range impact.Contributions {
@@ -81,10 +85,11 @@ func (rt *Runtime) nasrunTokenEarners(division string, roster rewardRoster, impa
 			continue
 		}
 		c := a.character
-		if !nasrun.WithinTokenBand(rewardLevel(c), int64(impact.Instance.Ref.Level)) {
+		if !withinPartyRewardRange(at, rt.rewardActorPose(division, a, now)) {
 			continue
 		}
-		if !withinPartyRewardRange(at, rt.rewardActorPose(division, a, now)) {
+		if !nasrun.WithinTokenBand(rewardLevel(c), int64(impact.Instance.Ref.Level)) {
+			bandSkipped = append(bandSkipped, nasrunTokenEarner{gid: gid, character: c, damage: dealt})
 			continue
 		}
 		key := c.AccountID
@@ -97,17 +102,30 @@ func (rt *Runtime) nasrunTokenEarners(division string, roster rewardRoster, impa
 			best[key] = earner
 		}
 	}
-	earners := make([]nasrunTokenEarner, 0, len(best))
+	earners = make([]nasrunTokenEarner, 0, len(best))
 	for _, earner := range best {
 		earners = append(earners, earner)
 	}
+	orderNasrunEarners(earners)
+	orderNasrunEarners(bandSkipped)
+	return earners, bandSkipped
+}
+
+/*
+================
+orderNasrunEarners
+
+The roster's stable order, damage then GID, for the earners and for
+the contributors the band leaves out alike.
+================
+*/
+func orderNasrunEarners(earners []nasrunTokenEarner) {
 	sort.Slice(earners, func(i, j int) bool {
 		if earners[i].damage != earners[j].damage {
 			return earners[i].damage > earners[j].damage
 		}
 		return earners[i].gid < earners[j].gid
 	})
-	return earners
 }
 
 /*
@@ -116,22 +134,26 @@ payNasrunTokensInsideDoor
 
 Pays each eligible contributor of a fatal unique hit and returns the
 notices: the actor's travel on the reply, the others' as recipient
-frames. A GM-spawned unique is conjured, not hunted, and pays nothing,
+frames. The owner's codename table (nasrun.UniqueTokens) alone names
+the paying uniques, at either grade: Black Snake is a grade-8 boss on
+its hard list (#4921), and a monster outside it pays nothing. A
+GM-spawned unique is conjured, not hunted, and pays nothing,
 as for the seal board; an arena kill pays nothing either.
 ================
 */
 func (rt *Runtime) payNasrunTokensInsideDoor(division string, actor *enterworld.Character, roster rewardRoster, impact simulation.MonsterDamageResult, at simulation.Spawn, arena bool, now int64) ([]wire.Frame, []RecipientFrames) {
-	if !rt.NasrunTokens || arena || !impact.Fatal || impact.Instance.GMSpawned || impact.Instance.Rarity()&15 != uniqueRarityGrade {
+	if !rt.NasrunTokens || arena || !impact.Fatal || impact.Instance.GMSpawned {
 		return nil, nil
 	}
-	award := nasrun.UniqueTokens(impact.Instance.Ref.Codename)
+	award := nasrun.UniqueTokens(impact.Instance.Ref.BaseCodename())
 	if award == 0 {
 		return nil, nil
 	}
 	today := nasrun.TokenDay(time.UnixMilli(now).UTC())
+	earners, _ := rt.nasrunTokenEarners(division, roster, impact, at, now)
 	var actorFrames []wire.Frame
 	var others []RecipientFrames
-	for _, earner := range rt.nasrunTokenEarners(division, roster, impact, at, now) {
+	for _, earner := range earners {
 		c := earner.character
 		grant := nasrun.GrantTokens(c.NasrunTokens, c.NasrunTokenDay, c.NasrunTokenDayCount, award, today)
 		if grant.Granted == 0 {

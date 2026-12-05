@@ -140,8 +140,11 @@ export function particleProgram(
 	}
 	for ( const op of value ) {
 		if ( op.name === "SetPosition" || op.name === "SetVelocity" || op.name === "Force" ) {
+			// Each factory builds its opcode as base + flags: SetPosition 0x13
+			// (AFE2D0) owns 0x13..0x1E, twelve modes up to SetConePos's 0x1F, every
+			// one a distinct AF4410 handler; SetVelocity 0x3A and Force 0x42 own four.
 			const flags = op.flags ?? 0;
-			if ( !Number.isInteger( flags ) || flags < 0 || flags > (op.name === "SetPosition" ? 7 : 3) ) {
+			if ( !Number.isInteger( flags ) || flags < 0 || flags > (op.name === "SetPosition" ? 11 : 3) ) {
 				throw Error( "Invalid vector command flags" );
 			}
 			(result.vectors ??= []).push( {
@@ -320,6 +323,17 @@ function coneVector(
 }
 /*
 ================
+scaleVector
+
+An unturned authored length in the program's unit (ParticleGraphState unit).
+================
+*/
+function scaleVector( vector: ParticleVector, unit: number ): void {
+	if ( unit === 1 ) return;
+	for ( let i = 0; i < 3; i++ ) vector[i] = Math.fround( vector[i]! * unit );
+}
+/*
+================
 sampleParticle
 
 A program's birth sample (CRT draws from table after index) into out, and
@@ -332,7 +346,8 @@ export function sampleParticle(
 	table: Float32Array,
 	index: number,
 	transform: ArrayLike<number> | undefined,
-	out: ParticleSample
+	out: ParticleSample,
+	unit = 1
 ): number {
 	const position = out.position, velocity = out.velocity, scale = out.scale, at = out.at, cone = out.work;
 	for ( let i = 0; i < 3; i++ ) {
@@ -356,7 +371,9 @@ export function sampleParticle(
 				const x = position[at]!, y = position[at + 1]!, z = position[at + 2]!;
 				length = 0 + x * x + y * y + z * z;
 			} while ( length > 1 );
-			for ( let i = 0; i < 3; i++ ) position[at + i] = Math.fround( position[at + i]! * program.sphere[i]! );
+			for ( let i = 0; i < 3; i++ ) {
+				position[at + i] = Math.fround( position[at + i]! * program.sphere[i]! * unit );
+			}
 		}
 		if ( op === "SetGraphRandomScale" && program.scale ) {
 			index = (index + 1) % table.length;
@@ -371,6 +388,7 @@ export function sampleParticle(
 				true,
 				cone
 			);
+			if ( program.coneFlags !== 2 || !transform ) scaleVector( cone, unit );
 			for ( let i = 0; i < 3; i++ ) velocity[at + i] = cone[i]!;
 		}
 		if ( op === "ConeForce" && program.coneForce ) {
@@ -382,11 +400,13 @@ export function sampleParticle(
 				true,
 				cone
 			);
+			if ( program.coneForceFlags !== 2 || !transform ) scaleVector( cone, unit );
 			for ( let i = 0; i < 3; i++ ) velocity[at + i] = Math.fround( velocity[at + i]! + cone[i]! );
 		}
 		if ( op === "SetConePos" && program.conePos ) {
 			const turned = program.conePosFlags === 2 || program.conePosFlags === 7;
 			index = coneVector( program.conePos, table, index, turned ? transform : undefined, false, cone );
+			if ( !turned || !transform ) scaleVector( cone, unit );
 			if ( program.conePosFlags === 7 && transform ) {
 				for ( let i = 0; i < 3; i++ ) cone[i] = Math.fround( cone[i]! + transform[12 + i]! );
 			}

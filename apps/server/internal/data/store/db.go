@@ -75,7 +75,41 @@ CREATE TABLE IF NOT EXISTS mall_accounts (
 ) WITHOUT ROWID;
 `
 
-const dbSchema = mallAccountsSchema + marketSchema + accountStorageSchema + fortressSchema + allianceSchema + guildWarSchema + fortressItemForgeSchema + uniqueKillsSchema + economyLedgerSchema + economyBucketSchema + referralSchema + nameReservationsSchema + silkHistorySchema + tradeHistorySchema + caravanAgentSchema + `
+// mallEarnedSilkSchema is layout 15's wallet half (port-only, #4133):
+// the earned balance beside mall_accounts, whose silk column is granted
+// silk from this layout on. A wallet without a row here holds no earned
+// silk, so every balance that predates the split reads as granted, as
+// the migration rule requires - no existing row is rewritten.
+const mallEarnedSilkSchema = `
+CREATE TABLE IF NOT EXISTS mall_earned_silk (
+  account_id TEXT PRIMARY KEY,
+  earned_silk INTEGER NOT NULL CHECK (earned_silk BETWEEN 0 AND 4294967295)
+) WITHOUT ROWID;
+`
+
+// silkHistoryEarnedSchema is layout 15's history half: the earned part
+// of one silk_history row's silk charge, keyed by that row's seq. A use
+// or credit without a row here spent or granted no earned silk, so rows
+// recorded before the split read as all granted.
+const silkHistoryEarnedSchema = `
+CREATE TABLE IF NOT EXISTS silk_history_earned (
+  seq INTEGER PRIMARY KEY,
+  earned_silk INTEGER NOT NULL CHECK (earned_silk BETWEEN 0 AND 4294967295)
+);
+`
+
+// betaSilkProgressSchema is layout 16 (port-only, #4429): the hourly
+// beta silk clock's uncredited in-world time per account, so a GameWorld
+// restart resumes an unfinished hour instead of dropping it. An account
+// without a row has earned nothing toward its next credit.
+const betaSilkProgressSchema = `
+CREATE TABLE IF NOT EXISTS beta_silk_progress (
+  account_id TEXT PRIMARY KEY,
+  earned_ms INTEGER NOT NULL CHECK (earned_ms >= 0)
+) WITHOUT ROWID;
+`
+
+const dbSchema = mallAccountsSchema + mallEarnedSilkSchema + silkHistoryEarnedSchema + betaSilkProgressSchema + marketSchema + accountStorageSchema + fortressSchema + fortressSiegeObjectSchema + allianceSchema + guildWarSchema + fortressItemForgeSchema + uniqueKillsSchema + economyLedgerSchema + economyBucketSchema + itemLedgerSchema + grantDaySchema + referralSchema + nameReservationsSchema + silkHistorySchema + tradeHistorySchema + caravanAgentSchema + caravanEscortDaySchema + activityHonorSchema + guildGPHistorySchema + `
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -167,10 +201,15 @@ const (
 // guild-war tables for layout 7 and the fortress production table for
 // layout 8, the unique-kill record for layout 9, the economy ledger for
 // layout 10, the name-reservation table for layout 11, the silk-history
-// table for layout 12, the trade-history table for layout 13 and the AI
-// caravan memory and route-heat tables for layout 14 (authority_upgrade.go).
+// table for layout 12, the trade-history table for layout 13, the AI
+// caravan memory and route-heat tables for layout 14, the earned-silk
+// wallet and silk-history split tables for layout 15, the beta silk
+// hour-progress table for layout 16, the AI caravan escort-day
+// ledger for layout 17, the Activity Honor tables for layout 18 and
+// the fortress siege-object table for layout 19 and the guild GP
+// history table for layout 20 (authority_upgrade.go).
 // The release receiver runs it.
-const CurrentLayoutVersion = 14
+const CurrentLayoutVersion = 20
 
 /*
 ==================
@@ -345,8 +384,11 @@ type loadedDB struct {
 	mailboxes    map[string]map[int64][]domain.LetterRecord
 	guilds       map[string]map[int64]domain.GuildRecord
 	guildMembers map[string]map[int64][]domain.GuildMemberRecord
-	camps        map[string]map[int64]domain.TrainingCampRecord
-	campMembers  map[string]map[int64][]domain.TrainingCampMemberRecord
+	// guildGPHistory is layout 20's plane (#3917): a store loaded
+	// below it keeps the map empty.
+	guildGPHistory map[guildKey][]domain.GuildGPHistoryEntry
+	camps          map[string]map[int64]domain.TrainingCampRecord
+	campMembers    map[string]map[int64][]domain.TrainingCampMemberRecord
 	// nameReservations is layout 11's plane (name_reservation.go):
 	// division -> lower-cased name -> the reservation row.
 	nameReservations map[string]map[string]NameReservation

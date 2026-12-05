@@ -15,6 +15,7 @@ media; saving a new report drops the oldest ones first.
 */
 import type { BugReportField } from "@/engine/contracts/bug-report";
 import { zipStore, type ZipFile } from "@/engine/foundation/archive/zip";
+import { DEVICE_PHASES, DEVICE_START_STAGES } from "@/engine/foundation/rendering/device-start";
 import { MAX_ERROR_FRAMES, MOVEMENT_ERROR_CODES, REFUSAL_OTHER, REFUSAL_REASONS, UI_CONTROL_PREFIX } from "./journal";
 import {
 	GPU_TOKEN_PATTERN,
@@ -44,8 +45,25 @@ const SHARED_STORE_COUNTERS = [
 	"evictions",
 	"budget",
 	"rangeBytes",
-	"demandedBytes"
+	"demandedBytes",
+	"resets"
 ] as const;
+// The store's operations and failure reasons (AssetStoreOperation,
+// AssetStoreFailureReason): the only words lastFailure may carry.
+const SHARED_STORE_OPERATIONS = [ "open", "has", "read", "write", "remove" ] as const;
+// A finished download attempt's endings (AssetRequestTiming.outcome):
+// the only words a shared attempt record's outcome may carry.
+const SHARED_REQUEST_OUTCOMES = [ "ok", "stall", "http", "error" ] as const;
+const SHARED_STORE_REASONS = new Set( [
+	"timeout",
+	"suspended",
+	"queue-full",
+	"quota",
+	"too-large",
+	"unavailable",
+	"corrupt",
+	"other"
+] );
 const MIN_DIAGNOSTIC_BYTES = 4096;
 const MAX_USER_AGENT_LENGTH = 512;
 const SHARED_GAMEPLAY_FIELDS = [
@@ -65,6 +83,7 @@ const SHARED_GAMEPLAY_FIELDS = [
 	"targetPending",
 	"casts",
 	"castPrediction",
+	"predictionOutcomes",
 	"vitals",
 	"inventory",
 	"inventoryPending",
@@ -97,7 +116,10 @@ const SHARED_ENVIRONMENT_FIELDS = [
 	"canvas",
 	"network",
 	"replay",
-	"gpu"
+	"gpu",
+	"gpuAllocations",
+	"renderer",
+	"previousPage"
 ] as const;
 const SHARED_MOVEMENT_FIELDS = [
 	"version",
@@ -306,7 +328,23 @@ const TECHNICAL_FIELDS = new Set( [
 	"worldSequence",
 	"walkSpeed",
 	"runSpeed",
-	"animationRate"
+	"animationRate",
+	// The previous page's death certificate (#4545, page-lifetime.ts),
+	// with the GPU totals it died holding (gpu-allocations.ts).
+	"died",
+	"uptimeS",
+	"lastEntities",
+	"lastPhase",
+	"lastGpu",
+	"buffers",
+	"bufferBytes",
+	"textures",
+	"textureBytes",
+	"secondsSinceLastBeat",
+	"devicePhase",
+	"startStage",
+	"devicesStarted",
+	"deviceAgeMs"
 ] );
 const TECHNICAL_STRINGS: Readonly<Record<string, readonly string[]>> = {
 	kind: [
@@ -335,6 +373,22 @@ const TECHNICAL_STRINGS: Readonly<Record<string, readonly string[]>> = {
 	reason: [ "spawn", "input", "correction", "receipt", "native", "cast", "displacement", "death", "clear" ],
 	source: [ "native", "receipt", "server", "prediction", "cast", "pickup", "native-stop", "native-source" ],
 	phase: [ "starting", "title", "connecting", "login", "character", "loading-world", "world", "disconnected" ],
+	// The dead page's last session phase (#4545): the session contract's
+	// vocabulary (contracts/session.ts), not the journal sample's above.
+	lastPhase: [
+		"signed-out",
+		"listing-servers",
+		"loading-roster",
+		"authenticating",
+		"character-select",
+		"failed",
+		"connecting",
+		"entering-world",
+		"world",
+		"reconnecting",
+		"disconnected",
+		"unknown"
+	],
 	targetKind: [ "player", "monster", "npc", "item", "pet" ],
 	type: [ "slow-2g", "2g", "3g", "4g" ],
 	key: [
@@ -375,7 +429,10 @@ const TECHNICAL_STRINGS: Readonly<Record<string, readonly string[]>> = {
 	refusal: [ ...new Set( [ ...REFUSAL_REASONS.map( ( [, reason] ) => reason ), REFUSAL_OTHER ] ) ],
 	// The adapter features and degraded compute pipelines gpu-facts.ts names.
 	features: reportedGpuFeatures(),
-	degradedPipelines: reportedDegradedPipelines()
+	degradedPipelines: reportedDegradedPipelines(),
+	// The renderer's device phase and start leg (device-start.ts, #5174).
+	devicePhase: DEVICE_PHASES,
+	startStage: DEVICE_START_STAGES
 };
 // Strings a field may carry by shape rather than by list: a UI control's
 // scheme prefix (journal.ts uiControl), never free text.
@@ -410,8 +467,9 @@ movement.json     up to two minutes of movement commands, server receipts, corre
                   and frame hitches; clock domains are explicit in the header/events.
 state.json        the game's state when the report was sent (large catalogs omitted).
 environment.json  browser, screen, CPU, memory, network, the WebGPU adapter's features,
-                  limits, vendor and architecture, the player's options, and every
-                  resource loaded during the last minute (time, size, status).
+                  limits, vendor and architecture, the page's GPU allocation totals,
+                  the player's options, and every resource loaded during the last
+                  minute (time, size, status).
 assets.json       the asset queue every 5 s for the last six minutes (#1975): free
                   request slots and each open load's path, state and age, with the
                   session phase; it says why a loading screen stalled.
@@ -661,7 +719,8 @@ async function diagnosticZip( documents: Record<string, unknown> ): Promise<{ bl
 sharedAssets
 
 assets.json rebuilt from typed fields alone (asset-history.ts): times, slot
-counts, ages, enumerated states, request paths and the store's counters. Paths are public asset
+counts, ages, enumerated states, request paths, the store's counters and the
+current entry's finished download attempts (#4580). Paths are public asset
 locations (the asset owner already strips credentials and queries); one that
 does not look like one is dropped, as is any free-form error text.
 ================
@@ -672,8 +731,16 @@ function sharedAssets( value: Record<string, unknown> ): Record<string, unknown>
 	const store = ( raw: unknown ) => {
 		if ( !raw || typeof raw !== "object" ) return null;
 		const s = raw as Record<string, unknown>;
+		const failures = s.failures && typeof s.failures === "object" ? s.failures as Record<string, unknown> : {};
+		const last = s.lastFailure && typeof s.lastFailure === "object" ?
+			s.lastFailure as Record<string, unknown> :
+			null;
+		const operation = SHARED_STORE_OPERATIONS.find( name => name === last?.operation ) ?? null;
+		const reason = typeof last?.reason === "string" && SHARED_STORE_REASONS.has( last.reason ) ? last.reason : null;
 		return {
 			...Object.fromEntries( SHARED_STORE_COUNTERS.map( name => [ name, number( s[name] ) ] ) ),
+			failures: Object.fromEntries( SHARED_STORE_OPERATIONS.map( name => [ name, number( failures[name] ) ] ) ),
+			lastFailure: operation && reason ? { operation, reason, atMs: number( last?.atMs ) } : null,
 			writesStopped: s.writesStopped === true
 		};
 	};
@@ -703,10 +770,28 @@ function sharedAssets( value: Record<string, unknown> ): Record<string, unknown>
 		const s = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
 		return { t: number( s.t ), phase: word( s.phase ), queue: queue( s.queue ) };
 	};
+	// The finished download attempts only the current entry carries
+	// (#4580): rebuilt from typed fields alone, like the queue above,
+	// so the shared report can tell a slow link from a stalled request.
+	const requests = ( raw: unknown ) => {
+		const rows = Array.isArray( raw ) ? raw : [];
+		return rows.filter( ( row ): row is Record<string, unknown> => !!row && typeof row === "object" ).map( row => ({
+			path: typeof row.path === "string" && SHARED_ASSET_PATH.test( row.path ) ? row.path : null,
+			firstByteMs: number( row.firstByteMs ),
+			durationMs: number( row.durationMs ),
+			bytes: number( row.bytes ),
+			outcome: SHARED_REQUEST_OUTCOMES.find( name => name === row.outcome ) ?? null,
+			status: number( row.status )
+		}) );
+	};
+	const current = ( raw: unknown ) => {
+		const c = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+		return { ...sample( c ), requests: requests( c.requests ) };
+	};
 	const samples = Array.isArray( value.samples ) ? value.samples : [];
 	return {
 		note: typeof value.note === "string" ? value.note : "",
-		...(value.current ? { current: sample( value.current ) } : {}),
+		...(value.current ? { current: current( value.current ) } : {}),
 		samples: samples.map( sample )
 	};
 }

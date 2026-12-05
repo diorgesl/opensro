@@ -51,11 +51,17 @@ import (
 ================
 WarStatus
 
-Which guilds fight a running fortress war (fortress.Authority).
+Which guilds fight a running fortress war, the grant's narrower war
+lock (holding or requesting while the war runs), and the disband
+test's wider any-time sets (fortress.Authority): in the war (a request
+or a fortress owned) and holding (the temporary holder, else the owner).
 ================
 */
 type WarStatus interface {
 	GuildInWar(divisionID string, guildID int64) bool
+	GuildHoldsOrRequestsInWar(divisionID string, guildID int64) bool
+	GuildInFortressWar(divisionID string, guildID int64) bool
+	GuildHoldsFortress(divisionID string, guildID int64) bool
 }
 
 /*
@@ -87,6 +93,10 @@ type UnionRuntime struct {
 
 	mu      sync.Mutex
 	pending map[string]pendingUnion
+
+	// refreshGuildFaces re-sends a guild's nameplates to their watchers
+	// after a union commit (peerface.go); nil until Register wires it.
+	refreshGuildFaces func(divisionID string, guildID int64)
 
 	// PeerPending reports another lane's unanswered proposal for a player
 	// (one at a time, as the native transaction manager keys them).
@@ -176,6 +186,57 @@ func (r *UnionRuntime) inWar(divisionID string, guildIDs ...int64) bool {
 		}
 	}
 	return false
+}
+
+/*
+================
+GuildInWar
+
+The runtime as the membership lanes' WarStatus: a nil runtime or an
+unwired provider fights nothing.
+================
+*/
+func (r *UnionRuntime) GuildInWar(divisionID string, guildID int64) bool {
+	if r == nil {
+		return false
+	}
+	return r.inWar(divisionID, guildID)
+}
+
+/*
+================
+GuildHoldsOrRequestsInWar
+================
+*/
+func (r *UnionRuntime) GuildHoldsOrRequestsInWar(divisionID string, guildID int64) bool {
+	if r == nil || r.wars == nil {
+		return false
+	}
+	return r.wars.GuildHoldsOrRequestsInWar(divisionID, guildID)
+}
+
+/*
+================
+GuildInFortressWar
+================
+*/
+func (r *UnionRuntime) GuildInFortressWar(divisionID string, guildID int64) bool {
+	if r == nil || r.wars == nil {
+		return false
+	}
+	return r.wars.GuildInFortressWar(divisionID, guildID)
+}
+
+/*
+================
+GuildHoldsFortress
+================
+*/
+func (r *UnionRuntime) GuildHoldsFortress(divisionID string, guildID int64) bool {
+	if r == nil || r.wars == nil {
+		return false
+	}
+	return r.wars.GuildHoldsFortress(divisionID, guildID)
 }
 
 /*
@@ -373,6 +434,12 @@ func (r *UnionRuntime) ApplyConsent(_ *transport.Session, divisionID string, act
 		return
 	}
 	r.publishJoined(divisionID, record, joiner.ID, founded)
+	// The joiner's alliance fields changed; a new union changes the
+	// leader's too.
+	r.refreshFaces(divisionID, joiner.ID)
+	if founded {
+		r.refreshFaces(divisionID, leader.ID)
+	}
 	log.Debugf("guild: guild %d joined union %d led by %d", joiner.ID, record.AllianceID, leader.ID)
 }
 
@@ -475,6 +542,25 @@ func (r *UnionRuntime) removeGuild(divisionID string, guildID int64, mode uint8)
 		if member != 0 {
 			r.sendToGuild(divisionID, member, OpGuildUpdatePush, payload)
 		}
+	}
+	// The removed guild lost its alliance; a dissolved union took it from
+	// every guild. A broken guild has no roster left, so it refreshes
+	// nothing.
+	for _, member := range before.Guilds {
+		if member != 0 && (dissolved || member == guildID) {
+			r.refreshFaces(divisionID, member)
+		}
+	}
+}
+
+/*
+================
+refreshFaces
+================
+*/
+func (r *UnionRuntime) refreshFaces(divisionID string, guildID int64) {
+	if r.refreshGuildFaces != nil {
+		r.refreshGuildFaces(divisionID, guildID)
 	}
 }
 

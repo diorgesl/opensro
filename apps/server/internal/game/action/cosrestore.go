@@ -118,13 +118,19 @@ func (rt *Runtime) restoreCharacterCOS(division, name string) {
 		}
 		ref, found := refs.CharacterRefByCodename(pet.Codename)
 		if !found || ref == nil || ref.RefObjID != pet.RefObjID || !ref.CanRide || ref.TidWord&0x7fe != 0x1c6 || (ref.TidWord>>11 != 1 && ref.TidWord>>11 != 2) {
+			// No ride is restored beside the owner, so the record must
+			// not claim one: a mounted claim with no ride in the world
+			// refuses every on-foot ground command (#5167).
+			if forgetUnrestoredRide(pet) {
+				changed = true
+			}
 			return changed
 		}
 		// A transport summoned before summons kept the reference capacity
 		// (itemuse.go) was saved without its cargo bag; it
-		// comes back with the authored one.
+		// comes back with the owner's-level size creation would give it.
 		if pet.Container == nil && ref.InventoryCapacity > 0 {
-			pet.Container = &domain.COSContainer{Capacity: rt.PetInventoryPages.TransportCapacity(ref.InventoryCapacity)}
+			pet.Container = &domain.COSContainer{Capacity: rt.PetInventoryPages.TransportCapacity(rt.transportBagCapacity(c, ref))}
 			changed = true
 		} else if pet.Container != nil {
 			if raised := rt.PetInventoryPages.TransportCapacity(pet.Container.Capacity); raised != pet.Container.Capacity {
